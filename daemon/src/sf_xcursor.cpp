@@ -123,6 +123,8 @@ std::vector<std::string> cursor_search_paths() {
   if (const char* override_path = std::getenv("SF_CURSOR_PATH")) {
     if (override_path[0] != '\0') paths.emplace_back(override_path);
   }
+  paths.emplace_back("/usr/share/icons/steam/cursors/left_ptr");
+  paths.emplace_back("/usr/share/icons/steam/cursors/default");
   paths.emplace_back("/usr/share/icons/breeze_cursors/cursors/left_ptr");
   paths.emplace_back("/usr/share/icons/breeze_cursors/cursors/default");
   paths.emplace_back("/usr/share/icons/Breeze_Snow/cursors/left_ptr");

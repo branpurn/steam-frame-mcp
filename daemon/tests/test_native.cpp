@@ -231,9 +231,9 @@ static void test_xcursor_parser() {
 static void test_raster() {
   test_xcursor_parser();
   setenv("SF_CURSOR_LABEL", "Grok", 1);
-  auto cursor = sf::render_cursor_orb(256);
-  CHECK(cursor.width == 256);
-  CHECK(cursor.rgba.size() == 256u * 256u * 4u);
+  auto cursor = sf::render_cursor_orb(320);
+  CHECK(cursor.width == 320);
+  CHECK(cursor.rgba.size() == 320u * 320u * 4u);
   bool any = false;
   bool label_bright = false;
   for (int y = 0; y < cursor.height; ++y) {
@@ -250,13 +250,14 @@ static void test_raster() {
   CHECK(label_bright);
   CHECK(sf::cursor_label() == "Grok");
   auto callout = sf::render_callout("Title", "Body text for the card", "AI", {56, 189, 248, 255});
-  CHECK(callout.width == 640);
+  CHECK(callout.width == 960);
+  CHECK(callout.height == 540);
   bool saw_bright = false;
   bool saw_white_text = false;
   for (size_t i = 0; i + 3 < callout.rgba.size(); i += 4) {
     if (callout.rgba[i + 3] >= 230 && callout.rgba[i] >= 50) saw_bright = true;
-    if (callout.rgba[i] == 255 && callout.rgba[i + 1] == 255 && callout.rgba[i + 2] == 255 &&
-        callout.rgba[i + 3] == 255) {
+    if (callout.rgba[i] >= 230 && callout.rgba[i + 1] >= 230 && callout.rgba[i + 2] >= 230 &&
+        callout.rgba[i + 3] >= 200) {
       saw_white_text = true;
     }
   }
@@ -347,11 +348,14 @@ static void test_mock_scene() {
   const float dz = static_cast<float>(second.at("position").at("z").as_number() -
                                       first_pos.at("z").as_number());
   CHECK(std::sqrt(dx * dx + dy * dy + dz * dz) > 0.30f);
-  // Cursor-first: cursor lands on the spawned point.
-  CHECK(std::fabs(drawn.at("cursor").at("x").as_number() - drawn.at("position").at("x").as_number()) <
-        1e-5);
-  CHECK(std::fabs(drawn.at("cursor").at("z").as_number() - drawn.at("position").at("z").as_number()) <
-        1e-5);
+  // Cursor-first: cursor parks beside the spawned card, not on top of it.
+  const float cdx = static_cast<float>(drawn.at("cursor").at("x").as_number() -
+                                       drawn.at("position").at("x").as_number());
+  const float cdy = static_cast<float>(drawn.at("cursor").at("y").as_number() -
+                                       drawn.at("position").at("y").as_number());
+  const float cdz = static_cast<float>(drawn.at("cursor").at("z").as_number() -
+                                       drawn.at("position").at("z").as_number());
+  CHECK(std::sqrt(cdx * cdx + cdy * cdy + cdz * cdz) > 0.12f);
 
   sf::Json obj = sf::Json::object();
   obj.set("kind", sf::Json("sphere"));

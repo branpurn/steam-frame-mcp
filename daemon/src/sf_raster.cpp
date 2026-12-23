@@ -2,6 +2,7 @@
 
 #include "sf_font.hpp"
 #include "sf_math.hpp"
+#include "sf_type.hpp"
 #include "sf_xcursor.hpp"
 
 #include <algorithm>
@@ -255,6 +256,7 @@ OverlayTexture fallback_breeze_pointer(int size) {
 
 OverlayTexture render_cursor_orb(int size) {
   if (size < 32) size = 32;
+  type_init();
   Canvas canvas(size, size);
   canvas.clear({0, 0, 0, 0});
 
@@ -267,71 +269,128 @@ OverlayTexture render_cursor_orb(int size) {
   }
 
   const std::string label = cursor_label();
-  const int label_band = label.empty() ? 0 : std::max(18, size / 5);
-  const int avail_h = size - label_band - std::max(4, size / 32);
-  const int avail_w = size - std::max(8, size / 16);
-  const float scale = std::min(static_cast<float>(avail_w) / static_cast<float>(pointer.width),
-                               static_cast<float>(avail_h) / static_cast<float>(pointer.height));
+  const int text_px = size >= 280 ? 36 : (size >= 160 ? 22 : 14);
+  const int label_band = label.empty() ? 0 : std::max(28, size / 5);
+  const int avail_h = std::max(8, size - label_band - 8);
+  const int avail_w = size - 12;
+  float scale = std::min(static_cast<float>(avail_w) / static_cast<float>(std::max(1, pointer.width)),
+                         static_cast<float>(avail_h) / static_cast<float>(std::max(1, pointer.height)));
+  if (pointer.width == size * 4 / 5 && pointer.height <= avail_h) {
+    scale = 1.f;
+  }
   const int dst_w = std::max(1, static_cast<int>(pointer.width * scale + 0.5f));
   const int dst_h = std::max(1, static_cast<int>(pointer.height * scale + 0.5f));
-  const int dst_x = (size - dst_w) / 2;
-  const int dst_y = std::max(2, (avail_h - dst_h) / 2);
+  const int dst_x = std::max(4, (size - dst_w) / 2 - size / 16);
+  const int dst_y = 6;
   blit_bilinear(canvas, pointer, dst_x, dst_y, dst_w, dst_h);
 
   if (!label.empty()) {
-    const int text_scale = size >= 192 ? 4 : (size >= 96 ? 3 : 2);
-    const int tw = canvas.text_width(label, text_scale);
-    const int th = 7 * text_scale;
-    const int pad_x = std::max(6, size / 28);
-    const int pad_y = std::max(3, size / 48);
+    const int tw = type_text_width(label, text_px, true);
+    const int th = type_line_height(text_px, true);
+    const int pad_x = std::max(10, size / 22);
+    const int pad_y = std::max(6, size / 40);
     const int pill_w = tw + pad_x * 2;
     const int pill_h = th + pad_y * 2;
     const int pill_x = (size - pill_w) / 2;
-    const int pill_y = size - pill_h - std::max(4, size / 32);
-    canvas.fill_round_rect(pill_x, pill_y, pill_w, pill_h, pill_h / 2, {18, 20, 26, 235});
-    canvas.fill_round_rect(pill_x, pill_y, pill_w, 2, 1, {255, 255, 255, 220});
-    canvas.draw_text(pill_x + pad_x, pill_y + pad_y, label, {255, 255, 255, 255}, text_scale);
+    const int pill_y = size - pill_h - 8;
+    canvas.fill_round_rect(pill_x - 1, pill_y - 1, pill_w + 2, pill_h + 2, pill_h / 2 + 1,
+                           {84, 105, 130, 255});
+    canvas.fill_round_rect(pill_x, pill_y, pill_w, pill_h, pill_h / 2, {23, 29, 37, 235});
+    type_draw_text(canvas, pill_x + pad_x, pill_y + pad_y, label, {242, 245, 249, 255}, text_px,
+                   true);
   }
   return canvas.texture();
 }
 
+namespace {
+
+float sd_round_rect(float px, float py, float x, float y, float w, float h, float r) {
+  const float cx = std::fabs(px - (x + w * 0.5f)) - (w * 0.5f - r);
+  const float cy = std::fabs(py - (y + h * 0.5f)) - (h * 0.5f - r);
+  const float ox = std::max(cx, 0.f);
+  const float oy = std::max(cy, 0.f);
+  return std::sqrt(ox * ox + oy * oy) + std::min(std::max(cx, cy), 0.f) - r;
+}
+
+Color lerp_color(Color a, Color b, float t) {
+  t = clampf(t, 0.f, 1.f);
+  Color o;
+  o.r = static_cast<uint8_t>(a.r + (b.r - a.r) * t);
+  o.g = static_cast<uint8_t>(a.g + (b.g - a.g) * t);
+  o.b = static_cast<uint8_t>(a.b + (b.b - a.b) * t);
+  o.a = static_cast<uint8_t>(a.a + (b.a - a.a) * t);
+  return o;
+}
+
+}  // namespace
+
 OverlayTexture render_callout(const std::string& title, const std::string& body,
                               const std::string& badge, Color accent) {
-  const int w = 640;
-  const int h = 360;
+  (void)accent;
+  type_init();
+  const int w = 960;
+  const int h = 540;
   Canvas c(w, h);
   c.clear({0, 0, 0, 0});
-  const Color card{15, 23, 42, 235};
-  const Color white{255, 255, 255, 255};
-  const Color cyan{56, 189, 248, 255};
-  (void)accent;
-  c.fill_round_rect(16, 16, w - 32, h - 72, 18, card);
-  c.fill_round_rect(16, 16, w - 32, 8, 4, cyan);
-  c.fill_round_rect(16, 16, 12, h - 72, 6, cyan);
+  const float card_x = 18.f;
+  const float card_y = 18.f;
+  const float card_w = static_cast<float>(w) - 36.f;
+  const float card_h = static_cast<float>(h) - 36.f;
+  const float radius = 24.f;
+  const Color top{27, 35, 46, 238};
+  const Color bottom{19, 25, 33, 238};
+  const Color border{67, 86, 107, 255};
+  const Color accent_line{102, 192, 244, 255};
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      const float d = sd_round_rect(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f,
+                                    card_x, card_y, card_w, card_h, radius);
+      if (d > 1.6f) continue;
+      const float t = (static_cast<float>(y) - card_y) / card_h;
+      Color fill = lerp_color(top, bottom, t);
+      if (d > -2.0f) {
+        const float edge = clampf(1.6f - d, 0.f, 1.f);
+        fill = lerp_color(fill, border, edge);
+        fill.a = static_cast<uint8_t>(fill.a * clampf(1.6f - std::max(d, 0.f), 0.f, 1.f));
+      } else {
+        fill.a = static_cast<uint8_t>(fill.a * clampf(1.f - d - 0.2f, 0.f, 1.f) > 0.99f
+                                          ? fill.a
+                                          : fill.a);
+      }
+      if (d < 0.f) c.set_pixel(x, y, fill);
+      else if (d < 1.6f) {
+        fill.a = static_cast<uint8_t>(border.a * clampf(1.6f - d, 0.f, 1.f));
+        c.blend_pixel(x, y, fill);
+      }
+    }
+  }
+  c.fill_rect(48, 40, w - 96, 2, accent_line);
+  int y = 56;
   if (!badge.empty()) {
-    const int bw = std::min(220, c.text_width(badge, 2) + 20);
-    c.fill_round_rect(40, 32, bw, 28, 8, cyan);
-    c.draw_text(50, 38, badge, {8, 16, 32, 255}, 2);
+    type_draw_text(c, 52, y, badge, {102, 192, 244, 255}, 22, true);
+    y += 34;
   }
   const std::string heading = title.empty() ? "Callout" : title;
-  const int title_scale = c.text_width(heading, 4) < (w - 80) ? 4 : 3;
-  c.draw_text(40, 72, heading, white, title_scale);
-  c.draw_text(41, 72, heading, white, title_scale);
-  // Wrap body
+  type_draw_text(c, 52, y, heading, {243, 246, 250, 255}, 38, true);
+  y += 52;
+  c.fill_rect(52, y, w - 104, 1, {46, 60, 77, 255});
+  y += 22;
+  const int body_px = 28;
+  const int line_h = std::max(36, type_line_height(body_px, false) + 8);
+  const int max_w = w - 104;
   std::string line;
-  int y = 120;
-  const int max_chars = 32;
   auto flush = [&]() {
-    if (!line.empty() && y < h - 100) {
-      c.draw_text(40, y, line, white, 3);
-      y += 28;
+    if (!line.empty() && y + line_h < h - 40) {
+      type_draw_text(c, 52, y, line, {200, 211, 223, 255}, body_px, false);
+      y += line_h;
       line.clear();
     }
   };
   std::string word;
   auto push_word = [&]() {
     if (word.empty()) return;
-    if (static_cast<int>(line.size() + word.size() + 1) > max_chars) flush();
+    const std::string trial = line.empty() ? word : line + " " + word;
+    if (!line.empty() && type_text_width(trial, body_px, false) > max_w) flush();
     if (!line.empty()) line.push_back(' ');
     line += word;
     word.clear();
@@ -348,12 +407,6 @@ OverlayTexture render_callout(const std::string& title, const std::string& body,
   }
   push_word();
   flush();
-  // Directional pointer / arrow at the bottom
-  const int ax = w / 2;
-  for (int i = 0; i < 36; ++i) {
-    const int half = 18 - i / 2;
-    c.draw_line(ax - half, h - 52 + i, ax + half, h - 52 + i, cyan);
-  }
   return c.texture();
 }
 
