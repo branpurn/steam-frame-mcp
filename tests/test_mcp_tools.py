@@ -1,0 +1,91 @@
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from steam_frame_mcp import tools
+from steam_frame_mcp.daemon_client import DaemonClient
+from steam_frame_mcp.input_ei import input_action
+from steam_frame_mcp.server import mcp
+from tests.mock_daemon import MockDaemon
+
+EXPECTED_TOOLS = {
+    "health_check",
+    "get_spatial_state",
+    "list_windows",
+    "launch_floating_app",
+    "close_window",
+    "capture_screen",
+    "input_action",
+    "cursor_glide",
+    "cursor_hide",
+    "draw_callout",
+    "draw_3d_object",
+    "clear_drawings",
+}
+
+
+@pytest.fixture
+def mock_client(tmp_path: Path):
+    sock = str(tmp_path / "tools.sock")
+    daemon = MockDaemon(sock)
+    daemon.start()
+    client = DaemonClient(socket_path=sock)
+    tools.set_client(client)
+    try:
+        yield client
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_tool_surface_registered() -> None:
+    listed = asyncio.run(mcp.list_tools())
+    names = {tool.name for tool in listed}
+    assert EXPECTED_TOOLS <= names
+
+
+def test_health_check_schema(mock_client: DaemonClient) -> None:
+    result = tools.health_check()
+    assert "daemon" in result
+    assert "steamvr" in result
+    assert "gamescope" in result
+    assert "ei" in result
+    assert "x11" in result
+    assert result["daemon"]["ok"] is True
+
+
+def test_spatial_and_cursor_tools(mock_client: DaemonClient) -> None:
+    state = tools.get_spatial_state()
+    assert "gamescope_windows" in state
+    glide = tools.cursor_glide(auto_stage=True)
+    assert glide["ok"] is True
+    hidden = tools.cursor_hide()
+    assert hidden["ok"] is True
+
+
+def test_draw_tools_cursor_first(mock_client: DaemonClient) -> None:
+    callout = tools.draw_callout("Title", "Body", badge="AI")
+    assert callout["ok"] is True
+    assert callout["sequence"][0] == "cursor_glide"
+    obj = tools.draw_3d_object("sphere", x=0.2, y=1.3, z=-0.8)
+    assert obj["ok"] is True
+    cleared = tools.clear_drawings()
+    assert cleared["ok"] is True
+
+
+def test_input_action_dry_run() -> None:
+    result = input_action("click", dry_run=True)
+    assert result["ok"] is True
+    assert result["disconnected"] is True
+
+
+def test_list_windows_handler() -> None:
+    result = tools.list_windows()
+    assert result["ok"] is True
+    assert "windows" in result
+
+
+def test_close_window_requires_target() -> None:
+    result = tools.close_window()
+    assert result["ok"] is False

@@ -1,0 +1,105 @@
+#include "sf_json.hpp"
+
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+static int fail(const char* msg) {
+  std::fprintf(stderr, "rpc smoke failed: %s\n", msg);
+  return 1;
+}
+
+static std::string rpc(const std::string& sock, const std::string& line) {
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) return {};
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock.c_str());
+  if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+    close(fd);
+    return {};
+  }
+  std::string payload = line;
+  payload.push_back('\n');
+  if (write(fd, payload.data(), payload.size()) < 0) {
+    close(fd);
+    return {};
+  }
+  std::string out;
+  char buf[512];
+  while (true) {
+    const ssize_t n = read(fd, buf, sizeof(buf));
+    if (n <= 0) break;
+    out.append(buf, static_cast<size_t>(n));
+    if (out.find('\n') != std::string::npos) break;
+  }
+  close(fd);
+  return out;
+}
+
+int main(int argc, char** argv) {
+  if (argc < 2) return fail("missing daemon path");
+  const std::string daemon = argv[1];
+  const std::string sock = std::string("/tmp/sf-mcp-rpc-smoke-") + std::to_string(getpid()) + ".sock";
+  unlink(sock.c_str());
+
+  pid_t pid = fork();
+  if (pid < 0) return fail("fork");
+  if (pid == 0) {
+    execl(daemon.c_str(), daemon.c_str(), "--mock", "--socket", sock.c_str(), static_cast<char*>(nullptr));
+    _exit(127);
+  }
+
+  std::string reply;
+  for (int i = 0; i < 50; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    reply = rpc(sock, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}");
+    if (!reply.empty()) break;
+  }
+  int status = 0;
+  auto stop = [&]() {
+    kill(pid, SIGTERM);
+    waitpid(pid, &status, 0);
+    unlink(sock.c_str());
+  };
+  if (reply.empty()) {
+    stop();
+    return fail("no ping reply");
+  }
+  std::string err;
+  sf::Json ping = sf::Json::parse(reply, &err);
+  if (!ping.at("result").at("ok").as_bool()) {
+    stop();
+    return fail("ping not ok");
+  }
+
+  reply = rpc(sock, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"get_spatial_state\",\"params\":{}}");
+  sf::Json state = sf::Json::parse(reply, &err);
+  if (state.at("result").at("overlays").items().empty()) {
+    stop();
+    return fail("expected overlays");
+  }
+
+  reply = rpc(sock,
+              "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"draw_callout\",\"params\":{\"title\":\"Hi\","
+              "\"body\":\"Test\",\"cursor_first\":true}}");
+  sf::Json drawn = sf::Json::parse(reply, &err);
+  if (!drawn.at("result").at("ok").as_bool()) {
+    stop();
+    return fail("draw_callout");
+  }
+
+  reply = rpc(sock, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"clear_drawings\",\"params\":{}}");
+  stop();
+  std::printf("rpc smoke passed\n");
+  return 0;
+}

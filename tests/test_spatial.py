@@ -1,0 +1,51 @@
+from steam_frame_mcp.spatial import (
+    Chaperone,
+    Panel,
+    Vec3,
+    chaperone_from_play_area,
+    clamp_to_chaperone,
+    compute_staging_point,
+    cursor_first_sequence,
+    point_overlaps_panel,
+)
+
+
+def test_panel_avoidance_moves_off_overlapping_panel() -> None:
+    hmd = Vec3(0.0, 1.6, 0.0)
+    panel = Panel("main", Vec3(0.0, 1.48, -1.0), width_m=1.2)
+    chap = chaperone_from_play_area(2.0, 2.0)
+    result = compute_staging_point(hmd, [panel], chap)
+    assert result.avoided_panels
+    assert not point_overlaps_panel(result.point, panel, 0.22)
+    assert result.sequence[:2] == ["compute_staging_point", "cursor_glide"]
+
+
+def test_chaperone_clamping_keeps_point_inside_inset() -> None:
+    chap = Chaperone(min_x=-1.0, max_x=1.0, min_z=-1.0, max_z=1.0, valid=True)
+    point, clamped = clamp_to_chaperone(Vec3(4.0, 1.5, -4.0), chap, 0.25)
+    assert clamped
+    assert point.x <= 0.75 + 1e-9
+    assert point.z >= -0.75 - 1e-9
+
+
+def test_hmd_relative_default_is_in_front() -> None:
+    hmd = Vec3(0.0, 1.6, 0.0)
+    chap = chaperone_from_play_area(3.0, 3.0)
+    result = compute_staging_point(hmd, [], chap)
+    assert result.point.z < hmd.z
+    assert result.point.y < hmd.y
+
+
+def test_cursor_first_sequence_explicit_xyz() -> None:
+    chap = chaperone_from_play_area(2.0, 2.0)
+    result = cursor_first_sequence(Vec3(0.2, 1.3, -0.7), Vec3(0, 1.6, 0), [], chap)
+    assert result.reason == "explicit XYZ"
+    assert result.sequence == ["cursor_glide", "spawn"]
+    assert result.point.x == 0.2
+
+
+def test_cursor_first_sequence_auto_stages() -> None:
+    chap = chaperone_from_play_area(2.0, 2.0)
+    result = cursor_first_sequence(None, Vec3(0, 1.6, 0), [], chap)
+    assert "cursor_glide" in result.sequence
+    assert result.sequence[-1] == "spawn"

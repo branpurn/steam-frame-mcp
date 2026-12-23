@@ -1,0 +1,153 @@
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+
+namespace sf {
+
+struct Vec2 {
+  float x = 0.f;
+  float y = 0.f;
+};
+
+struct Vec3 {
+  float x = 0.f;
+  float y = 0.f;
+  float z = 0.f;
+};
+
+struct Quat {
+  float w = 1.f;
+  float x = 0.f;
+  float y = 0.f;
+  float z = 0.f;
+};
+
+// OpenVR HmdMatrix34_t layout: row-major 3x4, translation in column 3.
+struct Mat34 {
+  float m[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+};
+
+inline Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec3 operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+inline Vec3 operator*(float s, Vec3 a) { return a * s; }
+
+inline float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+inline Vec3 cross(Vec3 a, Vec3 b) {
+  return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+inline float length(Vec3 v) { return std::sqrt(dot(v, v)); }
+
+inline Vec3 normalize(Vec3 v) {
+  const float len = length(v);
+  if (len < 1e-8f) {
+    return {0.f, 0.f, -1.f};
+  }
+  return v * (1.f / len);
+}
+
+inline float clampf(float v, float lo, float hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+
+inline Vec3 lerp(Vec3 a, Vec3 b, float t) {
+  return {lerpf(a.x, b.x, t), lerpf(a.y, b.y, t), lerpf(a.z, b.z, t)};
+}
+
+// Smoothstep ease-in-out on [0,1].
+inline float ease_in_out(float t) {
+  t = clampf(t, 0.f, 1.f);
+  return t * t * (3.f - 2.f * t);
+}
+
+inline Vec3 mat_translation(const Mat34& m) { return {m.m[0][3], m.m[1][3], m.m[2][3]}; }
+
+inline Vec3 mat_axis_x(const Mat34& m) { return {m.m[0][0], m.m[1][0], m.m[2][0]}; }
+inline Vec3 mat_axis_y(const Mat34& m) { return {m.m[0][1], m.m[1][1], m.m[2][1]}; }
+inline Vec3 mat_axis_z(const Mat34& m) { return {m.m[0][2], m.m[1][2], m.m[2][2]}; }
+
+// OpenVR HMD looks down local -Z.
+inline Vec3 hmd_forward(const Mat34& m) { return normalize(mat_axis_z(m) * -1.f); }
+inline Vec3 hmd_up(const Mat34& m) { return normalize(mat_axis_y(m)); }
+inline Vec3 hmd_right(const Mat34& m) { return normalize(mat_axis_x(m)); }
+
+inline Quat mat_to_quat(const Mat34& m) {
+  const float m00 = m.m[0][0], m01 = m.m[0][1], m02 = m.m[0][2];
+  const float m10 = m.m[1][0], m11 = m.m[1][1], m12 = m.m[1][2];
+  const float m20 = m.m[2][0], m21 = m.m[2][1], m22 = m.m[2][2];
+  Quat q;
+  const float tr = m00 + m11 + m22;
+  if (tr > 0.f) {
+    const float s = std::sqrt(tr + 1.f) * 2.f;
+    q.w = 0.25f * s;
+    q.x = (m21 - m12) / s;
+    q.y = (m02 - m20) / s;
+    q.z = (m10 - m01) / s;
+  } else if (m00 > m11 && m00 > m22) {
+    const float s = std::sqrt(1.f + m00 - m11 - m22) * 2.f;
+    q.w = (m21 - m12) / s;
+    q.x = 0.25f * s;
+    q.y = (m01 + m10) / s;
+    q.z = (m02 + m20) / s;
+  } else if (m11 > m22) {
+    const float s = std::sqrt(1.f + m11 - m00 - m22) * 2.f;
+    q.w = (m02 - m20) / s;
+    q.x = (m01 + m10) / s;
+    q.y = 0.25f * s;
+    q.z = (m12 + m21) / s;
+  } else {
+    const float s = std::sqrt(1.f + m22 - m00 - m11) * 2.f;
+    q.w = (m10 - m01) / s;
+    q.x = (m02 + m20) / s;
+    q.y = (m12 + m21) / s;
+    q.z = 0.25f * s;
+  }
+  return q;
+}
+
+// Billboard overlay so local -Z points out of the overlay toward the HMD.
+inline Mat34 billboard_facing_hmd(Vec3 overlay_pos, Vec3 hmd_pos) {
+  Vec3 to_hmd = hmd_pos - overlay_pos;
+  if (length(to_hmd) < 1e-5f) {
+    to_hmd = {0.f, 0.f, 1.f};
+  }
+  // Overlay -Z points out of the overlay (toward viewer) => +Z points away from HMD.
+  const Vec3 z_axis = normalize(overlay_pos - hmd_pos);
+  Vec3 world_up{0.f, 1.f, 0.f};
+  Vec3 x_axis = cross(world_up, z_axis);
+  if (length(x_axis) < 1e-4f) {
+    world_up = {0.f, 0.f, 1.f};
+    x_axis = cross(world_up, z_axis);
+  }
+  x_axis = normalize(x_axis);
+  const Vec3 y_axis = normalize(cross(z_axis, x_axis));
+  Mat34 out;
+  out.m[0][0] = x_axis.x;
+  out.m[1][0] = x_axis.y;
+  out.m[2][0] = x_axis.z;
+  out.m[0][1] = y_axis.x;
+  out.m[1][1] = y_axis.y;
+  out.m[2][1] = y_axis.z;
+  out.m[0][2] = z_axis.x;
+  out.m[1][2] = z_axis.y;
+  out.m[2][2] = z_axis.z;
+  out.m[0][3] = overlay_pos.x;
+  out.m[1][3] = overlay_pos.y;
+  out.m[2][3] = overlay_pos.z;
+  return out;
+}
+
+inline Mat34 identity_at(Vec3 p) {
+  Mat34 m;
+  m.m[0][3] = p.x;
+  m.m[1][3] = p.y;
+  m.m[2][3] = p.z;
+  return m;
+}
+
+}  // namespace sf

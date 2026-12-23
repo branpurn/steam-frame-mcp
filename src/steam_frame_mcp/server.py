@@ -1,0 +1,169 @@
+"""FastMCP server exposing the v0.1 Steam Frame tool surface."""
+
+from __future__ import annotations
+
+import argparse
+from typing import Any
+
+from fastmcp import FastMCP
+
+from steam_frame_mcp import tools
+
+mcp = FastMCP(
+    "steam-frame-mcp",
+    instructions=(
+        "Host-native Steam Frame spatial tools. Reads SteamVR poses and overlays, "
+        "launches floating X11 apps on DISPLAY=:0, and drives on-demand Gamescope input."
+    ),
+)
+
+
+@mcp.tool
+def health_check() -> dict[str, Any]:
+    """Report daemon socket, SteamVR, Gamescope PerAppId, EI socket, and DISPLAY=:0 status."""
+    return tools.health_check()
+
+
+@mcp.tool
+def get_spatial_state() -> dict[str, Any]:
+    """Return HMD pose, controllers, chaperone bounds, overlays with 3D poses, and Gamescope windows."""
+    return tools.get_spatial_state()
+
+
+@mcp.tool
+def list_windows() -> dict[str, Any]:
+    """List read-only GAMESCOPE_FOCUSABLE_WINDOWS matched to gamescope overlay keys."""
+    return tools.list_windows()
+
+
+@mcp.tool
+def launch_floating_app(command: list[str] | str, timeout_s: float = 8.0) -> dict[str, Any]:
+    """Launch a standard GUI command on DISPLAY=:0 and return PID plus detected overlay key."""
+    return tools.launch_floating_app(command, timeout_s=timeout_s)
+
+
+@mcp.tool
+def close_window(pid: int | None = None, window_id: int | None = None) -> dict[str, Any]:
+    """Close a tracked window by PID or X11 id using WM_DELETE_WINDOW and/or SIGTERM."""
+    return tools.close_window(pid=pid, window_id=window_id)
+
+
+@mcp.tool
+def capture_screen(path: str | None = None, include_base64: bool = False) -> dict[str, Any]:
+    """Capture the Gamescope screen with gamescopectl screenshot, falling back to xwd."""
+    return tools.capture_screen(path=path, include_base64=include_base64)
+
+
+@mcp.tool
+def input_action(
+    action: str,
+    dx: float = 0.0,
+    dy: float = 0.0,
+    x: float = 0.0,
+    y: float = 0.0,
+    button: int = 1,
+    scroll_x: int = 0,
+    scroll_y: int = 0,
+    key: str | None = None,
+    text: str | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Send one on-demand libei action through gamescope-0-ei, then disconnect immediately."""
+    return tools.input_action(
+        action=action,
+        dx=dx,
+        dy=dy,
+        x=x,
+        y=y,
+        button=button,
+        scroll_x=scroll_x,
+        scroll_y=scroll_y,
+        key=key,
+        text=text,
+        dry_run=dry_run,
+    )
+
+
+@mcp.tool
+def cursor_glide(
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    duration_s: float = 0.45,
+    auto_stage: bool = False,
+) -> dict[str, Any]:
+    """Glide the free-floating 3D AI cursor to XYZ or an auto-staged nearby point."""
+    return tools.cursor_glide(x=x, y=y, z=z, duration_s=duration_s, auto_stage=auto_stage)
+
+
+@mcp.tool
+def cursor_hide() -> dict[str, Any]:
+    """Hide the 3D AI spatial cursor overlay."""
+    return tools.cursor_hide()
+
+
+@mcp.tool
+def draw_callout(
+    title: str,
+    body: str = "",
+    badge: str = "",
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    cursor_first: bool = True,
+) -> dict[str, Any]:
+    """Create a 3D callout card. By default the cursor glides to the staging point first."""
+    return tools.draw_callout(
+        title=title, body=body, badge=badge, x=x, y=y, z=z, cursor_first=cursor_first
+    )
+
+
+@mcp.tool
+def draw_3d_object(
+    kind: str = "cube",
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    width_m: float = 0.28,
+    cursor_first: bool = True,
+) -> dict[str, Any]:
+    """Create a simple 3D object overlay (cube, sphere, pyramid, ring) in play space."""
+    return tools.draw_3d_object(
+        kind=kind, x=x, y=y, z=z, width_m=width_m, cursor_first=cursor_first
+    )
+
+
+@mcp.tool
+def clear_drawings(drawing_id: str | None = None) -> dict[str, Any]:
+    """Clear one drawing by id, or all MCP drawings when id is omitted."""
+    return tools.clear_drawings(drawing_id=drawing_id)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Vanilla Steam Frame MCP server")
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "streamable-http"),
+        default="stdio",
+        help="MCP transport (default: stdio)",
+    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8770)
+    parser.add_argument("--socket", default=None, help="Override daemon Unix socket path")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    if args.socket:
+        from steam_frame_mcp.daemon_client import DaemonClient
+
+        tools.set_client(DaemonClient(socket_path=args.socket))
+    if args.transport == "streamable-http":
+        mcp.run(transport="streamable-http", host=args.host, port=args.port)
+    else:
+        mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,3 @@
+Virtual connector strategy: PerAppId
+Focused window: 0x3e9
+Keyboard focus window: 0x3e9

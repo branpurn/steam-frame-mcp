@@ -1,0 +1,13 @@
+[Unit]
+Description=Steam Frame VR spatial daemon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/frame-vr-daemon
+Restart=on-failure
+RestartSec=2
+Environment=XDG_RUNTIME_DIR=%t
+
+[Install]
+WantedBy=default.target

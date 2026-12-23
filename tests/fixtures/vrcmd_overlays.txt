@@ -1,0 +1,5 @@
+'valve.steam.gamepadui.main' size=1920x1080 flags=0x8000 visible VROverlayType_Dashboard width=1.40
+'valve.steam.gamepadui.bar' size=1600x200 flags=0x0 visible VROverlayType_World width=1.10
+'gamescope.gamescope-0.window.1001' size=1280x720 flags=0x8000 visible VROverlayType_Dashboard width=0.90
+'gamescope.gamescope-0.cursor.1001' size=64x64 flags=0x0 not_visible VROverlayType_World width=0.05
+'steam.frame.mcp.cursor' size=128x128 flags=0x0 visible VROverlayType_World width=0.12

@@ -1,0 +1,177 @@
+"""Minimal JSON-RPC mock of frame-vr-daemon for Python integration tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import threading
+from pathlib import Path
+from typing import Any
+
+
+class MockDaemon:
+    def __init__(self, socket_path: str) -> None:
+        self.socket_path = socket_path
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.cursor = {"x": 0.0, "y": 1.4, "z": -1.0, "visible": False}
+        self.drawings: dict[str, dict[str, Any]] = {}
+
+    def start(self) -> None:
+        Path(self.socket_path).unlink(missing_ok=True)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+        for _ in range(50):
+            if Path(self.socket_path).exists():
+                return
+            self._stop.wait(0.02)
+        raise RuntimeError("mock daemon failed to bind")
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.2)
+                sock.connect(self.socket_path)
+        except OSError:
+            pass
+        if self._thread:
+            self._thread.join(timeout=1.0)
+        Path(self.socket_path).unlink(missing_ok=True)
+
+    def _serve(self) -> None:
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(self.socket_path)
+        os.chmod(self.socket_path, 0o600)
+        server.listen(8)
+        server.settimeout(0.1)
+        while not self._stop.is_set():
+            try:
+                client, _ = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with client:
+                data = b""
+                while b"\n" not in data:
+                    chunk = client.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                if not data:
+                    continue
+                line = data.decode("utf-8").splitlines()[0]
+                response = self._dispatch(json.loads(line))
+                client.sendall((json.dumps(response) + "\n").encode("utf-8"))
+        server.close()
+
+    def _dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
+        method = request.get("method")
+        params = request.get("params") or {}
+        req_id = request.get("id")
+        if method == "ping":
+            result: Any = {"ok": True, "backend": "mock", "ready": True}
+        elif method == "get_spatial_state":
+            result = {
+                "backend": "mock",
+                "hmd": {
+                    "valid": True,
+                    "position": {"x": 0.0, "y": 1.6, "z": 0.0},
+                    "orientation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+                },
+                "controllers": [
+                    {
+                        "role": "left",
+                        "pose": {
+                            "valid": True,
+                            "position": {"x": -0.25, "y": 1.1, "z": -0.35},
+                        },
+                    }
+                ],
+                "chaperone": {
+                    "valid": True,
+                    "min_x": -1.0,
+                    "max_x": 1.0,
+                    "min_z": -1.0,
+                    "max_z": 1.0,
+                    "play_width": 2.0,
+                    "play_depth": 2.0,
+                    "floor_y": 0.0,
+                    "file_fallback": False,
+                },
+                "overlays": [
+                    {
+                        "key": "valve.steam.gamepadui.main",
+                        "visible": True,
+                        "width_m": 1.4,
+                        "transform_type": "DashboardTab",
+                        "pose_source": "GetTransformForOverlayCoordinates",
+                        "pose": {
+                            "valid": True,
+                            "position": {"x": 0.0, "y": 1.4, "z": -1.2},
+                        },
+                    }
+                ],
+                "cursor": dict(self.cursor),
+                "drawings": list(self.drawings.values()),
+            }
+        elif method == "cursor_glide":
+            self.cursor.update(
+                {
+                    "x": float(params.get("x", 0.0)),
+                    "y": float(params.get("y", 1.4)),
+                    "z": float(params.get("z", -1.0)),
+                    "visible": True,
+                }
+            )
+            result = {"ok": True, "to": dict(self.cursor), "staged": params.get("auto_stage", False)}
+        elif method == "cursor_hide":
+            self.cursor["visible"] = False
+            result = {"ok": True, "visible": False}
+        elif method == "draw_callout":
+            drawing_id = params.get("id") or f"callout-{len(self.drawings) + 1}"
+            pos = {
+                "x": float(params.get("x", self.cursor["x"])),
+                "y": float(params.get("y", self.cursor["y"])),
+                "z": float(params.get("z", self.cursor["z"])),
+            }
+            if params.get("cursor_first", True):
+                self.cursor.update({**pos, "visible": True})
+            self.drawings[drawing_id] = {"id": drawing_id, "kind": "callout", "position": pos}
+            result = {
+                "ok": True,
+                "id": drawing_id,
+                "position": pos,
+                "cursor": dict(self.cursor),
+                "cursor_first": params.get("cursor_first", True),
+            }
+        elif method == "draw_3d_object":
+            drawing_id = params.get("id") or f"object-{len(self.drawings) + 1}"
+            pos = {
+                "x": float(params.get("x", 0.2)),
+                "y": float(params.get("y", 1.3)),
+                "z": float(params.get("z", -0.8)),
+            }
+            if params.get("cursor_first", True):
+                self.cursor.update({**pos, "visible": True})
+            kind = params.get("kind", "cube")
+            self.drawings[drawing_id] = {"id": drawing_id, "kind": kind, "position": pos}
+            result = {"ok": True, "id": drawing_id, "kind": kind, "position": pos}
+        elif method == "clear_drawings":
+            drawing_id = params.get("id")
+            if drawing_id:
+                self.drawings.pop(drawing_id, None)
+                cleared = [drawing_id]
+            else:
+                cleared = list(self.drawings)
+                self.drawings.clear()
+            result = {"ok": True, "cleared": cleared}
+        else:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"unknown method {method}"},
+            }
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}

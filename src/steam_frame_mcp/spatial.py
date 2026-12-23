@@ -1,0 +1,192 @@
+"""Cursor-first spatial staging: HMD-relative placement with panel avoidance."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from math import sqrt
+
+
+@dataclass(frozen=True)
+class Vec3:
+    x: float
+    y: float
+    z: float
+
+    def __add__(self, other: Vec3) -> Vec3:
+        return Vec3(self.x + other.x, self.y + other.y, self.z + other.z)
+
+    def __sub__(self, other: Vec3) -> Vec3:
+        return Vec3(self.x - other.x, self.y - other.y, self.z - other.z)
+
+    def scale(self, s: float) -> Vec3:
+        return Vec3(self.x * s, self.y * s, self.z * s)
+
+    def length(self) -> float:
+        return sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+
+    def as_dict(self) -> dict[str, float]:
+        return {"x": self.x, "y": self.y, "z": self.z}
+
+
+@dataclass(frozen=True)
+class Panel:
+    key: str
+    position: Vec3
+    width_m: float = 1.0
+
+
+@dataclass(frozen=True)
+class Chaperone:
+    min_x: float = -1.0
+    max_x: float = 1.0
+    min_z: float = -1.0
+    max_z: float = 1.0
+    floor_y: float = 0.0
+    play_width: float = 2.0
+    play_depth: float = 2.0
+    valid: bool = True
+
+
+@dataclass
+class StagingResult:
+    point: Vec3
+    avoided_panels: bool
+    clamped: bool
+    reason: str
+    sequence: list[str] = field(default_factory=list)
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return lo if v < lo else hi if v > hi else v
+
+
+def hmd_axes(pose_matrix: Sequence[Sequence[float]] | None) -> tuple[Vec3, Vec3, Vec3]:
+    """Return (right, up, forward) from an OpenVR 3x4 matrix. Forward is local -Z."""
+    if not pose_matrix:
+        return Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, -1)
+    m = pose_matrix
+    right = Vec3(m[0][0], m[1][0], m[2][0])
+    up = Vec3(m[0][1], m[1][1], m[2][1])
+    forward = Vec3(-m[0][2], -m[1][2], -m[2][2])
+    return right, up, forward
+
+
+def chaperone_from_play_area(width: float, depth: float) -> Chaperone:
+    return Chaperone(
+        min_x=-width * 0.5,
+        max_x=width * 0.5,
+        min_z=-depth * 0.5,
+        max_z=depth * 0.5,
+        play_width=width,
+        play_depth=depth,
+        valid=width > 0.05 and depth > 0.05,
+    )
+
+
+def point_overlaps_panel(point: Vec3, panel: Panel, clearance_m: float) -> bool:
+    radius = max(0.15, panel.width_m * 0.5) + clearance_m
+    return (point - panel.position).length() < radius
+
+
+def clamp_to_chaperone(
+    point: Vec3, bounds: Chaperone, inset_m: float
+) -> tuple[Vec3, bool]:
+    if not bounds.valid:
+        return point, False
+    clamped = False
+    min_x, max_x = bounds.min_x + inset_m, bounds.max_x - inset_m
+    min_z, max_z = bounds.min_z + inset_m, bounds.max_z - inset_m
+    x, y, z = point.x, point.y, point.z
+    if min_x <= max_x:
+        nx = _clamp(x, min_x, max_x)
+        clamped = clamped or nx != x
+        x = nx
+    if min_z <= max_z:
+        nz = _clamp(z, min_z, max_z)
+        clamped = clamped or nz != z
+        z = nz
+    ny = _clamp(y, bounds.floor_y + 0.35, bounds.floor_y + 2.2)
+    clamped = clamped or ny != y
+    return Vec3(x, ny, z), clamped
+
+
+def compute_staging_point(
+    hmd_position: Vec3,
+    panels: Iterable[Panel],
+    chaperone: Chaperone,
+    hmd_matrix: Sequence[Sequence[float]] | None = None,
+    preferred_distance_m: float = 1.0,
+    height_offset_m: float = -0.12,
+    clearance_m: float = 0.22,
+    inset_m: float = 0.25,
+) -> StagingResult:
+    """Pick a nearby point in front of the wearer that avoids panels and stays in bounds."""
+    right, _up_hmd, forward = hmd_axes(hmd_matrix)
+    up = Vec3(0.0, 1.0, 0.0)
+    panel_list = list(panels)
+    distances = (preferred_distance_m, 0.85, 1.15, 1.4, 0.7)
+    laterals = (0.0, -0.35, 0.35, -0.6, 0.6, -0.85, 0.85)
+    verticals = (
+        height_offset_m,
+        height_offset_m + 0.18,
+        height_offset_m - 0.16,
+        height_offset_m + 0.32,
+    )
+
+    fallback, fallback_clamped = clamp_to_chaperone(
+        hmd_position + forward.scale(preferred_distance_m) + up.scale(height_offset_m),
+        chaperone,
+        inset_m,
+    )
+
+    for dist in distances:
+        for lat in laterals:
+            for vert in verticals:
+                candidate = (
+                    hmd_position
+                    + forward.scale(dist)
+                    + right.scale(lat)
+                    + up.scale(vert)
+                )
+                candidate, clamped = clamp_to_chaperone(candidate, chaperone, inset_m)
+                if any(
+                    point_overlaps_panel(candidate, panel, clearance_m)
+                    for panel in panel_list
+                ):
+                    continue
+                return StagingResult(
+                    point=candidate,
+                    avoided_panels=True,
+                    clamped=clamped,
+                    reason="clear HMD-relative staging point",
+                    sequence=["compute_staging_point", "cursor_glide", "spawn"],
+                )
+
+    return StagingResult(
+        point=fallback,
+        avoided_panels=False,
+        clamped=fallback_clamped,
+        reason="fallback in front of HMD after panel search",
+        sequence=["compute_staging_point", "cursor_glide", "spawn"],
+    )
+
+
+def cursor_first_sequence(
+    explicit_xyz: Vec3 | None,
+    hmd_position: Vec3,
+    panels: Iterable[Panel],
+    chaperone: Chaperone,
+    hmd_matrix: Sequence[Sequence[float]] | None = None,
+) -> StagingResult:
+    """Resolve a spawn point. Explicit XYZ skips auto-staging but still records cursor-first."""
+    if explicit_xyz is not None:
+        point, clamped = clamp_to_chaperone(explicit_xyz, chaperone, 0.0)
+        return StagingResult(
+            point=point,
+            avoided_panels=False,
+            clamped=clamped,
+            reason="explicit XYZ",
+            sequence=["cursor_glide", "spawn"],
+        )
+    return compute_staging_point(hmd_position, panels, chaperone, hmd_matrix)

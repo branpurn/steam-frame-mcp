@@ -1,0 +1,102 @@
+#include "sf_spatial.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace sf {
+
+ChaperoneBounds chaperone_from_play_area(float width, float depth) {
+  ChaperoneBounds b;
+  b.play_width = width;
+  b.play_depth = depth;
+  b.min_x = -width * 0.5f;
+  b.max_x = width * 0.5f;
+  b.min_z = -depth * 0.5f;
+  b.max_z = depth * 0.5f;
+  b.floor_y = 0.f;
+  b.valid = width > 0.05f && depth > 0.05f;
+  return b;
+}
+
+bool point_overlaps_panel(Vec3 point, const PanelPose& panel, float clearance_m) {
+  const float radius = std::max(0.15f, panel.width_m * 0.5f) + clearance_m;
+  const Vec3 d = point - panel.position;
+  return length(d) < radius;
+}
+
+Vec3 clamp_to_chaperone(Vec3 point, const ChaperoneBounds& bounds, float inset_m, bool* clamped) {
+  if (clamped) *clamped = false;
+  if (!bounds.valid) {
+    return point;
+  }
+  const float min_x = bounds.min_x + inset_m;
+  const float max_x = bounds.max_x - inset_m;
+  const float min_z = bounds.min_z + inset_m;
+  const float max_z = bounds.max_z - inset_m;
+  Vec3 out = point;
+  if (min_x <= max_x) {
+    const float nx = clampf(out.x, min_x, max_x);
+    if (nx != out.x && clamped) *clamped = true;
+    out.x = nx;
+  }
+  if (min_z <= max_z) {
+    const float nz = clampf(out.z, min_z, max_z);
+    if (nz != out.z && clamped) *clamped = true;
+    out.z = nz;
+  }
+  const float min_y = bounds.floor_y + 0.35f;
+  const float max_y = bounds.floor_y + 2.2f;
+  const float ny = clampf(out.y, min_y, max_y);
+  if (ny != out.y && clamped) *clamped = true;
+  out.y = ny;
+  return out;
+}
+
+StagingResult compute_staging_point(const StagingInput& in) {
+  StagingResult result;
+  const Vec3 forward = hmd_forward(in.hmd_pose);
+  const Vec3 right = hmd_right(in.hmd_pose);
+  const Vec3 up = {0.f, 1.f, 0.f};
+
+  const float distances[] = {in.preferred_distance_m, 0.85f, 1.15f, 1.4f, 0.7f};
+  const float laterals[] = {0.f, -0.35f, 0.35f, -0.6f, 0.6f, -0.85f, 0.85f};
+  const float verticals[] = {in.height_offset_m, in.height_offset_m + 0.18f,
+                             in.height_offset_m - 0.16f, in.height_offset_m + 0.32f};
+
+  Vec3 fallback = in.hmd_position + forward * in.preferred_distance_m + up * in.height_offset_m;
+  bool fallback_clamped = false;
+  fallback = clamp_to_chaperone(fallback, in.chaperone, in.inset_m, &fallback_clamped);
+
+  for (float dist : distances) {
+    for (float lat : laterals) {
+      for (float vert : verticals) {
+        Vec3 candidate =
+            in.hmd_position + forward * dist + right * lat + up * vert;
+        bool clamped = false;
+        candidate = clamp_to_chaperone(candidate, in.chaperone, in.inset_m, &clamped);
+        bool overlap = false;
+        for (const auto& panel : in.panels) {
+          if (point_overlaps_panel(candidate, panel, in.clearance_m)) {
+            overlap = true;
+            break;
+          }
+        }
+        if (!overlap) {
+          result.point = candidate;
+          result.avoided_panels = true;
+          result.clamped = clamped;
+          result.reason = "clear HMD-relative staging point";
+          return result;
+        }
+      }
+    }
+  }
+
+  result.point = fallback;
+  result.avoided_panels = false;
+  result.clamped = fallback_clamped;
+  result.reason = "fallback in front of HMD after panel search";
+  return result;
+}
+
+}  // namespace sf
