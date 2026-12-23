@@ -61,6 +61,50 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else hi if v > hi else v
 
 
+def quat_rotate(
+    orientation: dict[str, float] | Sequence[float] | None, vector: Vec3
+) -> Vec3:
+    """Rotate a vector by an OpenVR quaternion {w,x,y,z} or [w,x,y,z]."""
+    if not orientation:
+        return vector
+    if isinstance(orientation, dict):
+        qw = float(orientation.get("w", 1.0))
+        qx = float(orientation.get("x", 0.0))
+        qy = float(orientation.get("y", 0.0))
+        qz = float(orientation.get("z", 0.0))
+    else:
+        qw, qx, qy, qz = (float(orientation[0]), float(orientation[1]), float(orientation[2]), float(orientation[3]))
+    # q * v * q^-1
+    tx = 2.0 * (qy * vector.z - qz * vector.y)
+    ty = 2.0 * (qz * vector.x - qx * vector.z)
+    tz = 2.0 * (qx * vector.y - qy * vector.x)
+    return Vec3(
+        vector.x + qw * tx + (qy * tz - qz * ty),
+        vector.y + qw * ty + (qz * tx - qx * tz),
+        vector.z + qw * tz + (qx * ty - qy * tx),
+    )
+
+
+def matrix_from_pose(pose: dict | None) -> list[list[float]] | None:
+    if not pose:
+        return None
+    matrix = pose.get("matrix")
+    if isinstance(matrix, list) and len(matrix) >= 3:
+        return matrix
+    orientation = pose.get("orientation")
+    if not orientation:
+        return None
+    right = quat_rotate(orientation, Vec3(1.0, 0.0, 0.0))
+    up = quat_rotate(orientation, Vec3(0.0, 1.0, 0.0))
+    back = quat_rotate(orientation, Vec3(0.0, 0.0, 1.0))
+    pos = pose.get("position") or {}
+    return [
+        [right.x, up.x, back.x, float(pos.get("x", 0.0))],
+        [right.y, up.y, back.y, float(pos.get("y", 0.0))],
+        [right.z, up.z, back.z, float(pos.get("z", 0.0))],
+    ]
+
+
 def hmd_axes(pose_matrix: Sequence[Sequence[float]] | None) -> tuple[Vec3, Vec3, Vec3]:
     """Return (right, up, forward) from an OpenVR 3x4 matrix. Forward is local -Z."""
     if not pose_matrix:

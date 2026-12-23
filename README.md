@@ -1,4 +1,4 @@
-# Vanilla Steam Frame MCP v0.1
+# Vanilla Steam Frame MCP v0.1.1
 
 Lean, host-native MCP server plus a C++ OpenVR helper daemon for stock Valve Steam Frame
 (SteamOS ARM64, SteamVR, Gamescope `PerAppId`). No containers, Flatpak, Distrobox, Docker,
@@ -25,8 +25,15 @@ or root required.
 ```
 
 Stock Gamescope already floats a standard top-level X11 window on `DISPLAY=:0` as
-`gamescope.gamescope-0.window.<id>`. This project never writes `GAMESCOPE_*` or `STEAM_GAME`
-root properties.
+`gamescope.gamescope-0.window.<id>`, where `<id>` is the Gamescope virtual connector id
+(not the X11 window id). `list_windows` matches those live overlays by window title and
+leaves `overlay_key` unset when no real overlay exists. This project never writes
+`GAMESCOPE_*` or `STEAM_GAME` root properties.
+
+MCP overlays set `VROverlayFlags_VisibleInDashboard` so they remain visible while the
+SteamVR Dashboard is open, keep the OpenVR front face (`-Z`) toward the HMD, and leave
+`VROverlayFlags_NoBackside` unset. The 3D cursor also requests the Steam Frame
+`no_depth_test` / `no_depth_write` compositor bits used by `system.pointer`.
 
 DashboardTab overlays (`valve.steam.gamepadui.main`, floated Gamescope windows) return
 `WrongTransformType` from `GetOverlayTransformAbsolute`. The daemon always reads 3D poses
@@ -36,9 +43,9 @@ with `GetTransformForOverlayCoordinates(overlay, TrackingUniverseStanding, {0.5,
 
 | Tool | Purpose |
 | --- | --- |
-| `health_check` | Daemon socket, SteamVR, Gamescope `PerAppId`, `gamescope-0-ei`, `DISPLAY=:0` |
+| `health_check` | Daemon socket, SteamVR, Gamescope `PerAppId` (overlays, cmdline, journal), `gamescope-0-ei`, `DISPLAY=:0` |
 | `get_spatial_state` | HMD, controllers, chaperone, overlays with 3D poses, Gamescope windows |
-| `list_windows` | Read-only `GAMESCOPE_FOCUSABLE_WINDOWS` matched to overlay keys |
+| `list_windows` | Read-only `GAMESCOPE_FOCUSABLE_WINDOWS` matched to live Gamescope overlay keys |
 | `launch_floating_app` | Start a GUI command on `DISPLAY=:0`; return PID and overlay key |
 | `close_window` | Close by tracked PID or X11 id (`WM_DELETE_WINDOW` / `SIGTERM`) |
 | `capture_screen` | `gamescopectl screenshot`, with `xwd` fallback |

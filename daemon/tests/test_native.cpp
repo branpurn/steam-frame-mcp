@@ -56,6 +56,46 @@ static void test_spatial() {
   CHECK(out.z >= -0.75f - 1e-4f);
 }
 
+static void test_overlay_facing_and_flags() {
+  const sf::Vec3 hmd{0.f, 1.6f, 0.f};
+  const sf::Vec3 overlay{0.f, 1.48f, -1.0f};
+  sf::Mat34 m = sf::billboard_facing_hmd(overlay, hmd);
+  CHECK(sf::overlay_front_faces_hmd(m, hmd));
+  CHECK(sf::dot(sf::overlay_front_normal(m), hmd - overlay) > 0.f);
+  // OpenVR overlay front is local -Z, so +Z points away from the HMD.
+  CHECK(sf::dot(sf::mat_axis_z(m), overlay - hmd) > 0.f);
+
+  sf::Mat34 identity = sf::identity_at(hmd);
+  sf::Vec3 forward = sf::hmd_forward(identity);
+  CHECK(std::fabs(forward.x) < 1e-5f);
+  CHECK(std::fabs(forward.y) < 1e-5f);
+  CHECK(forward.z < -0.9f);
+
+  sf::Mat34 yawed = identity;
+  // 90 deg yaw: local +Z maps to world +X, so HMD forward (-Z) is world -X.
+  yawed.m[0][0] = 0.f;
+  yawed.m[2][0] = -1.f;
+  yawed.m[0][2] = 1.f;
+  yawed.m[2][2] = 0.f;
+  sf::Vec3 yaw_forward = sf::hmd_forward(yawed);
+  CHECK(yaw_forward.x < -0.9f);
+
+  const sf::Vec3 side_overlay = hmd + yaw_forward * 1.0f;
+  sf::Mat34 side = sf::billboard_facing_hmd(side_overlay, hmd);
+  CHECK(sf::overlay_front_faces_hmd(side, hmd));
+
+  sf::OverlayPresentConfig callout = sf::mcp_overlay_present_config(false);
+  CHECK(callout.flags & sf::kOverlayFlagVisibleInDashboard);
+  CHECK(callout.flags & sf::kOverlayFlagHideLaserIntersection);
+  CHECK((callout.flags & sf::kOverlayFlagNoBackside) == 0);
+  sf::OverlayPresentConfig cursor = sf::mcp_overlay_present_config(true);
+  CHECK(cursor.flags & sf::kOverlayFlagVisibleInDashboard);
+  CHECK(cursor.flags & sf::kOverlayFlagSortWithNonSceneOverlays);
+  CHECK(cursor.steam_frame_flags & sf::kSteamFrameOverlayNoDepthTest);
+  CHECK(cursor.steam_frame_flags & sf::kSteamFrameOverlayNoDepthWrite);
+  CHECK(cursor.sort_order > callout.sort_order);
+}
+
 static void test_vrchap() {
   const char* text = R"({
     "jsonid": "chaperone_info",
@@ -77,6 +117,38 @@ static void test_vrchap() {
   CHECK(std::fabs(b.max_x - 1.2f) < 1e-4f);
   CHECK(sf::chaperone_looks_like_standby_stub(1.0f, 1.0f));
   CHECK(!sf::chaperone_looks_like_standby_stub(2.4f, 2.0f));
+
+  const char* mixed = R"({
+    "jsonid": "chaperone_info",
+    "universes": [
+      {
+        "collision_bounds": [
+          [[-0.5, 0, -0.5], [-0.5, 2, -0.5], [-0.5, 2, 0.5], [-0.5, 0, 0.5]]
+        ],
+        "play_area": [1.0, 1.0],
+        "universeID": "standby"
+      },
+      {
+        "collision_bounds": [
+          [[-0.72, 0, -0.84], [-0.72, 2, -0.84], [-0.72, 2, 0.84], [-0.72, 0, 0.84]],
+          [[0.72, 0, -0.84], [0.72, 2, -0.84], [0.72, 2, 0.84], [0.72, 0, 0.84]],
+          [[-0.72, 0, 0.84], [-0.72, 2, 0.84], [0.72, 2, 0.84], [0.72, 0, 0.84]],
+          [[-0.72, 0, -0.84], [-0.72, 2, -0.84], [0.72, 2, -0.84], [0.72, 0, -0.84]]
+        ],
+        "play_area": [1.44, 1.68],
+        "universeID": "room"
+      }
+    ],
+    "version": 5
+  })";
+  sf::ChaperoneBounds room;
+  CHECK(sf::parse_vrchap(mixed, &room, &err));
+  CHECK(room.valid);
+  CHECK(std::fabs(room.play_width - 1.44f) < 1e-4f);
+  CHECK(std::fabs(room.play_depth - 1.68f) < 1e-4f);
+  CHECK(std::fabs(room.min_x + 0.72f) < 1e-4f);
+  CHECK(std::fabs(room.max_x - 0.72f) < 1e-4f);
+  CHECK(!sf::chaperone_looks_like_standby_stub(room.play_width, room.play_depth));
 }
 
 static void test_raster() {
@@ -133,6 +205,27 @@ static void test_mock_scene() {
   sf::Json drawn = scene.draw_callout(call);
   CHECK(drawn.at("ok").as_bool());
   CHECK(drawn.at("cursor_first").as_bool());
+  sf::Json after = scene.spatial_state();
+  bool saw_callout_flags = false;
+  bool saw_cursor_depth = false;
+  for (const auto& o : after.at("overlays").items()) {
+    const std::string key = o.at("key").as_string();
+    if (key == "steam.frame.mcp.callout-1") {
+      saw_callout_flags = true;
+      CHECK(o.at("flags").as_int() & sf::kOverlayFlagVisibleInDashboard);
+      CHECK((o.at("flags").as_int() & sf::kOverlayFlagNoBackside) == 0);
+      const auto& pose = o.at("pose");
+      CHECK(pose.at("matrix").is_array());
+    }
+    if (key == "steam.frame.mcp.cursor") {
+      saw_cursor_depth = true;
+      CHECK(o.at("flags").as_int() & sf::kOverlayFlagVisibleInDashboard);
+      CHECK(o.at("steam_frame_flags").as_number() >=
+            static_cast<double>(sf::kSteamFrameOverlayNoDepthTest));
+    }
+  }
+  CHECK(saw_callout_flags);
+  CHECK(saw_cursor_depth);
   // Cursor-first: cursor lands on the spawned point.
   CHECK(std::fabs(drawn.at("cursor").at("x").as_number() - drawn.at("position").at("x").as_number()) <
         1e-5);
@@ -174,6 +267,7 @@ static void test_ei_dry_run() {
 int main() {
   test_json();
   test_spatial();
+  test_overlay_facing_and_flags();
   test_vrchap();
   test_raster();
   test_mock_scene();

@@ -63,6 +63,15 @@ Json Scene::pose_json(const PoseSample& p) const {
   q.set("y", Json(p.orientation.y));
   q.set("z", Json(p.orientation.z));
   o.set("orientation", std::move(q));
+  Json matrix = Json::array();
+  for (int r = 0; r < 3; ++r) {
+    Json row = Json::array();
+    for (int c = 0; c < 4; ++c) {
+      row.push(Json(p.matrix.m[r][c]));
+    }
+    matrix.push(std::move(row));
+  }
+  o.set("matrix", std::move(matrix));
   return o;
 }
 
@@ -113,6 +122,9 @@ Json Scene::spatial_state() {
     item.set("transform_type", Json(o.transform_type));
     item.set("pose", pose_json(o.pose));
     item.set("pose_source", Json("GetTransformForOverlayCoordinates"));
+    item.set("flags", Json(static_cast<int>(o.flags)));
+    item.set("sort_order", Json(static_cast<int>(o.sort_order)));
+    item.set("steam_frame_flags", Json(static_cast<double>(o.steam_frame_flags)));
     overlays.push(std::move(item));
   }
   r.set("overlays", std::move(overlays));

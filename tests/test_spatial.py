@@ -6,6 +6,8 @@ from steam_frame_mcp.spatial import (
     clamp_to_chaperone,
     compute_staging_point,
     cursor_first_sequence,
+    hmd_axes,
+    matrix_from_pose,
     point_overlaps_panel,
 )
 
@@ -49,3 +51,33 @@ def test_cursor_first_sequence_auto_stages() -> None:
     result = cursor_first_sequence(None, Vec3(0, 1.6, 0), [], chap)
     assert "cursor_glide" in result.sequence
     assert result.sequence[-1] == "spawn"
+
+
+def test_hmd_forward_is_negative_z_of_pose_matrix() -> None:
+    identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 1.6],
+        [0.0, 0.0, 1.0, 0.0],
+    ]
+    _right, _up, forward = hmd_axes(identity)
+    assert forward.z < -0.9
+    pose = {
+        "position": {"x": 0.0, "y": 1.6, "z": 0.0},
+        "orientation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+    }
+    matrix = matrix_from_pose(pose)
+    _right, _up, rebuilt = hmd_axes(matrix)
+    assert rebuilt.z < -0.9
+
+
+def test_staging_follows_hmd_look_direction() -> None:
+    # 90 degree yaw: local +Z is world +X, so forward (-Z) is world -X.
+    yawed = [
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0, 1.6],
+        [-1.0, 0.0, 0.0, 0.0],
+    ]
+    chap = chaperone_from_play_area(4.0, 4.0)
+    result = compute_staging_point(Vec3(0.0, 1.6, 0.0), [], chap, hmd_matrix=yawed)
+    assert result.point.x < -0.5
+    assert abs(result.point.z) < 0.5

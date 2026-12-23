@@ -80,6 +80,11 @@ class MockDaemon:
                     "valid": True,
                     "position": {"x": 0.0, "y": 1.6, "z": 0.0},
                     "orientation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+                    "matrix": [
+                        [1.0, 0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 1.6],
+                        [0.0, 0.0, 1.0, 0.0],
+                    ],
                 },
                 "controllers": [
                     {

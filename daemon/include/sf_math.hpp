@@ -110,7 +110,16 @@ inline Quat mat_to_quat(const Mat34& m) {
   return q;
 }
 
-// Billboard overlay so local -Z points out of the overlay toward the HMD.
+// OpenVR overlay local space: -Z points out of the overlay (front face toward viewer).
+// See IVROverlay::GetTransformForOverlayCoordinates: "-Z points out of the overlay".
+inline Vec3 overlay_front_normal(const Mat34& m) { return normalize(mat_axis_z(m) * -1.f); }
+
+inline bool overlay_front_faces_hmd(const Mat34& overlay, Vec3 hmd_pos) {
+  const Vec3 overlay_pos = mat_translation(overlay);
+  return dot(overlay_front_normal(overlay), hmd_pos - overlay_pos) > 0.f;
+}
+
+// Billboard overlay so the OpenVR front face (-Z) points toward the HMD.
 inline Mat34 billboard_facing_hmd(Vec3 overlay_pos, Vec3 hmd_pos) {
   Vec3 to_hmd = hmd_pos - overlay_pos;
   if (length(to_hmd) < 1e-5f) {
