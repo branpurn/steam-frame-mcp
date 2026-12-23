@@ -4,13 +4,16 @@
 #include "sf_scene.hpp"
 #include "sf_spatial.hpp"
 #include "sf_vr.hpp"
+#include "sf_xcursor.hpp"
 
 #include "ei_input.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 static int g_fails = 0;
 
@@ -155,18 +158,97 @@ static void test_vrchap() {
   CHECK(!sf::chaperone_looks_like_standby_stub(room.play_width, room.play_depth));
 }
 
+static void append_u32(std::vector<uint8_t>& out, uint32_t value) {
+  out.push_back(static_cast<uint8_t>(value & 0xff));
+  out.push_back(static_cast<uint8_t>((value >> 8) & 0xff));
+  out.push_back(static_cast<uint8_t>((value >> 16) & 0xff));
+  out.push_back(static_cast<uint8_t>((value >> 24) & 0xff));
+}
+
+static std::vector<uint8_t> make_synthetic_xcursor() {
+  // 2x2 image, largest of two TOC entries. Pixels are premultiplied BGRA.
+  const uint32_t ntoc = 2;
+  const uint32_t header = 16;
+  const uint32_t toc_bytes = ntoc * 12;
+  const uint32_t small_pos = header + toc_bytes;
+  const uint32_t large_pos = small_pos + 36 + 4;
+  std::vector<uint8_t> file;
+  file.insert(file.end(), {'X', 'c', 'u', 'r'});
+  append_u32(file, header);
+  append_u32(file, 0x10000);
+  append_u32(file, ntoc);
+  append_u32(file, sf::kXcursorImageType);
+  append_u32(file, 16);
+  append_u32(file, small_pos);
+  append_u32(file, sf::kXcursorImageType);
+  append_u32(file, 32);
+  append_u32(file, large_pos);
+
+  auto write_image = [&](uint32_t nominal, uint32_t width, uint32_t height,
+                         const std::vector<uint8_t>& bgra) {
+    append_u32(file, 36);
+    append_u32(file, sf::kXcursorImageType);
+    append_u32(file, nominal);
+    append_u32(file, 1);
+    append_u32(file, width);
+    append_u32(file, height);
+    append_u32(file, 0);
+    append_u32(file, 0);
+    append_u32(file, 0);
+    file.insert(file.end(), bgra.begin(), bgra.end());
+  };
+  write_image(16, 1, 1, {0, 0, 255, 255});  // opaque red
+  // 2x2: opaque red, premultiplied 50% green, transparent, opaque white
+  write_image(32, 2, 2, {
+                            0, 0, 255, 255,
+                            0, 128, 0, 128,
+                            0, 0, 0, 0,
+                            255, 255, 255, 255,
+                        });
+  return file;
+}
+
+static void test_xcursor_parser() {
+  const auto bytes = make_synthetic_xcursor();
+  sf::XcursorImage image;
+  std::string err;
+  CHECK(sf::parse_xcursor(bytes.data(), bytes.size(), &image, &err));
+  CHECK(image.texture.width == 2);
+  CHECK(image.texture.height == 2);
+  CHECK(image.nominal_size == 32);
+  CHECK(image.texture.rgba[0] == 255);
+  CHECK(image.texture.rgba[1] == 0);
+  CHECK(image.texture.rgba[2] == 0);
+  CHECK(image.texture.rgba[3] == 255);
+  CHECK(image.texture.rgba[4] == 0);
+  CHECK(image.texture.rgba[5] >= 250);
+  CHECK(image.texture.rgba[6] == 0);
+  CHECK(image.texture.rgba[7] == 128);
+  CHECK(image.texture.rgba[12] == 255);
+  CHECK(image.texture.rgba[15] == 255);
+}
+
 static void test_raster() {
-  auto cursor = sf::render_cursor_orb(64);
-  CHECK(cursor.width == 64);
-  CHECK(cursor.rgba.size() == 64u * 64u * 4u);
+  test_xcursor_parser();
+  setenv("SF_CURSOR_LABEL", "Grok", 1);
+  auto cursor = sf::render_cursor_orb(256);
+  CHECK(cursor.width == 256);
+  CHECK(cursor.rgba.size() == 256u * 256u * 4u);
   bool any = false;
-  for (uint8_t v : cursor.rgba) {
-    if (v) {
-      any = true;
-      break;
+  bool label_bright = false;
+  for (int y = 0; y < cursor.height; ++y) {
+    for (int x = 0; x < cursor.width; ++x) {
+      const size_t i = static_cast<size_t>((y * cursor.width + x) * 4);
+      if (cursor.rgba[i + 3] > 0) any = true;
+      if (y > cursor.height * 3 / 4 && cursor.rgba[i] > 240 && cursor.rgba[i + 1] > 240 &&
+          cursor.rgba[i + 2] > 240 && cursor.rgba[i + 3] > 200) {
+        label_bright = true;
+      }
     }
   }
   CHECK(any);
+  CHECK(label_bright);
+  CHECK(sf::cursor_label() == "Grok");
   auto callout = sf::render_callout("Title", "Body text for the card", "AI", {56, 189, 248, 255});
   CHECK(callout.width == 640);
   bool saw_bright = false;

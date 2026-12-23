@@ -38,6 +38,7 @@ set(SF_CORE_SOURCES
   src/sf_json.cpp
   src/sf_spatial.cpp
   src/sf_raster.cpp
+  src/sf_xcursor.cpp
   src/sf_vrchap.cpp
   src/sf_vr_mock.cpp
   src/sf_scene.cpp

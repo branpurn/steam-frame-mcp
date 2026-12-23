@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace sf {
 
@@ -34,7 +35,8 @@ class Canvas {
   std::vector<uint8_t> rgba_;
 };
 
-OverlayTexture render_cursor_orb(int size = 128);
+OverlayTexture render_cursor_orb(int size = 256);
+std::string cursor_label();
 OverlayTexture render_callout(const std::string& title, const std::string& body,
                               const std::string& badge, Color accent);
 OverlayTexture render_primitive(const std::string& kind, Color color);

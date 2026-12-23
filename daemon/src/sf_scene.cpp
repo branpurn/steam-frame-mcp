@@ -155,10 +155,10 @@ Vec3 Scene::current_cursor_pos() const {
 }
 
 bool Scene::ensure_cursor(std::string* error) {
-  if (!backend_->create_overlay(kCursorKey, "Frame MCP Cursor", 0.12f, error)) {
+  if (!backend_->create_overlay(kCursorKey, "Frame MCP Cursor", 0.13f, error)) {
     return false;
   }
-  OverlayTexture tex = render_cursor_orb(128);
+  OverlayTexture tex = render_cursor_orb(256);
   if (!backend_->set_overlay_texture(kCursorKey, tex, error)) return false;
   return true;
 }
