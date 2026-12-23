@@ -67,3 +67,10 @@ def vrcmd_path() -> str | None:
         if candidate.exists():
             return str(candidate)
     return which("vrcmd")
+
+
+def vrcmd_lib_env() -> dict[str, str]:
+    """LD_LIBRARY_PATH needed to exec host vrcmd against SteamVR's ARM64 runtime."""
+    extra = str(steamvr_root() / "bin" / "linuxarm64")
+    env_path = os.environ.get("LD_LIBRARY_PATH", "")
+    return {"LD_LIBRARY_PATH": extra if not env_path else extra + ":" + env_path}

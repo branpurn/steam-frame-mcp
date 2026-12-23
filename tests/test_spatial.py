@@ -1,4 +1,5 @@
 from steam_frame_mcp.spatial import (
+    NEIGHBOR_SPACING_M,
     Chaperone,
     Panel,
     Vec3,
@@ -49,3 +50,40 @@ def test_cursor_first_sequence_auto_stages() -> None:
     result = cursor_first_sequence(None, Vec3(0, 1.6, 0), [], chap)
     assert "cursor_glide" in result.sequence
     assert result.sequence[-1] == "spawn"
+
+
+def test_large_dashboard_keeps_neighbor_spacing() -> None:
+    hmd = Vec3(0.0, 1.6, 0.0)
+    panel = Panel("valve.steam.gamepadui.main", Vec3(0.0, 1.48, -1.0), width_m=2.67)
+    chap = chaperone_from_play_area(3.0, 3.0)
+    result = compute_staging_point(hmd, [panel], chap)
+    assert result.avoided_panels
+    assert not point_overlaps_panel(result.point, panel, 0.22)
+    offset = (result.point - panel.position).length()
+    assert offset < 0.70
+    assert abs(abs(result.point.x - panel.position.x) - NEIGHBOR_SPACING_M) < 0.08
+
+
+def test_second_drawing_does_not_overlap_callout() -> None:
+    hmd = Vec3(0.0, 1.6, 0.0)
+    chap = chaperone_from_play_area(3.0, 3.0)
+    first = compute_staging_point(hmd, [], chap)
+    callout = Panel("steam.frame.mcp.callout-1", first.point, width_m=0.45)
+    second = compute_staging_point(hmd, [callout], chap)
+    assert not point_overlaps_panel(second.point, callout, 0.22)
+    spacing = (second.point - first.point).length()
+    assert spacing > 0.35
+    assert abs(spacing - NEIGHBOR_SPACING_M) < 0.08
+
+
+def test_hmd_fallback_avoids_existing_callout_beside_wide_panel() -> None:
+    hmd = Vec3(0.0, 1.6, 0.0)
+    chap = chaperone_from_play_area(3.0, 3.0)
+    dash = Panel("main", Vec3(0.0, 1.48, -1.0), width_m=2.67)
+    first = compute_staging_point(hmd, [dash], chap)
+    callout = Panel("steam.frame.mcp.callout-1", first.point, width_m=0.45)
+    second = compute_staging_point(hmd, [dash, callout], chap)
+    assert not point_overlaps_panel(second.point, callout, 0.22)
+    assert not point_overlaps_panel(second.point, dash, 0.22)
+    spacing = (second.point - first.point).length()
+    assert 0.35 < spacing < 1.05

@@ -1,4 +1,4 @@
-"""FastMCP server exposing the v0.1 Steam Frame tool surface."""
+"""FastMCP server exposing the v0.1.2 Steam Frame tool surface."""
 
 from __future__ import annotations
 
@@ -37,9 +37,15 @@ def list_windows() -> dict[str, Any]:
 
 
 @mcp.tool
-def launch_floating_app(command: list[str] | str, timeout_s: float = 8.0) -> dict[str, Any]:
-    """Launch a standard GUI command on DISPLAY=:0 and return PID plus detected overlay key."""
-    return tools.launch_floating_app(command, timeout_s=timeout_s)
+def launch_floating_app(
+    command: list[str] | str,
+    timeout_s: float = 8.0,
+    dock_location: str = "world",
+) -> dict[str, Any]:
+    """Launch a GUI command on DISPLAY=:0 and float the new Gamescope overlay into world space."""
+    return tools.launch_floating_app(
+        command, timeout_s=timeout_s, dock_location=dock_location
+    )
 
 
 @mcp.tool

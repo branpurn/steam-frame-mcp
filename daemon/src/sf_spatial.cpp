@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace sf {
 
@@ -18,10 +19,14 @@ ChaperoneBounds chaperone_from_play_area(float width, float depth) {
   return b;
 }
 
+float panel_keepout_radius(const PanelPose& panel, float clearance_m) {
+  const float half = std::max(0.15f, panel.width_m * 0.5f);
+  return std::min(half + clearance_m, kMaxKeepoutRadiusM);
+}
+
 bool point_overlaps_panel(Vec3 point, const PanelPose& panel, float clearance_m) {
-  const float radius = std::max(0.15f, panel.width_m * 0.5f) + clearance_m;
   const Vec3 d = point - panel.position;
-  return length(d) < radius;
+  return length(d) < panel_keepout_radius(panel, clearance_m);
 }
 
 Vec3 clamp_to_chaperone(Vec3 point, const ChaperoneBounds& bounds, float inset_m, bool* clamped) {
@@ -52,20 +57,38 @@ Vec3 clamp_to_chaperone(Vec3 point, const ChaperoneBounds& bounds, float inset_m
   return out;
 }
 
+namespace {
+
+float min_panel_gap(Vec3 point, const std::vector<PanelPose>& panels, float clearance_m) {
+  float best = std::numeric_limits<float>::max();
+  if (panels.empty()) return best;
+  for (const auto& panel : panels) {
+    const float gap = length(point - panel.position) - panel_keepout_radius(panel, clearance_m);
+    best = std::min(best, gap);
+  }
+  return best;
+}
+
+}  // namespace
+
 StagingResult compute_staging_point(const StagingInput& in) {
   StagingResult result;
   const Vec3 forward = hmd_forward(in.hmd_pose);
   const Vec3 right = hmd_right(in.hmd_pose);
   const Vec3 up = {0.f, 1.f, 0.f};
+  const float step = kNeighborSpacingM;
 
-  const float distances[] = {in.preferred_distance_m, 0.85f, 1.15f, 1.4f, 0.7f};
-  const float laterals[] = {0.f, -0.35f, 0.35f, -0.6f, 0.6f, -0.85f, 0.85f};
+  const float distances[] = {in.preferred_distance_m, 0.85f, 1.15f, 0.7f};
+  const float laterals[] = {0.f, -step, step, -2.f * step, 2.f * step, -3.f * step, 3.f * step};
   const float verticals[] = {in.height_offset_m, in.height_offset_m + 0.18f,
-                             in.height_offset_m - 0.16f, in.height_offset_m + 0.32f};
+                             in.height_offset_m - 0.16f};
 
   Vec3 fallback = in.hmd_position + forward * in.preferred_distance_m + up * in.height_offset_m;
   bool fallback_clamped = false;
   fallback = clamp_to_chaperone(fallback, in.chaperone, in.inset_m, &fallback_clamped);
+  float best_gap = min_panel_gap(fallback, in.panels, in.clearance_m);
+  Vec3 best_fallback = fallback;
+  bool best_fallback_clamped = fallback_clamped;
 
   for (float dist : distances) {
     for (float lat : laterals) {
@@ -74,6 +97,12 @@ StagingResult compute_staging_point(const StagingInput& in) {
             in.hmd_position + forward * dist + right * lat + up * vert;
         bool clamped = false;
         candidate = clamp_to_chaperone(candidate, in.chaperone, in.inset_m, &clamped);
+        const float gap = min_panel_gap(candidate, in.panels, in.clearance_m);
+        if (gap > best_gap) {
+          best_gap = gap;
+          best_fallback = candidate;
+          best_fallback_clamped = clamped;
+        }
         bool overlap = false;
         for (const auto& panel : in.panels) {
           if (point_overlaps_panel(candidate, panel, in.clearance_m)) {
@@ -92,9 +121,9 @@ StagingResult compute_staging_point(const StagingInput& in) {
     }
   }
 
-  result.point = fallback;
-  result.avoided_panels = false;
-  result.clamped = fallback_clamped;
+  result.point = best_fallback;
+  result.avoided_panels = best_gap >= 0.f;
+  result.clamped = best_fallback_clamped;
   result.reason = "fallback in front of HMD after panel search";
   return result;
 }

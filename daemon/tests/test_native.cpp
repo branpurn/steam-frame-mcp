@@ -54,6 +54,39 @@ static void test_spatial() {
   CHECK(clamped);
   CHECK(out.x <= 0.75f + 1e-4f);
   CHECK(out.z >= -0.75f - 1e-4f);
+
+  in.chaperone = sf::chaperone_from_play_area(3.f, 3.f);
+  sf::PanelPose dash;
+  dash.key = "valve.steam.gamepadui.main";
+  dash.position = {0.f, 1.48f, -1.0f};
+  dash.width_m = 2.67f;
+  in.panels = {dash};
+  sf::StagingResult wide = sf::compute_staging_point(in);
+  CHECK(wide.avoided_panels);
+  CHECK(!sf::point_overlaps_panel(wide.point, dash, in.clearance_m));
+  CHECK(std::fabs(wide.point.x - dash.position.x) < 0.70f);
+
+  sf::PanelPose callout;
+  callout.key = "steam.frame.mcp.callout-1";
+  callout.position = wide.point;
+  callout.width_m = 0.45f;
+  in.panels = {dash, callout};
+  sf::StagingResult second = sf::compute_staging_point(in);
+  CHECK(!sf::point_overlaps_panel(second.point, callout, in.clearance_m));
+  CHECK(!sf::point_overlaps_panel(second.point, dash, in.clearance_m));
+  const float neighbor = sf::length(second.point - callout.position);
+  CHECK(neighbor > 0.35f);
+  CHECK(neighbor < 1.05f);
+
+  in.panels.clear();
+  sf::StagingResult first = sf::compute_staging_point(in);
+  sf::PanelPose prior;
+  prior.key = "steam.frame.mcp.callout-2";
+  prior.position = first.point;
+  prior.width_m = 0.45f;
+  in.panels = {prior};
+  sf::StagingResult next = sf::compute_staging_point(in);
+  CHECK(std::fabs(sf::length(next.point - first.point) - sf::kNeighborSpacingM) < 0.08f);
 }
 
 static void test_vrchap() {
@@ -149,9 +182,22 @@ static void test_mock_scene() {
   CHECK(drawn_obj.at("ok").as_bool());
   CHECK(drawn_obj.at("kind").as_string() == "sphere");
 
+  sf::Json obj_auto = sf::Json::object();
+  obj_auto.set("kind", sf::Json("cube"));
+  obj_auto.set("cursor_first", sf::Json(true));
+  sf::Json drawn_auto = scene.draw_3d_object(obj_auto);
+  CHECK(drawn_auto.at("ok").as_bool());
+  const float dx = static_cast<float>(drawn_auto.at("position").at("x").as_number() -
+                                     drawn.at("position").at("x").as_number());
+  const float dy = static_cast<float>(drawn_auto.at("position").at("y").as_number() -
+                                     drawn.at("position").at("y").as_number());
+  const float dz = static_cast<float>(drawn_auto.at("position").at("z").as_number() -
+                                     drawn.at("position").at("z").as_number());
+  CHECK(std::sqrt(dx * dx + dy * dy + dz * dz) > 0.35f);
+
   sf::Json clear = scene.clear_drawings(sf::Json::object());
   CHECK(clear.at("ok").as_bool());
-  CHECK(clear.at("cleared").items().size() == 2);
+  CHECK(clear.at("cleared").items().size() == 3);
 
   sf::Json hide = scene.cursor_hide();
   CHECK(hide.at("ok").as_bool());

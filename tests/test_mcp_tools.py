@@ -74,6 +74,17 @@ def test_draw_tools_cursor_first(mock_client: DaemonClient) -> None:
     assert cleared["ok"] is True
 
 
+def test_sequential_auto_stage_does_not_overlap(mock_client: DaemonClient) -> None:
+    callout = tools.draw_callout("Title", "Body")
+    obj = tools.draw_3d_object("cube")
+    assert callout["ok"] is True
+    assert obj["ok"] is True
+    a = callout["position"]
+    b = obj["position"]
+    dist = ((a["x"] - b["x"]) ** 2 + (a["y"] - b["y"]) ** 2 + (a["z"] - b["z"]) ** 2) ** 0.5
+    assert dist > 0.35
+
+
 def test_input_action_dry_run() -> None:
     result = input_action("click", dry_run=True)
     assert result["ok"] is True

@@ -7,6 +7,9 @@
 
 namespace sf {
 
+constexpr float kNeighborSpacingM = 0.45f;
+constexpr float kMaxKeepoutRadiusM = 0.40f;
+
 struct PanelPose {
   std::string key;
   Vec3 position;
@@ -43,6 +46,7 @@ struct StagingResult {
 };
 
 ChaperoneBounds chaperone_from_play_area(float width, float depth);
+float panel_keepout_radius(const PanelPose& panel, float clearance_m);
 bool point_overlaps_panel(Vec3 point, const PanelPose& panel, float clearance_m);
 Vec3 clamp_to_chaperone(Vec3 point, const ChaperoneBounds& bounds, float inset_m, bool* clamped);
 StagingResult compute_staging_point(const StagingInput& in);

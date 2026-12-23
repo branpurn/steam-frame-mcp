@@ -143,8 +143,19 @@ def parse_focusable_windows(prop_value: Any) -> list[GamescopeWindow]:
     return windows
 
 
+_WINDOW_OVERLAY_PREFIX = "gamescope.gamescope-0.window."
+
+
 def overlay_key_for_window(window_id: int) -> str:
-    return f"gamescope.gamescope-0.window.{window_id}"
+    return f"{_WINDOW_OVERLAY_PREFIX}{window_id}"
+
+
+def is_gamescope_window_overlay_key(key: str) -> bool:
+    """True only for newly spawned window overlays, never cursor or desktop chrome keys."""
+    if not key.startswith(_WINDOW_OVERLAY_PREFIX):
+        return False
+    suffix = key[len(_WINDOW_OVERLAY_PREFIX) :]
+    return suffix.isdigit()
 
 
 def match_windows_to_overlays(
