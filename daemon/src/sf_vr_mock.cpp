@@ -52,6 +52,7 @@ class MockBackend : public VrBackend {
       o.transform_type = type;
       o.pose = make_pose(pos);
       o.used_overlay_coordinates = true;
+      o.flags = 0;
       out.push_back(o);
     };
     add_system("valve.steam.gamepadui.main", "DashboardTab", {0.f, 1.4f, -1.2f}, 1.4f);
@@ -68,6 +69,9 @@ class MockBackend : public VrBackend {
       o.pose.matrix = kv.second.transform;
       o.pose.orientation = mat_to_quat(kv.second.transform);
       o.used_overlay_coordinates = true;
+      o.flags = kv.second.flags;
+      o.sort_order = kv.second.sort_order;
+      o.steam_frame_flags = kv.second.steam_frame_flags;
       out.push_back(o);
     }
     return out;
@@ -82,6 +86,11 @@ class MockBackend : public VrBackend {
     o.width_m = width_m;
     o.visible = false;
     o.transform = identity_at({0.f, 1.4f, -1.f});
+    const bool cursor = key.find(".cursor") != std::string::npos;
+    const OverlayPresentConfig cfg = mcp_overlay_present_config(cursor);
+    o.flags = cfg.flags;
+    o.sort_order = cfg.sort_order;
+    o.steam_frame_flags = cfg.steam_frame_flags;
     overlays_[key] = o;
     return true;
   }
@@ -134,6 +143,9 @@ class MockBackend : public VrBackend {
     bool visible = false;
     Mat34 transform;
     OverlayTexture texture;
+    uint32_t flags = 0;
+    uint32_t sort_order = 0;
+    uint64_t steam_frame_flags = 0;
   };
 
   bool ready_ = false;

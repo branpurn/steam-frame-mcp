@@ -63,6 +63,15 @@ Json Scene::pose_json(const PoseSample& p) const {
   q.set("y", Json(p.orientation.y));
   q.set("z", Json(p.orientation.z));
   o.set("orientation", std::move(q));
+  Json matrix = Json::array();
+  for (int r = 0; r < 3; ++r) {
+    Json row = Json::array();
+    for (int c = 0; c < 4; ++c) {
+      row.push(Json(p.matrix.m[r][c]));
+    }
+    matrix.push(std::move(row));
+  }
+  o.set("matrix", std::move(matrix));
   return o;
 }
 
@@ -113,6 +122,9 @@ Json Scene::spatial_state() {
     item.set("transform_type", Json(o.transform_type));
     item.set("pose", pose_json(o.pose));
     item.set("pose_source", Json("GetTransformForOverlayCoordinates"));
+    item.set("flags", Json(static_cast<int>(o.flags)));
+    item.set("sort_order", Json(static_cast<int>(o.sort_order)));
+    item.set("steam_frame_flags", Json(static_cast<double>(o.steam_frame_flags)));
     overlays.push(std::move(item));
   }
   r.set("overlays", std::move(overlays));
@@ -145,10 +157,10 @@ Vec3 Scene::current_cursor_pos() const {
 }
 
 bool Scene::ensure_cursor(std::string* error) {
-  if (!backend_->create_overlay(kCursorKey, "Frame MCP Cursor", 0.12f, error)) {
+  if (!backend_->create_overlay(kCursorKey, "Frame MCP Cursor", 0.16f, error)) {
     return false;
   }
-  OverlayTexture tex = render_cursor_orb(128);
+  OverlayTexture tex = render_cursor_orb(320);
   if (!backend_->set_overlay_texture(kCursorKey, tex, error)) return false;
   return true;
 }
@@ -309,7 +321,7 @@ Json Scene::draw_callout(const Json& params) {
   const std::string title = params.at("title").as_string("Callout");
   const std::string body = params.at("body").as_string("");
   const std::string badge = params.at("badge").as_string("");
-  Color accent = parse_color(params, {64, 196, 255, 255});
+  Color accent = parse_color(params, {56, 189, 248, 255});
   OverlayTexture tex = render_callout(title, body, badge, accent);
   if (!backend_->create_overlay(key, title, 0.45f, &err) ||
       !backend_->set_overlay_texture(key, tex, &err)) {
@@ -330,6 +342,16 @@ Json Scene::draw_callout(const Json& params) {
   d.position = target;
   d.width_m = 0.45f;
   drawings_[id] = d;
+
+  if (cursor_first) {
+    const Vec3 right = hmd_right(hmd.matrix);
+    Vec3 to_hmd = hmd.position - target;
+    const float len = length(to_hmd);
+    if (len > 1e-4f) to_hmd = to_hmd * (1.f / len);
+    cursor_pos_ = target + right * (0.45f * 0.55f) + Vec3{0.f, -0.10f, 0.f} + to_hmd * 0.03f;
+    cursor_visible_ = true;
+    apply_cursor_pose();
+  }
 
   Json r = Json::object();
   r.set("ok", Json(true));
@@ -366,7 +388,7 @@ Json Scene::draw_3d_object(const Json& params) {
   }
   const std::string id = params.at("id").as_string("object-" + std::to_string(next_id_++));
   const std::string key = "steam.frame.mcp." + id;
-  Color color = parse_color(params, {255, 180, 64, 255});
+  Color color = parse_color(params, {56, 189, 248, 255});
   OverlayTexture tex = render_primitive(kind, color);
   const float width = static_cast<float>(params.at("width_m").as_number(0.28));
   if (!backend_->create_overlay(key, kind, width, &err) ||
@@ -387,6 +409,16 @@ Json Scene::draw_3d_object(const Json& params) {
   d.position = target;
   d.width_m = width;
   drawings_[id] = d;
+
+  if (cursor_first) {
+    const Vec3 right = hmd_right(hmd.matrix);
+    Vec3 to_hmd = hmd.position - target;
+    const float len = length(to_hmd);
+    if (len > 1e-4f) to_hmd = to_hmd * (1.f / len);
+    cursor_pos_ = target + right * (width * 0.55f) + Vec3{0.f, -0.10f, 0.f} + to_hmd * 0.03f;
+    cursor_visible_ = true;
+    apply_cursor_pose();
+  }
 
   Json r = Json::object();
   r.set("ok", Json(true));

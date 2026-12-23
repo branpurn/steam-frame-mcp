@@ -3,6 +3,7 @@
 #include "sf_math.hpp"
 #include "sf_spatial.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,7 +30,40 @@ struct OverlaySample {
   std::string transform_type;  // Absolute, DashboardTab, ...
   PoseSample pose;             // from GetTransformForOverlayCoordinates center
   bool used_overlay_coordinates = true;
+  uint32_t flags = 0;
+  uint32_t sort_order = 0;
+  uint64_t steam_frame_flags = 0;
 };
+
+// Public OpenVR overlay flags used by MCP overlays. Values match openvr.h.
+constexpr uint32_t kOverlayFlagSortWithNonSceneOverlays = 1u << 14;
+constexpr uint32_t kOverlayFlagVisibleInDashboard = 1u << 15;
+constexpr uint32_t kOverlayFlagHideLaserIntersection = 1u << 19;
+constexpr uint32_t kOverlayFlagIsPremultiplied = 1u << 21;
+constexpr uint32_t kOverlayFlagNoBackside = 1u << 29;
+// Steam Frame compositor bits reported by `vrcmd --overlays` on system.pointer
+// (flags=0x300200000 is_premult, no_depth_test, no_depth_write). Public OpenVR
+// 2.18 VROverlayFlags is a 32-bit enum; these bits are applied when the runtime
+// overlay interface accepts a widened flag value.
+constexpr uint64_t kSteamFrameOverlayNoDepthTest = 1ull << 32;
+constexpr uint64_t kSteamFrameOverlayNoDepthWrite = 1ull << 33;
+
+struct OverlayPresentConfig {
+  uint32_t flags = 0;
+  uint64_t steam_frame_flags = 0;
+  uint32_t sort_order = 0;
+};
+
+inline OverlayPresentConfig mcp_overlay_present_config(bool cursor) {
+  OverlayPresentConfig cfg;
+  cfg.flags = kOverlayFlagVisibleInDashboard | kOverlayFlagHideLaserIntersection;
+  cfg.sort_order = cursor ? 200u : 100u;
+  if (cursor) {
+    cfg.flags |= kOverlayFlagSortWithNonSceneOverlays;
+    cfg.steam_frame_flags = kSteamFrameOverlayNoDepthTest | kSteamFrameOverlayNoDepthWrite;
+  }
+  return cfg;
+}
 
 struct OverlayTexture {
   int width = 0;

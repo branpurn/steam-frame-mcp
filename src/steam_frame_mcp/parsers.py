@@ -8,10 +8,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 _VRCMD_KEY = re.compile(r"^'([^']+)'\s+(.*)$")
+_VRCMD_NAME = re.compile(r"--\s+'([^']*)'")
 _VRCMD_SIZE = re.compile(r"size=(\d+)x(\d+)")
 _VRCMD_FLAGS = re.compile(r"flags=0x([0-9a-fA-F]+)")
 _VRCMD_VISIBLE = re.compile(r"\b(visible|not_visible)\b")
 _VRCMD_WIDTH = re.compile(r"\bwidth=([0-9]*\.?[0-9]+)")
+_GAMESCOPE_WINDOW_OVERLAY = re.compile(r"^gamescope\.gamescope-0\.window\.\d+$")
+_PER_APP_ID = re.compile(r"per[\s_-]*app[\s_-]*id", re.I)
 _XPROP_LINE = re.compile(
     r"^([A-Za-z0-9_]+)\(([^)]*)\)\s*=\s*(.*)$"
 )
@@ -23,6 +26,7 @@ _WINDOW_ID = re.compile(r"0x[0-9a-fA-F]+|\d+")
 @dataclass
 class OverlayInfo:
     key: str
+    name: str = ""
     visible: bool = False
     width_px: int = 0
     height_px: int = 0
@@ -72,6 +76,9 @@ def parse_vrcmd_overlays(text: str) -> list[OverlayInfo]:
             continue
         key, rest = match.group(1), match.group(2)
         info = OverlayInfo(key=key, raw=line)
+        named = _VRCMD_NAME.search(rest)
+        if named:
+            info.name = named.group(1)
         size = _VRCMD_SIZE.search(rest)
         if size:
             info.width_px = int(size.group(1))
@@ -143,33 +150,103 @@ def parse_focusable_windows(prop_value: Any) -> list[GamescopeWindow]:
     return windows
 
 
-_WINDOW_OVERLAY_PREFIX = "gamescope.gamescope-0.window."
-
-
 def overlay_key_for_window(window_id: int) -> str:
-    return f"{_WINDOW_OVERLAY_PREFIX}{window_id}"
+    """Legacy helper. Live PerAppId overlay keys use the Gamescope connector id, not the X11 id."""
+    return f"gamescope.gamescope-0.window.{window_id}"
+
+
+def is_gamescope_window_overlay(key: str) -> bool:
+    return bool(_GAMESCOPE_WINDOW_OVERLAY.match(key))
 
 
 def is_gamescope_window_overlay_key(key: str) -> bool:
-    """True only for newly spawned window overlays, never cursor or desktop chrome keys."""
-    if not key.startswith(_WINDOW_OVERLAY_PREFIX):
-        return False
-    suffix = key[len(_WINDOW_OVERLAY_PREFIX) :]
-    return suffix.isdigit()
+    """True only for window overlays, never cursor or dashboard chrome keys."""
+    return is_gamescope_window_overlay(key)
+
+
+def normalize_title(value: str | None) -> str:
+    if not value:
+        return ""
+    return " ".join(str(value).split()).casefold()
+
+
+def _overlay_candidates(
+    overlay_keys: list[str] | None,
+    overlays: list[OverlayInfo] | None,
+) -> list[OverlayInfo]:
+    if overlays is not None:
+        items = list(overlays)
+    else:
+        items = [OverlayInfo(key=key) for key in overlay_keys or []]
+    return [item for item in items if is_gamescope_window_overlay(item.key)]
 
 
 def match_windows_to_overlays(
-    windows: list[GamescopeWindow], overlay_keys: list[str]
+    windows: list[GamescopeWindow],
+    overlay_keys: list[str] | None = None,
+    overlays: list[OverlayInfo] | None = None,
 ) -> list[GamescopeWindow]:
-    keys = set(overlay_keys)
-    matched: list[GamescopeWindow] = []
+    """Match X11 windows to live Gamescope overlay keys by title, never by fabricating ids."""
+    candidates = _overlay_candidates(overlay_keys, overlays)
+    used: set[str] = set()
     for window in windows:
-        key = overlay_key_for_window(window.window_id)
-        window.overlay_key = key if key in keys or not keys else key
-        if not keys or key in keys:
-            window.overlay_key = key
-        matched.append(window)
-    return matched
+        window.overlay_key = None
+
+    def take(window: GamescopeWindow, overlay: OverlayInfo) -> None:
+        window.overlay_key = overlay.key
+        used.add(overlay.key)
+
+    def unused() -> list[OverlayInfo]:
+        return [item for item in candidates if item.key not in used]
+
+    for window in windows:
+        title = window.title or ""
+        if not title:
+            continue
+        for overlay in unused():
+            if overlay.name and overlay.name == title:
+                take(window, overlay)
+                break
+
+    for window in windows:
+        if window.overlay_key:
+            continue
+        needle = normalize_title(window.title)
+        if not needle:
+            continue
+        for overlay in unused():
+            if overlay.name and normalize_title(overlay.name) == needle:
+                take(window, overlay)
+                break
+
+    for window in windows:
+        if window.overlay_key:
+            continue
+        needle = normalize_title(window.title)
+        if not needle:
+            continue
+        hits = [
+            overlay
+            for overlay in unused()
+            if overlay.name
+            and (
+                needle in normalize_title(overlay.name)
+                or normalize_title(overlay.name) in needle
+            )
+        ]
+        if len(hits) == 1:
+            take(window, hits[0])
+
+    unmatched_windows = [window for window in windows if not window.overlay_key]
+    unmatched_overlays = unused()
+    if (
+        len(windows) == 1
+        and len(candidates) == 1
+        and unmatched_windows
+        and unmatched_overlays
+    ):
+        take(unmatched_windows[0], unmatched_overlays[0])
+    return windows
 
 
 def parse_gamescopectl_focus_info(text: str) -> FocusInfo:
@@ -181,7 +258,7 @@ def parse_gamescopectl_focus_info(text: str) -> FocusInfo:
             parts = line.split(":", 1)
             info.strategy = parts[-1].strip() if len(parts) == 2 else line
             info.extras["strategy_line"] = line
-        if "perappid" in lower.replace(" ", "").replace("_", ""):
+        if _PER_APP_ID.search(line):
             info.strategy = info.strategy or "PerAppId"
         focused = re.search(
             r"focus(?:ed)?(?: window)?\s*[:=]\s*(0x[0-9a-fA-F]+|\d+)", line, re.I
@@ -195,15 +272,49 @@ def parse_gamescopectl_focus_info(text: str) -> FocusInfo:
     return info
 
 
+def _universe_play_area(uni: dict[str, Any]) -> tuple[float, float]:
+    play = uni.get("play_area") or [2.0, 2.0]
+    width = float(play[0])
+    depth = float(play[1]) if len(play) > 1 else width
+    return width, depth
+
+
+def _universe_quad_count(uni: dict[str, Any]) -> int:
+    quads = uni.get("collision_bounds") or []
+    return len(quads) if isinstance(quads, list) else 0
+
+
+def select_vrchap_universe(universes: list[Any]) -> dict[str, Any]:
+    """Prefer the largest calibrated room over a newer 1x1 m standby stub."""
+    scored: list[tuple[tuple[int, float, int], dict[str, Any]]] = []
+    for uni in universes:
+        if not isinstance(uni, dict):
+            continue
+        width, depth = _universe_play_area(uni)
+        stub = chaperone_is_standby_stub(width, depth)
+        scored.append(
+            (
+                (
+                    0 if stub else 1,
+                    width * depth,
+                    _universe_quad_count(uni),
+                ),
+                uni,
+            )
+        )
+    if not scored:
+        raise ValueError("vrchap missing universes")
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return scored[0][1]
+
+
 def parse_vrchap(text: str) -> ChaperoneFile:
     data = json.loads(text)
     universes = data.get("universes") or []
     if not universes:
         raise ValueError("vrchap missing universes")
-    uni = universes[0]
-    play = uni.get("play_area") or [2.0, 2.0]
-    width = float(play[0])
-    depth = float(play[1]) if len(play) > 1 else width
+    uni = select_vrchap_universe(universes)
+    width, depth = _universe_play_area(uni)
     quads = uni.get("collision_bounds") or []
     xs: list[float] = []
     zs: list[float] = []
@@ -239,3 +350,11 @@ def parse_vrchap(text: str) -> ChaperoneFile:
 
 def chaperone_is_standby_stub(width: float, depth: float) -> bool:
     return 0.0 < width <= 1.05 and 0.0 < depth <= 1.05
+
+
+def text_indicates_per_app_id(text: str) -> bool:
+    return bool(_PER_APP_ID.search(text or ""))
+
+
+def overlays_indicate_per_app_id(overlay_keys: list[str]) -> bool:
+    return any(is_gamescope_window_overlay(key) for key in overlay_keys)

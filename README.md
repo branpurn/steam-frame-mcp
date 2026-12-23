@@ -25,8 +25,20 @@ or root required.
 ```
 
 Stock Gamescope already floats a standard top-level X11 window on `DISPLAY=:0` as
-`gamescope.gamescope-0.window.<id>`. This project never writes `GAMESCOPE_*` or `STEAM_GAME`
-root properties.
+`gamescope.gamescope-0.window.<id>`, where `<id>` is the Gamescope virtual connector id
+(not the X11 window id). `list_windows` matches those live overlays by window title and
+leaves `overlay_key` unset when no real overlay exists. This project never writes
+`GAMESCOPE_*` or `STEAM_GAME` root properties.
+
+MCP overlays set `VROverlayFlags_VisibleInDashboard` so they remain visible while the
+SteamVR Dashboard is open, face the HMD with overlay `+Z` toward the viewer (`+X` right,
+`+Y` up), and leave `VROverlayFlags_NoBackside` unset. Overlay alpha and color are set to
+full brightness. Consecutive MCP drawings are treated as staging obstacles so they land
+side by side. The 3D cursor prefers the native Valve Steam `left_ptr` Xcursor
+(`/usr/share/icons/steam/cursors/left_ptr`, override with `SF_CURSOR_PATH`), draws a
+Noto Sans `Grok` subtitle (`SF_CURSOR_LABEL`, empty disables it), parks beside spawned
+callouts, and requests the Steam Frame `no_depth_test` / `no_depth_write` compositor
+bits used by `system.pointer`. Callout cards use FreeType2 Noto Sans when available.
 
 DashboardTab overlays (`valve.steam.gamepadui.main`, floated Gamescope windows) return
 `WrongTransformType` from `GetOverlayTransformAbsolute`. The daemon always reads 3D poses
@@ -36,9 +48,9 @@ with `GetTransformForOverlayCoordinates(overlay, TrackingUniverseStanding, {0.5,
 
 | Tool | Purpose |
 | --- | --- |
-| `health_check` | Daemon socket, SteamVR, Gamescope `PerAppId`, `gamescope-0-ei`, `DISPLAY=:0` |
+| `health_check` | Daemon socket, SteamVR, Gamescope `PerAppId` (overlays, cmdline, journal), `gamescope-0-ei`, `DISPLAY=:0` |
 | `get_spatial_state` | HMD, controllers, chaperone, overlays with 3D poses, Gamescope windows |
-| `list_windows` | Read-only `GAMESCOPE_FOCUSABLE_WINDOWS` matched to overlay keys |
+| `list_windows` | Read-only `GAMESCOPE_FOCUSABLE_WINDOWS` matched to live Gamescope overlay keys |
 | `launch_floating_app` | Start a GUI command on `DISPLAY=:0` (Flatpak-aware); float the new overlay via `vrcmd --dock-overlay` |
 | `close_window` | Close by tracked PID or X11 id (`WM_DELETE_WINDOW` / `SIGTERM`) |
 | `capture_screen` | `gamescopectl screenshot` (polls for the async PNG), with `xwd` fallback |

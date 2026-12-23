@@ -4,13 +4,16 @@
 #include "sf_scene.hpp"
 #include "sf_spatial.hpp"
 #include "sf_vr.hpp"
+#include "sf_xcursor.hpp"
 
 #include "ei_input.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 static int g_fails = 0;
 
@@ -89,6 +92,50 @@ static void test_spatial() {
   CHECK(std::fabs(sf::length(next.point - first.point) - sf::kNeighborSpacingM) < 0.08f);
 }
 
+static void test_overlay_facing_and_flags() {
+  const sf::Vec3 hmd{0.f, 1.6f, 0.f};
+  const sf::Vec3 overlay{0.f, 1.48f, -1.0f};
+  sf::Mat34 m = sf::billboard_facing_hmd(overlay, hmd);
+  CHECK(sf::overlay_front_faces_hmd(m, hmd));
+  CHECK(sf::overlay_basis_is_right_handed(m));
+  CHECK(sf::dot(sf::cross(sf::mat_axis_x(m), sf::mat_axis_y(m)), sf::mat_axis_z(m)) > 0.9f);
+  CHECK(sf::dot(sf::mat_axis_z(m), hmd - overlay) > 0.f);
+  CHECK(sf::dot(sf::mat_axis_x(m), sf::hmd_right(sf::identity_at(hmd))) > 0.f);
+
+  sf::Mat34 identity = sf::identity_at(hmd);
+  sf::Vec3 forward = sf::hmd_forward(identity);
+  CHECK(std::fabs(forward.x) < 1e-5f);
+  CHECK(std::fabs(forward.y) < 1e-5f);
+  CHECK(forward.z < -0.9f);
+
+  sf::Mat34 yawed = identity;
+  // 90 deg yaw: local +Z maps to world +X, so HMD forward (-Z) is world -X.
+  yawed.m[0][0] = 0.f;
+  yawed.m[2][0] = -1.f;
+  yawed.m[0][2] = 1.f;
+  yawed.m[2][2] = 0.f;
+  sf::Vec3 yaw_forward = sf::hmd_forward(yawed);
+  CHECK(yaw_forward.x < -0.9f);
+
+  const sf::Vec3 side_overlay = hmd + yaw_forward * 1.0f;
+  sf::Mat34 side = sf::billboard_facing_hmd(side_overlay, hmd);
+  CHECK(sf::overlay_front_faces_hmd(side, hmd));
+  CHECK(sf::overlay_basis_is_right_handed(side));
+  CHECK(sf::dot(sf::mat_axis_z(side), hmd - side_overlay) > 0.f);
+  CHECK(sf::dot(sf::mat_axis_x(side), sf::hmd_right(yawed)) > 0.f);
+
+  sf::OverlayPresentConfig callout = sf::mcp_overlay_present_config(false);
+  CHECK(callout.flags & sf::kOverlayFlagVisibleInDashboard);
+  CHECK(callout.flags & sf::kOverlayFlagHideLaserIntersection);
+  CHECK((callout.flags & sf::kOverlayFlagNoBackside) == 0);
+  sf::OverlayPresentConfig cursor = sf::mcp_overlay_present_config(true);
+  CHECK(cursor.flags & sf::kOverlayFlagVisibleInDashboard);
+  CHECK(cursor.flags & sf::kOverlayFlagSortWithNonSceneOverlays);
+  CHECK(cursor.steam_frame_flags & sf::kSteamFrameOverlayNoDepthTest);
+  CHECK(cursor.steam_frame_flags & sf::kSteamFrameOverlayNoDepthWrite);
+  CHECK(cursor.sort_order > callout.sort_order);
+}
+
 static void test_vrchap() {
   const char* text = R"({
     "jsonid": "chaperone_info",
@@ -110,22 +157,155 @@ static void test_vrchap() {
   CHECK(std::fabs(b.max_x - 1.2f) < 1e-4f);
   CHECK(sf::chaperone_looks_like_standby_stub(1.0f, 1.0f));
   CHECK(!sf::chaperone_looks_like_standby_stub(2.4f, 2.0f));
+
+  const char* mixed = R"({
+    "jsonid": "chaperone_info",
+    "universes": [
+      {
+        "collision_bounds": [
+          [[-0.5, 0, -0.5], [-0.5, 2, -0.5], [-0.5, 2, 0.5], [-0.5, 0, 0.5]]
+        ],
+        "play_area": [1.0, 1.0],
+        "universeID": "standby"
+      },
+      {
+        "collision_bounds": [
+          [[-0.72, 0, -0.84], [-0.72, 2, -0.84], [-0.72, 2, 0.84], [-0.72, 0, 0.84]],
+          [[0.72, 0, -0.84], [0.72, 2, -0.84], [0.72, 2, 0.84], [0.72, 0, 0.84]],
+          [[-0.72, 0, 0.84], [-0.72, 2, 0.84], [0.72, 2, 0.84], [0.72, 0, 0.84]],
+          [[-0.72, 0, -0.84], [-0.72, 2, -0.84], [0.72, 2, -0.84], [0.72, 0, -0.84]]
+        ],
+        "play_area": [1.44, 1.68],
+        "universeID": "room"
+      }
+    ],
+    "version": 5
+  })";
+  sf::ChaperoneBounds room;
+  CHECK(sf::parse_vrchap(mixed, &room, &err));
+  CHECK(room.valid);
+  CHECK(std::fabs(room.play_width - 1.44f) < 1e-4f);
+  CHECK(std::fabs(room.play_depth - 1.68f) < 1e-4f);
+  CHECK(std::fabs(room.min_x + 0.72f) < 1e-4f);
+  CHECK(std::fabs(room.max_x - 0.72f) < 1e-4f);
+  CHECK(!sf::chaperone_looks_like_standby_stub(room.play_width, room.play_depth));
+}
+
+static void append_u32(std::vector<uint8_t>& out, uint32_t value) {
+  out.push_back(static_cast<uint8_t>(value & 0xff));
+  out.push_back(static_cast<uint8_t>((value >> 8) & 0xff));
+  out.push_back(static_cast<uint8_t>((value >> 16) & 0xff));
+  out.push_back(static_cast<uint8_t>((value >> 24) & 0xff));
+}
+
+static std::vector<uint8_t> make_synthetic_xcursor() {
+  // 2x2 image, largest of two TOC entries. Pixels are premultiplied BGRA.
+  const uint32_t ntoc = 2;
+  const uint32_t header = 16;
+  const uint32_t toc_bytes = ntoc * 12;
+  const uint32_t small_pos = header + toc_bytes;
+  const uint32_t large_pos = small_pos + 36 + 4;
+  std::vector<uint8_t> file;
+  file.insert(file.end(), {'X', 'c', 'u', 'r'});
+  append_u32(file, header);
+  append_u32(file, 0x10000);
+  append_u32(file, ntoc);
+  append_u32(file, sf::kXcursorImageType);
+  append_u32(file, 16);
+  append_u32(file, small_pos);
+  append_u32(file, sf::kXcursorImageType);
+  append_u32(file, 32);
+  append_u32(file, large_pos);
+
+  auto write_image = [&](uint32_t nominal, uint32_t width, uint32_t height,
+                         const std::vector<uint8_t>& bgra) {
+    append_u32(file, 36);
+    append_u32(file, sf::kXcursorImageType);
+    append_u32(file, nominal);
+    append_u32(file, 1);
+    append_u32(file, width);
+    append_u32(file, height);
+    append_u32(file, 0);
+    append_u32(file, 0);
+    append_u32(file, 0);
+    file.insert(file.end(), bgra.begin(), bgra.end());
+  };
+  write_image(16, 1, 1, {0, 0, 255, 255});  // opaque red
+  // 2x2: opaque red, premultiplied 50% green, transparent, opaque white
+  write_image(32, 2, 2, {
+                            0, 0, 255, 255,
+                            0, 128, 0, 128,
+                            0, 0, 0, 0,
+                            255, 255, 255, 255,
+                        });
+  return file;
+}
+
+static void test_xcursor_parser() {
+  const auto bytes = make_synthetic_xcursor();
+  sf::XcursorImage image;
+  std::string err;
+  CHECK(sf::parse_xcursor(bytes.data(), bytes.size(), &image, &err));
+  CHECK(image.texture.width == 2);
+  CHECK(image.texture.height == 2);
+  CHECK(image.nominal_size == 32);
+  CHECK(image.texture.rgba[0] == 255);
+  CHECK(image.texture.rgba[1] == 0);
+  CHECK(image.texture.rgba[2] == 0);
+  CHECK(image.texture.rgba[3] == 255);
+  CHECK(image.texture.rgba[4] == 0);
+  CHECK(image.texture.rgba[5] >= 250);
+  CHECK(image.texture.rgba[6] == 0);
+  CHECK(image.texture.rgba[7] == 128);
+  CHECK(image.texture.rgba[12] == 255);
+  CHECK(image.texture.rgba[15] == 255);
 }
 
 static void test_raster() {
-  auto cursor = sf::render_cursor_orb(64);
-  CHECK(cursor.width == 64);
-  CHECK(cursor.rgba.size() == 64u * 64u * 4u);
+  test_xcursor_parser();
+  setenv("SF_CURSOR_LABEL", "Grok", 1);
+  auto cursor = sf::render_cursor_orb(320);
+  CHECK(cursor.width == 320);
+  CHECK(cursor.rgba.size() == 320u * 320u * 4u);
   bool any = false;
-  for (uint8_t v : cursor.rgba) {
-    if (v) {
-      any = true;
-      break;
+  bool label_bright = false;
+  for (int y = 0; y < cursor.height; ++y) {
+    for (int x = 0; x < cursor.width; ++x) {
+      const size_t i = static_cast<size_t>((y * cursor.width + x) * 4);
+      if (cursor.rgba[i + 3] > 0) any = true;
+      if (y > cursor.height * 3 / 4 && cursor.rgba[i] > 240 && cursor.rgba[i + 1] > 240 &&
+          cursor.rgba[i + 2] > 240 && cursor.rgba[i + 3] > 200) {
+        label_bright = true;
+      }
     }
   }
   CHECK(any);
-  auto callout = sf::render_callout("Title", "Body text for the card", "AI", {64, 196, 255, 255});
-  CHECK(callout.width == 640);
+  CHECK(label_bright);
+  CHECK(sf::cursor_label() == "Grok");
+  auto callout = sf::render_callout("Title", "Body text for the card", "AI", {56, 189, 248, 255});
+  CHECK(callout.width == 960);
+  CHECK(callout.height == 540);
+  bool saw_bright = false;
+  bool saw_white_text = false;
+  for (size_t i = 0; i + 3 < callout.rgba.size(); i += 4) {
+    if (callout.rgba[i + 3] >= 230 && callout.rgba[i] >= 50) saw_bright = true;
+    if (callout.rgba[i] >= 230 && callout.rgba[i + 1] >= 230 && callout.rgba[i + 2] >= 230 &&
+        callout.rgba[i + 3] >= 200) {
+      saw_white_text = true;
+    }
+  }
+  CHECK(saw_bright);
+  CHECK(saw_white_text);
+  // Bitmap 'F' is not mirrored: the top bar extends to the right of the stem.
+  sf::Canvas glyph(32, 16);
+  glyph.clear({0, 0, 0, 0});
+  glyph.draw_text(2, 2, "F", {255, 255, 255, 255}, 1);
+  auto glyph_tex = glyph.texture();
+  auto px = [&](int x, int y) { return glyph_tex.rgba[(y * 32 + x) * 4 + 3]; };
+  CHECK(px(2, 2) > 0);
+  CHECK(px(6, 2) > 0);
+  CHECK(px(2, 8) > 0);
+  CHECK(px(6, 8) == 0);
   auto cube = sf::render_primitive("cube", {255, 180, 64, 255});
   CHECK(cube.rgba.size() == 384u * 384u * 4u);
 }
@@ -166,11 +346,49 @@ static void test_mock_scene() {
   sf::Json drawn = scene.draw_callout(call);
   CHECK(drawn.at("ok").as_bool());
   CHECK(drawn.at("cursor_first").as_bool());
-  // Cursor-first: cursor lands on the spawned point.
-  CHECK(std::fabs(drawn.at("cursor").at("x").as_number() - drawn.at("position").at("x").as_number()) <
-        1e-5);
-  CHECK(std::fabs(drawn.at("cursor").at("z").as_number() - drawn.at("position").at("z").as_number()) <
-        1e-5);
+  sf::Json after = scene.spatial_state();
+  bool saw_callout_flags = false;
+  bool saw_cursor_depth = false;
+  for (const auto& o : after.at("overlays").items()) {
+    const std::string key = o.at("key").as_string();
+    if (key == "steam.frame.mcp.callout-1") {
+      saw_callout_flags = true;
+      CHECK(o.at("flags").as_int() & sf::kOverlayFlagVisibleInDashboard);
+      CHECK((o.at("flags").as_int() & sf::kOverlayFlagNoBackside) == 0);
+      const auto& pose = o.at("pose");
+      CHECK(pose.at("matrix").is_array());
+    }
+    if (key == "steam.frame.mcp.cursor") {
+      saw_cursor_depth = true;
+      CHECK(o.at("flags").as_int() & sf::kOverlayFlagVisibleInDashboard);
+      CHECK(o.at("steam_frame_flags").as_number() >=
+            static_cast<double>(sf::kSteamFrameOverlayNoDepthTest));
+    }
+  }
+  CHECK(saw_callout_flags);
+  CHECK(saw_cursor_depth);
+
+  sf::Json first_pos = drawn.at("position");
+  sf::Json obj_params = sf::Json::object();
+  obj_params.set("kind", sf::Json("cube"));
+  obj_params.set("cursor_first", sf::Json(true));
+  sf::Json second = scene.draw_3d_object(obj_params);
+  CHECK(second.at("ok").as_bool());
+  const float dx = static_cast<float>(second.at("position").at("x").as_number() -
+                                      first_pos.at("x").as_number());
+  const float dy = static_cast<float>(second.at("position").at("y").as_number() -
+                                      first_pos.at("y").as_number());
+  const float dz = static_cast<float>(second.at("position").at("z").as_number() -
+                                      first_pos.at("z").as_number());
+  CHECK(std::sqrt(dx * dx + dy * dy + dz * dz) > 0.30f);
+  // Cursor-first: cursor parks beside the spawned card, not on top of it.
+  const float cdx = static_cast<float>(drawn.at("cursor").at("x").as_number() -
+                                       drawn.at("position").at("x").as_number());
+  const float cdy = static_cast<float>(drawn.at("cursor").at("y").as_number() -
+                                       drawn.at("position").at("y").as_number());
+  const float cdz = static_cast<float>(drawn.at("cursor").at("z").as_number() -
+                                       drawn.at("position").at("z").as_number());
+  CHECK(std::sqrt(cdx * cdx + cdy * cdy + cdz * cdz) > 0.12f);
 
   sf::Json obj = sf::Json::object();
   obj.set("kind", sf::Json("sphere"));
@@ -181,19 +399,6 @@ static void test_mock_scene() {
   sf::Json drawn_obj = scene.draw_3d_object(obj);
   CHECK(drawn_obj.at("ok").as_bool());
   CHECK(drawn_obj.at("kind").as_string() == "sphere");
-
-  sf::Json obj_auto = sf::Json::object();
-  obj_auto.set("kind", sf::Json("cube"));
-  obj_auto.set("cursor_first", sf::Json(true));
-  sf::Json drawn_auto = scene.draw_3d_object(obj_auto);
-  CHECK(drawn_auto.at("ok").as_bool());
-  const float dx = static_cast<float>(drawn_auto.at("position").at("x").as_number() -
-                                     drawn.at("position").at("x").as_number());
-  const float dy = static_cast<float>(drawn_auto.at("position").at("y").as_number() -
-                                     drawn.at("position").at("y").as_number());
-  const float dz = static_cast<float>(drawn_auto.at("position").at("z").as_number() -
-                                     drawn.at("position").at("z").as_number());
-  CHECK(std::sqrt(dx * dx + dy * dy + dz * dz) > 0.35f);
 
   sf::Json clear = scene.clear_drawings(sf::Json::object());
   CHECK(clear.at("ok").as_bool());
@@ -220,6 +425,7 @@ static void test_ei_dry_run() {
 int main() {
   test_json();
   test_spatial();
+  test_overlay_facing_and_flags();
   test_vrchap();
   test_raster();
   test_mock_scene();

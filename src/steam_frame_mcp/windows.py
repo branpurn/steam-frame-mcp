@@ -10,11 +10,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
 from steam_frame_mcp.parsers import (
     GamescopeWindow,
-    is_gamescope_window_overlay_key,
+    OverlayInfo,
+    is_gamescope_window_overlay,
     match_windows_to_overlays,
-    overlay_key_for_window,
     parse_focusable_windows,
     parse_vrcmd_overlays,
 )
@@ -43,14 +44,36 @@ class LaunchResult:
     notes: list[str] = field(default_factory=list)
 
 
-def _overlay_keys() -> list[str]:
+def live_overlays() -> list[OverlayInfo]:
+    overlays: list[OverlayInfo] = []
     vrcmd = vrcmd_path()
-    if not vrcmd:
-        return []
-    proc = run_cmd([vrcmd, "--overlays"], env=vrcmd_lib_env(), timeout_s=8.0)
-    if proc.returncode != 0:
-        return []
-    return [item.key for item in parse_vrcmd_overlays(proc.stdout)]
+    if vrcmd:
+        proc = run_cmd([vrcmd, "--overlays"], env=vrcmd_lib_env(), timeout_s=8.0)
+        if proc.returncode == 0:
+            overlays = parse_vrcmd_overlays(proc.stdout)
+    names_missing = any(not item.name for item in overlays)
+    if names_missing or not overlays:
+        try:
+            state = DaemonClient().call("get_spatial_state")
+        except DaemonError:
+            state = {}
+        by_key = {item.key: item for item in overlays}
+        for raw in state.get("overlays") or []:
+            key = str(raw.get("key") or "")
+            if not key:
+                continue
+            name = str(raw.get("name") or "")
+            if key in by_key:
+                if not by_key[key].name and name:
+                    by_key[key].name = name
+            else:
+                overlays.append(OverlayInfo(key=key, name=name, visible=bool(raw.get("visible"))))
+                by_key[key] = overlays[-1]
+    return overlays
+
+
+def _overlay_keys() -> list[str]:
+    return [item.key for item in live_overlays()]
 
 
 def list_windows() -> list[dict[str, Any]]:
@@ -60,28 +83,35 @@ def list_windows() -> list[dict[str, Any]]:
         "GAMESCOPE_MAIN_STEAMVR_OVERLAY",
     )
     windows = parse_focusable_windows(root.get("GAMESCOPE_FOCUSABLE_WINDOWS"))
-    overlay_keys = _overlay_keys()
-    match_windows_to_overlays(windows, overlay_keys)
     focused = root.get("GAMESCOPE_FOCUSED_WINDOW")
-    result: list[dict[str, Any]] = []
+    metadata: dict[int, dict[str, Any]] = {}
     for window in windows:
         meta = xprop_window(window.window_id)
+        metadata[window.window_id] = meta
         title = meta.get("_NET_WM_NAME") or meta.get("WM_NAME")
+        if isinstance(title, str):
+            window.title = title
         wm_class = meta.get("WM_CLASS")
+        if isinstance(wm_class, str):
+            window.wm_class = wm_class
         window_type = meta.get("_NET_WM_WINDOW_TYPE")
-        pid = window.pid
-        if pid is None and isinstance(meta.get("_NET_WM_PID"), int):
-            pid = meta["_NET_WM_PID"]
-        key = window.overlay_key or overlay_key_for_window(window.window_id)
+        if isinstance(window_type, str):
+            window.window_type = window_type
+        if window.pid is None and isinstance(meta.get("_NET_WM_PID"), int):
+            window.pid = meta["_NET_WM_PID"]
+    match_windows_to_overlays(windows, overlays=live_overlays())
+    result: list[dict[str, Any]] = []
+    for window in windows:
+        meta = metadata.get(window.window_id) or {}
         result.append(
             {
                 "window_id": window.window_id,
                 "app_id": window.app_id,
-                "pid": pid,
-                "title": title,
-                "wm_class": wm_class,
-                "window_type": window_type,
-                "overlay_key": key,
+                "pid": window.pid,
+                "title": window.title,
+                "wm_class": window.wm_class or meta.get("WM_CLASS"),
+                "window_type": window.window_type or meta.get("_NET_WM_WINDOW_TYPE"),
+                "overlay_key": window.overlay_key,
                 "focused": focused == window.window_id,
             }
         )
@@ -187,7 +217,7 @@ def dock_overlay(overlay_key: str, location: str = DOCK_WORLD) -> dict[str, Any]
     loc = normalize_dock_location(location)
     if loc == DOCK_DASHBOARD:
         return {"ok": True, "docked": False, "dock_location": loc, "skipped": True}
-    if not is_gamescope_window_overlay_key(overlay_key):
+    if not is_gamescope_window_overlay(overlay_key):
         return {
             "ok": False,
             "docked": False,
@@ -216,8 +246,17 @@ def _new_window_overlay_keys(current_keys: Sequence[str], before_keys: set[str])
     return [
         key
         for key in current_keys
-        if is_gamescope_window_overlay_key(key) and key not in before_keys
+        if is_gamescope_window_overlay(key) and key not in before_keys
     ]
+
+
+def _snapshot_window_overlay_keys(windows: Sequence[dict[str, Any]]) -> set[str]:
+    keys = set(_overlay_keys())
+    for item in windows:
+        key = item.get("overlay_key")
+        if isinstance(key, str) and is_gamescope_window_overlay(key):
+            keys.add(key)
+    return keys
 
 
 def launch_floating_app(
@@ -235,13 +274,7 @@ def launch_floating_app(
     # Do not set or rewrite GAMESCOPE_* / STEAM_GAME properties.
     before_windows = list_windows()
     before_ids = {item["window_id"] for item in before_windows}
-    before_keys = set(_overlay_keys())
-    for item in before_windows:
-        key = item.get("overlay_key")
-        if isinstance(key, str) and is_gamescope_window_overlay_key(key):
-            before_keys.add(key)
-        elif isinstance(item.get("window_id"), int):
-            before_keys.add(overlay_key_for_window(int(item["window_id"])))
+    before_keys = _snapshot_window_overlay_keys(before_windows)
     proc = subprocess.Popen(  # noqa: S603
         argv,
         env=env,
@@ -262,19 +295,20 @@ def launch_floating_app(
             key = window.get("overlay_key")
             if isinstance(key, str):
                 overlay_keys.append(key)
-            elif isinstance(window.get("window_id"), int):
-                overlay_keys.append(overlay_key_for_window(int(window["window_id"])))
         new_keys = _new_window_overlay_keys(overlay_keys, before_keys)
         matched: dict[str, Any] | None = None
+        mapped_window: dict[str, Any] | None = None
         for window in windows:
             overlay_key = window.get("overlay_key")
             pid_match = window.get("pid") == proc.pid
             new_window = window.get("window_id") not in before_ids
             new_overlay = (
                 isinstance(overlay_key, str)
-                and is_gamescope_window_overlay_key(overlay_key)
+                and is_gamescope_window_overlay(overlay_key)
                 and overlay_key in new_keys
             )
+            if pid_match or new_window:
+                mapped_window = window
             if pid_match and new_overlay:
                 matched = window
                 break
@@ -289,12 +323,16 @@ def launch_floating_app(
         if new_keys:
             key = max(new_keys, key=lambda item: int(item.rsplit(".", 1)[-1]))
             result.overlay_key = key
-            try:
-                result.window_id = int(key.rsplit(".", 1)[-1])
-            except ValueError:
-                result.window_id = None
             result.mapped = True
-            TRACKED_PIDS[proc.pid]["window_id"] = result.window_id
+            if mapped_window is not None:
+                result.window_id = int(mapped_window["window_id"])
+                TRACKED_PIDS[proc.pid]["window_id"] = result.window_id
+            else:
+                for window in windows:
+                    if window.get("overlay_key") == key:
+                        result.window_id = int(window["window_id"])
+                        TRACKED_PIDS[proc.pid]["window_id"] = result.window_id
+                        break
             break
     else:
         result.notes.append("window not detected before timeout")
