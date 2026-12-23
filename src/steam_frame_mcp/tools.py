@@ -16,6 +16,7 @@ from steam_frame_mcp.spatial import (
     Panel,
     Vec3,
     cursor_first_sequence,
+    matrix_from_pose,
 )
 from steam_frame_mcp.windows import close_window as close_window_impl
 from steam_frame_mcp.windows import launch_floating_app as launch_floating_app_impl
@@ -44,18 +45,22 @@ def _daemon_call(method: str, params: dict[str, Any] | None = None) -> dict[str,
         return {"ok": False, "error": str(exc)}
 
 
-def _spatial_from_state(state: dict[str, Any]) -> tuple[Vec3, list[Panel], Chaperone, list | None]:
+def _spatial_from_state(
+    state: dict[str, Any],
+) -> tuple[Vec3, list[Panel], Chaperone, list | None]:
     hmd = state.get("hmd") or {}
     pos = hmd.get("position") or {}
     hmd_position = Vec3(float(pos.get("x", 0)), float(pos.get("y", 1.6)), float(pos.get("z", 0)))
+    hmd_matrix = matrix_from_pose(hmd)
     panels: list[Panel] = []
     for overlay in state.get("overlays") or []:
         if not overlay.get("visible", True):
             continue
         key = str(overlay.get("key", ""))
-        if key.startswith("steam.frame.mcp."):
+        if key == "steam.frame.mcp.cursor" or key.endswith(".cursor"):
             continue
         pose = (overlay.get("pose") or {}).get("position") or {}
+        default_width = 0.45 if "callout" in key else 0.28 if "object" in key else 1.0
         panels.append(
             Panel(
                 key=key,
@@ -64,9 +69,29 @@ def _spatial_from_state(state: dict[str, Any]) -> tuple[Vec3, list[Panel], Chape
                     float(pose.get("y", 0)),
                     float(pose.get("z", 0)),
                 ),
-                width_m=float(overlay.get("width_m") or 1.0),
+                width_m=float(overlay.get("width_m") or default_width),
             )
         )
+    seen = {panel.key for panel in panels}
+    for drawing in state.get("drawings") or []:
+        drawing_id = str(drawing.get("id") or "")
+        key = f"steam.frame.mcp.{drawing_id}" if drawing_id else ""
+        if not key or key in seen:
+            continue
+        pose = drawing.get("position") or {}
+        kind = str(drawing.get("kind") or "")
+        panels.append(
+            Panel(
+                key=key,
+                position=Vec3(
+                    float(pose.get("x", 0)),
+                    float(pose.get("y", 0)),
+                    float(pose.get("z", 0)),
+                ),
+                width_m=0.45 if kind == "callout" else 0.28,
+            )
+        )
+        seen.add(key)
     chap = state.get("chaperone") or {}
     chaperone = Chaperone(
         min_x=float(chap.get("min_x", -1)),
@@ -78,7 +103,7 @@ def _spatial_from_state(state: dict[str, Any]) -> tuple[Vec3, list[Panel], Chape
         play_depth=float(chap.get("play_depth", 2)),
         valid=bool(chap.get("valid", True)),
     )
-    return hmd_position, panels, chaperone, None
+    return hmd_position, panels, chaperone, hmd_matrix
 
 
 def health_check() -> dict[str, Any]:
@@ -183,8 +208,8 @@ def cursor_glide(
         params["auto_stage"] = True
         state = _daemon_call("get_spatial_state")
         if "error" not in state:
-            hmd, panels, chaperone, _ = _spatial_from_state(state)
-            staged = cursor_first_sequence(None, hmd, panels, chaperone)
+            hmd, panels, chaperone, hmd_matrix = _spatial_from_state(state)
+            staged = cursor_first_sequence(None, hmd, panels, chaperone, hmd_matrix)
             params.update(staged.point.as_dict())
             params["auto_stage"] = False
     result = _daemon_call("cursor_glide", params)
@@ -216,8 +241,8 @@ def draw_callout(
     else:
         state = _daemon_call("get_spatial_state")
         if "error" not in state:
-            hmd, panels, chaperone, _ = _spatial_from_state(state)
-            staged = cursor_first_sequence(None, hmd, panels, chaperone)
+            hmd, panels, chaperone, hmd_matrix = _spatial_from_state(state)
+            staged = cursor_first_sequence(None, hmd, panels, chaperone, hmd_matrix)
             params.update(staged.point.as_dict())
             params["staged"] = True
     result = _daemon_call("draw_callout", params)
@@ -243,8 +268,8 @@ def draw_3d_object(
     else:
         state = _daemon_call("get_spatial_state")
         if "error" not in state:
-            hmd, panels, chaperone, _ = _spatial_from_state(state)
-            staged = cursor_first_sequence(None, hmd, panels, chaperone)
+            hmd, panels, chaperone, hmd_matrix = _spatial_from_state(state)
+            staged = cursor_first_sequence(None, hmd, panels, chaperone, hmd_matrix)
             params.update(staged.point.as_dict())
     result = _daemon_call("draw_3d_object", params)
     result.setdefault("sequence", ["cursor_glide", "spawn"] if cursor_first else ["spawn"])

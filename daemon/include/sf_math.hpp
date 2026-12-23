@@ -110,14 +110,31 @@ inline Quat mat_to_quat(const Mat34& m) {
   return q;
 }
 
-// Billboard overlay so local -Z points out of the overlay toward the HMD.
+// OpenVR SetOverlayTransformAbsolute overlay local space:
+// +X right, +Y up, +Z faces the viewer (from the overlay toward the HMD).
+// SetOverlayRaw row 0 is the top of the image (x=0 left, y=0 top).
+inline Vec3 overlay_front_normal(const Mat34& m) { return normalize(mat_axis_z(m)); }
+
+inline bool overlay_front_faces_hmd(const Mat34& overlay, Vec3 hmd_pos) {
+  const Vec3 overlay_pos = mat_translation(overlay);
+  return dot(overlay_front_normal(overlay), hmd_pos - overlay_pos) > 0.f;
+}
+
+inline bool overlay_basis_is_right_handed(const Mat34& m) {
+  const Vec3 x = mat_axis_x(m);
+  const Vec3 y = mat_axis_y(m);
+  const Vec3 z = mat_axis_z(m);
+  const Vec3 c = cross(x, y);
+  return dot(c, z) > 0.9f;
+}
+
+// Billboard overlay so +Z faces the HMD, +Y is world up, and +X is the wearer's right.
 inline Mat34 billboard_facing_hmd(Vec3 overlay_pos, Vec3 hmd_pos) {
   Vec3 to_hmd = hmd_pos - overlay_pos;
   if (length(to_hmd) < 1e-5f) {
     to_hmd = {0.f, 0.f, 1.f};
   }
-  // Overlay -Z points out of the overlay (toward viewer) => +Z points away from HMD.
-  const Vec3 z_axis = normalize(overlay_pos - hmd_pos);
+  const Vec3 z_axis = normalize(to_hmd);
   Vec3 world_up{0.f, 1.f, 0.f};
   Vec3 x_axis = cross(world_up, z_axis);
   if (length(x_axis) < 1e-4f) {

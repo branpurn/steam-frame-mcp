@@ -1,0 +1,4 @@
+'valve.steam.gamepadui.main' -- 'Steam', size=1920x1080 visible VROverlayType_Dashboard flags=0x8000
+'gamescope.gamescope-0.window.52' -- 'Example App', size=1280x720 visible VROverlayType_Dashboard flags=0x8000
+'gamescope.gamescope-0.window.57' -- 'Notes', size=1024x768 visible VROverlayType_Dashboard flags=0x8000
+'steam.frame.mcp.cursor' -- 'Frame MCP Cursor', size=1280x128 visible VROverlayType_Basic flags=0x20080000 hide_laser, no_back

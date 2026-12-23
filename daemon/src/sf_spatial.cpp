@@ -59,7 +59,7 @@ StagingResult compute_staging_point(const StagingInput& in) {
   const Vec3 up = {0.f, 1.f, 0.f};
 
   const float distances[] = {in.preferred_distance_m, 0.85f, 1.15f, 1.4f, 0.7f};
-  const float laterals[] = {0.f, -0.35f, 0.35f, -0.6f, 0.6f, -0.85f, 0.85f};
+  const float laterals[] = {0.f, -0.45f, 0.45f, -0.35f, 0.35f, -0.6f, 0.6f, -0.85f, 0.85f};
   const float verticals[] = {in.height_offset_m, in.height_offset_m + 0.18f,
                              in.height_offset_m - 0.16f, in.height_offset_m + 0.32f};
 

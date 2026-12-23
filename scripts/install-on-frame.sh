@@ -35,8 +35,8 @@ install -m 0644 "${ROOT}/systemd/frame-vr-daemon.service" "${SYSTEMD_USER}/frame
 install -m 0644 "${ROOT}/systemd/steam-frame-mcp.service" "${SYSTEMD_USER}/steam-frame-mcp.service"
 
 systemctl --user daemon-reload
-systemctl --user enable --now frame-vr-daemon.service
-systemctl --user enable --now steam-frame-mcp.service
+systemctl --user enable --now frame-vr-daemon.service steam-frame-mcp.service
+systemctl --user restart frame-vr-daemon.service steam-frame-mcp.service
 
 echo "Installed frame-vr-daemon, frame-ei-input, and steam-frame-mcp user services."
 echo "Verify with: ${SHARE}/venv/bin/python -c 'from steam_frame_mcp.tools import health_check; print(health_check())'"

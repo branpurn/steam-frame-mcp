@@ -284,6 +284,12 @@ class OpenVrBackend : public VrBackend {
           handle, vr::TrackingUniverseStanding, uv, &mat);
       sample.used_overlay_coordinates = true;
       sample.pose = pose_from_matrix(from_hmd(mat), pose_err == vr::VROverlayError_None);
+      uint32_t flags = 0;
+      vr::VROverlay()->GetOverlayFlags(handle, &flags);
+      sample.flags = flags;
+      uint32_t sort_order = 0;
+      vr::VROverlay()->GetOverlaySortOrder(handle, &sort_order);
+      sample.sort_order = sort_order;
       out.push_back(sample);
     }
     return out;
@@ -302,7 +308,29 @@ class OpenVrBackend : public VrBackend {
       return false;
     }
     vr::VROverlay()->SetOverlayWidthInMeters(handle, width_m);
-    vr::VROverlay()->SetOverlayFlag(handle, vr::VROverlayFlags_HideLaserIntersection, true);
+    vr::VROverlay()->SetOverlayAlpha(handle, 1.0f);
+    vr::VROverlay()->SetOverlayColor(handle, 1.0f, 1.0f, 1.0f);
+    const bool cursor = key.find(".cursor") != std::string::npos;
+    const OverlayPresentConfig cfg = mcp_overlay_present_config(cursor);
+    auto set_flag = [&](uint32_t bit, bool enabled) {
+      vr::VROverlay()->SetOverlayFlag(handle, static_cast<vr::VROverlayFlags>(bit), enabled);
+    };
+    set_flag(kOverlayFlagVisibleInDashboard, true);
+    set_flag(kOverlayFlagHideLaserIntersection, true);
+    set_flag(kOverlayFlagNoBackside, false);
+    if (cursor) {
+      set_flag(kOverlayFlagSortWithNonSceneOverlays, true);
+      // Public OpenVR 2.18 VROverlayFlags is 32-bit, so bits 32/33 cannot be named in
+      // the enum. When a Steam Frame runtime widens the flag type, apply the same
+      // no_depth_test / no_depth_write bits that system.pointer uses (0x300200000).
+      if constexpr (sizeof(vr::VROverlayFlags) >= 8) {
+        vr::VROverlay()->SetOverlayFlag(
+            handle, static_cast<vr::VROverlayFlags>(kSteamFrameOverlayNoDepthTest), true);
+        vr::VROverlay()->SetOverlayFlag(
+            handle, static_cast<vr::VROverlayFlags>(kSteamFrameOverlayNoDepthWrite), true);
+      }
+    }
+    vr::VROverlay()->SetOverlaySortOrder(handle, cfg.sort_order);
     handles_[key] = handle;
     return true;
   }

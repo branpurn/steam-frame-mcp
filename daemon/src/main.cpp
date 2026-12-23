@@ -1,5 +1,6 @@
 #include "sf_rpc.hpp"
 #include "sf_scene.hpp"
+#include "sf_type.hpp"
 #include "sf_vr.hpp"
 
 #include <csignal>
@@ -92,6 +93,7 @@ int main(int argc, char** argv) {
   }
   std::fprintf(stderr, "frame-vr-daemon backend=%s socket=%s\n", backend->name(),
                socket_path.c_str());
+  sf::log_ui_assets();
   server.serve_forever();
   backend->shutdown();
   return 0;

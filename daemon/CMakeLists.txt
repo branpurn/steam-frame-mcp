@@ -38,6 +38,8 @@ set(SF_CORE_SOURCES
   src/sf_json.cpp
   src/sf_spatial.cpp
   src/sf_raster.cpp
+  src/sf_xcursor.cpp
+  src/sf_type.cpp
   src/sf_vrchap.cpp
   src/sf_vr_mock.cpp
   src/sf_scene.cpp
@@ -81,6 +83,23 @@ endif()
 find_package(PkgConfig)
 if(PkgConfig_FOUND)
   pkg_check_modules(LIBEI libei-1.0)
+endif()
+
+find_package(Freetype QUIET)
+if(NOT FREETYPE_FOUND AND PkgConfig_FOUND)
+  pkg_check_modules(FREETYPE QUIET freetype2)
+endif()
+if(FREETYPE_FOUND OR FREETYPE_LIBRARIES)
+  target_compile_definitions(sf_core PUBLIC SF_HAVE_FREETYPE=1)
+  if(TARGET Freetype::Freetype)
+    target_link_libraries(sf_core PUBLIC Freetype::Freetype)
+  else()
+    target_include_directories(sf_core PUBLIC ${FREETYPE_INCLUDE_DIRS})
+    target_link_libraries(sf_core PUBLIC ${FREETYPE_LIBRARIES})
+  endif()
+  message(STATUS "FreeType2 found")
+else()
+  message(STATUS "FreeType2 not found; text rendering will use the bitmap fallback")
 endif()
 
 add_library(sf_ei STATIC ../ei/src/ei_input.cpp)
