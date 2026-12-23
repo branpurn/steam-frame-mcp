@@ -31,9 +31,11 @@ leaves `overlay_key` unset when no real overlay exists. This project never write
 `GAMESCOPE_*` or `STEAM_GAME` root properties.
 
 MCP overlays set `VROverlayFlags_VisibleInDashboard` so they remain visible while the
-SteamVR Dashboard is open, keep the OpenVR front face (`-Z`) toward the HMD, and leave
-`VROverlayFlags_NoBackside` unset. The 3D cursor also requests the Steam Frame
-`no_depth_test` / `no_depth_write` compositor bits used by `system.pointer`.
+SteamVR Dashboard is open, face the HMD with overlay `+Z` toward the viewer (`+X` right,
+`+Y` up), and leave `VROverlayFlags_NoBackside` unset. Overlay alpha and color are set to
+full brightness. Consecutive MCP drawings are treated as staging obstacles so they land
+side by side. The 3D cursor also requests the Steam Frame `no_depth_test` /
+`no_depth_write` compositor bits used by `system.pointer`.
 
 DashboardTab overlays (`valve.steam.gamepadui.main`, floated Gamescope windows) return
 `WrongTransformType` from `GetOverlayTransformAbsolute`. The daemon always reads 3D poses

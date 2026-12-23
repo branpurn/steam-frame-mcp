@@ -70,6 +70,16 @@ def test_hmd_forward_is_negative_z_of_pose_matrix() -> None:
     assert rebuilt.z < -0.9
 
 
+def test_consecutive_drawings_stage_side_by_side() -> None:
+    hmd = Vec3(0.0, 1.6, 0.0)
+    chap = chaperone_from_play_area(4.0, 4.0)
+    first = compute_staging_point(hmd, [], chap)
+    obstacle = Panel("steam.frame.mcp.callout-1", first.point, width_m=0.45)
+    second = compute_staging_point(hmd, [obstacle], chap)
+    assert (second.point - first.point).length() >= 0.40
+    assert abs(second.point.x - first.point.x) >= 0.35
+
+
 def test_staging_follows_hmd_look_direction() -> None:
     # 90 degree yaw: local +Z is world +X, so forward (-Z) is world -X.
     yawed = [

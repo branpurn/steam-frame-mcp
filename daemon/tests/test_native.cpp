@@ -61,9 +61,10 @@ static void test_overlay_facing_and_flags() {
   const sf::Vec3 overlay{0.f, 1.48f, -1.0f};
   sf::Mat34 m = sf::billboard_facing_hmd(overlay, hmd);
   CHECK(sf::overlay_front_faces_hmd(m, hmd));
-  CHECK(sf::dot(sf::overlay_front_normal(m), hmd - overlay) > 0.f);
-  // OpenVR overlay front is local -Z, so +Z points away from the HMD.
-  CHECK(sf::dot(sf::mat_axis_z(m), overlay - hmd) > 0.f);
+  CHECK(sf::overlay_basis_is_right_handed(m));
+  CHECK(sf::dot(sf::cross(sf::mat_axis_x(m), sf::mat_axis_y(m)), sf::mat_axis_z(m)) > 0.9f);
+  CHECK(sf::dot(sf::mat_axis_z(m), hmd - overlay) > 0.f);
+  CHECK(sf::dot(sf::mat_axis_x(m), sf::hmd_right(sf::identity_at(hmd))) > 0.f);
 
   sf::Mat34 identity = sf::identity_at(hmd);
   sf::Vec3 forward = sf::hmd_forward(identity);
@@ -83,6 +84,9 @@ static void test_overlay_facing_and_flags() {
   const sf::Vec3 side_overlay = hmd + yaw_forward * 1.0f;
   sf::Mat34 side = sf::billboard_facing_hmd(side_overlay, hmd);
   CHECK(sf::overlay_front_faces_hmd(side, hmd));
+  CHECK(sf::overlay_basis_is_right_handed(side));
+  CHECK(sf::dot(sf::mat_axis_z(side), hmd - side_overlay) > 0.f);
+  CHECK(sf::dot(sf::mat_axis_x(side), sf::hmd_right(yawed)) > 0.f);
 
   sf::OverlayPresentConfig callout = sf::mcp_overlay_present_config(false);
   CHECK(callout.flags & sf::kOverlayFlagVisibleInDashboard);
@@ -163,8 +167,29 @@ static void test_raster() {
     }
   }
   CHECK(any);
-  auto callout = sf::render_callout("Title", "Body text for the card", "AI", {64, 196, 255, 255});
+  auto callout = sf::render_callout("Title", "Body text for the card", "AI", {56, 189, 248, 255});
   CHECK(callout.width == 640);
+  bool saw_bright = false;
+  bool saw_white_text = false;
+  for (size_t i = 0; i + 3 < callout.rgba.size(); i += 4) {
+    if (callout.rgba[i + 3] >= 230 && callout.rgba[i] >= 50) saw_bright = true;
+    if (callout.rgba[i] == 255 && callout.rgba[i + 1] == 255 && callout.rgba[i + 2] == 255 &&
+        callout.rgba[i + 3] == 255) {
+      saw_white_text = true;
+    }
+  }
+  CHECK(saw_bright);
+  CHECK(saw_white_text);
+  // Bitmap 'F' is not mirrored: the top bar extends to the right of the stem.
+  sf::Canvas glyph(32, 16);
+  glyph.clear({0, 0, 0, 0});
+  glyph.draw_text(2, 2, "F", {255, 255, 255, 255}, 1);
+  auto glyph_tex = glyph.texture();
+  auto px = [&](int x, int y) { return glyph_tex.rgba[(y * 32 + x) * 4 + 3]; };
+  CHECK(px(2, 2) > 0);
+  CHECK(px(6, 2) > 0);
+  CHECK(px(2, 8) > 0);
+  CHECK(px(6, 8) == 0);
   auto cube = sf::render_primitive("cube", {255, 180, 64, 255});
   CHECK(cube.rgba.size() == 384u * 384u * 4u);
 }
@@ -226,6 +251,20 @@ static void test_mock_scene() {
   }
   CHECK(saw_callout_flags);
   CHECK(saw_cursor_depth);
+
+  sf::Json first_pos = drawn.at("position");
+  sf::Json obj_params = sf::Json::object();
+  obj_params.set("kind", sf::Json("cube"));
+  obj_params.set("cursor_first", sf::Json(true));
+  sf::Json second = scene.draw_3d_object(obj_params);
+  CHECK(second.at("ok").as_bool());
+  const float dx = static_cast<float>(second.at("position").at("x").as_number() -
+                                      first_pos.at("x").as_number());
+  const float dy = static_cast<float>(second.at("position").at("y").as_number() -
+                                      first_pos.at("y").as_number());
+  const float dz = static_cast<float>(second.at("position").at("z").as_number() -
+                                      first_pos.at("z").as_number());
+  CHECK(std::sqrt(dx * dx + dy * dy + dz * dz) > 0.30f);
   // Cursor-first: cursor lands on the spawned point.
   CHECK(std::fabs(drawn.at("cursor").at("x").as_number() - drawn.at("position").at("x").as_number()) <
         1e-5);
@@ -244,7 +283,7 @@ static void test_mock_scene() {
 
   sf::Json clear = scene.clear_drawings(sf::Json::object());
   CHECK(clear.at("ok").as_bool());
-  CHECK(clear.at("cleared").items().size() == 2);
+  CHECK(clear.at("cleared").items().size() == 3);
 
   sf::Json hide = scene.cursor_hide();
   CHECK(hide.at("ok").as_bool());

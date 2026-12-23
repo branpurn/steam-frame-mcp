@@ -42,12 +42,26 @@ void Canvas::set_pixel(int x, int y, Color c) {
 void Canvas::blend_pixel(int x, int y, Color c) {
   if (x < 0 || y < 0 || x >= width_ || y >= height_) return;
   const int i = (y * width_ + x) * 4;
-  const float a = c.a / 255.f;
-  const float ia = 1.f - a;
-  rgba_[i + 0] = static_cast<uint8_t>(c.r * a + rgba_[i + 0] * ia);
-  rgba_[i + 1] = static_cast<uint8_t>(c.g * a + rgba_[i + 1] * ia);
-  rgba_[i + 2] = static_cast<uint8_t>(c.b * a + rgba_[i + 2] * ia);
-  rgba_[i + 3] = static_cast<uint8_t>(std::min(255.f, c.a + rgba_[i + 3] * ia));
+  const float src_a = c.a / 255.f;
+  const float dst_a = rgba_[i + 3] / 255.f;
+  const float out_a = src_a + dst_a * (1.f - src_a);
+  if (out_a <= 1e-6f) {
+    rgba_[i + 0] = 0;
+    rgba_[i + 1] = 0;
+    rgba_[i + 2] = 0;
+    rgba_[i + 3] = 0;
+    return;
+  }
+  // Straight (non-premultiplied) RGBA for SetOverlayRaw. Premultiplying here would
+  // darken overlays a second time in the SteamVR compositor.
+  auto mix = [&](uint8_t src, uint8_t dst) {
+    const float out = (src * src_a + dst * dst_a * (1.f - src_a)) / out_a;
+    return static_cast<uint8_t>(clampf(out, 0.f, 255.f) + 0.5f);
+  };
+  rgba_[i + 0] = mix(c.r, rgba_[i + 0]);
+  rgba_[i + 1] = mix(c.g, rgba_[i + 1]);
+  rgba_[i + 2] = mix(c.b, rgba_[i + 2]);
+  rgba_[i + 3] = static_cast<uint8_t>(clampf(out_a * 255.f, 0.f, 255.f) + 0.5f);
 }
 
 void Canvas::fill_rect(int x, int y, int w, int h, Color c) {
@@ -146,30 +160,30 @@ OverlayTexture render_cursor_orb(int size) {
   c.clear({0, 0, 0, 0});
   const int cx = size / 2;
   const int cy = size / 2;
-  const int r = size / 2 - 4;
-  // Soft outer glow
+  const int r = size / 2 - 3;
+  const Color cyan{56, 189, 248, 255};
+  const Color white{255, 255, 255, 255};
   for (int y = 0; y < size; ++y) {
     for (int x = 0; x < size; ++x) {
       const float dx = static_cast<float>(x - cx);
       const float dy = static_cast<float>(y - cy);
       const float d = std::sqrt(dx * dx + dy * dy);
-      if (d < r + 3) {
-        const float t = clampf(1.f - d / (r + 3), 0.f, 1.f);
-        Color glow{80, 220, 255, static_cast<uint8_t>(90 * t)};
+      if (d < r + 2) {
+        const float t = clampf(1.f - d / (r + 2), 0.f, 1.f);
+        Color glow{56, 189, 248, static_cast<uint8_t>(210 * t)};
         c.blend_pixel(x, y, glow);
       }
     }
   }
-  c.fill_circle(cx, cy, r - 10, {20, 40, 70, 210});
-  c.stroke_circle(cx, cy, r - 8, 4, {90, 230, 255, 255});
-  c.stroke_circle(cx, cy, r / 3, 3, {255, 255, 255, 240});
-  c.fill_circle(cx, cy, 6, {255, 255, 255, 255});
-  // Crosshair ticks
-  const Color tick{180, 245, 255, 255};
-  c.draw_line(cx, cy - r + 6, cx, cy - r / 2, tick);
-  c.draw_line(cx, cy + r - 6, cx, cy + r / 2, tick);
-  c.draw_line(cx - r + 6, cy, cx - r / 2, cy, tick);
-  c.draw_line(cx + r - 6, cy, cx + r / 2, cy, tick);
+  c.fill_circle(cx, cy, r - 8, {8, 24, 48, 245});
+  c.stroke_circle(cx, cy, r - 4, 6, cyan);
+  c.stroke_circle(cx, cy, r / 3, 4, white);
+  c.fill_circle(cx, cy, 8, white);
+  const Color tick{186, 230, 253, 255};
+  c.draw_line(cx, cy - r + 4, cx, cy - r / 2, tick);
+  c.draw_line(cx, cy + r - 4, cx, cy + r / 2, tick);
+  c.draw_line(cx - r + 4, cy, cx - r / 2, cy, tick);
+  c.draw_line(cx + r - 4, cy, cx + r / 2, cy, tick);
   return c.texture();
 }
 
@@ -179,22 +193,30 @@ OverlayTexture render_callout(const std::string& title, const std::string& body,
   const int h = 360;
   Canvas c(w, h);
   c.clear({0, 0, 0, 0});
-  c.fill_round_rect(16, 16, w - 32, h - 72, 18, {12, 18, 28, 230});
-  c.fill_round_rect(16, 16, 10, h - 72, 6, accent);
+  const Color card{15, 23, 42, 235};
+  const Color white{255, 255, 255, 255};
+  const Color cyan{56, 189, 248, 255};
+  (void)accent;
+  c.fill_round_rect(16, 16, w - 32, h - 72, 18, card);
+  c.fill_round_rect(16, 16, w - 32, 8, 4, cyan);
+  c.fill_round_rect(16, 16, 12, h - 72, 6, cyan);
   if (!badge.empty()) {
     const int bw = std::min(220, c.text_width(badge, 2) + 20);
-    c.fill_round_rect(40, 32, bw, 28, 8, accent);
-    c.draw_text(50, 38, badge, {10, 14, 20, 255}, 2);
+    c.fill_round_rect(40, 32, bw, 28, 8, cyan);
+    c.draw_text(50, 38, badge, {8, 16, 32, 255}, 2);
   }
-  c.draw_text(40, 72, title.empty() ? "Callout" : title, {240, 248, 255, 255}, 3);
+  const std::string heading = title.empty() ? "Callout" : title;
+  const int title_scale = c.text_width(heading, 4) < (w - 80) ? 4 : 3;
+  c.draw_text(40, 72, heading, white, title_scale);
+  c.draw_text(41, 72, heading, white, title_scale);
   // Wrap body
   std::string line;
   int y = 120;
-  const int max_chars = 42;
+  const int max_chars = 32;
   auto flush = [&]() {
     if (!line.empty() && y < h - 100) {
-      c.draw_text(40, y, line, {210, 220, 230, 255}, 2);
-      y += 22;
+      c.draw_text(40, y, line, white, 3);
+      y += 28;
       line.clear();
     }
   };
@@ -222,7 +244,7 @@ OverlayTexture render_callout(const std::string& title, const std::string& body,
   const int ax = w / 2;
   for (int i = 0; i < 36; ++i) {
     const int half = 18 - i / 2;
-    c.draw_line(ax - half, h - 52 + i, ax + half, h - 52 + i, accent);
+    c.draw_line(ax - half, h - 52 + i, ax + half, h - 52 + i, cyan);
   }
   return c.texture();
 }
@@ -234,9 +256,11 @@ OverlayTexture render_primitive(const std::string& kind, Color color) {
   const int cx = s / 2;
   const int cy = s / 2;
   Color fill = color;
-  fill.a = 90;
+  fill.a = 230;
   Color edge = color;
   edge.a = 255;
+  const Color cyan{56, 189, 248, 255};
+  const Color violet{167, 139, 250, 255};
 
   auto shade_poly_line = [&](int x0, int y0, int x1, int y1) { c.draw_line(x0, y0, x1, y1, edge); };
 
@@ -264,27 +288,45 @@ OverlayTexture render_primitive(const std::string& kind, Color color) {
     c.stroke_circle(cx, cy, 78, 3, fill);
     c.stroke_circle(cx, cy - 10, 120, 2, {255, 255, 255, 80});
   } else {
-    // cube (default)
-    const int a = 70;
-    const int dx = 50, dy = -40;
-    const int x0 = cx - a, y0 = cy - a + 20;
-    const int x1 = cx + a, y1 = cy + a + 20;
-    // front
+    // cube (default): luminous cyan/violet edges with shaded faces
+    const int a = 78;
+    const int dx = 54, dy = -44;
+    const int x0 = cx - a, y0 = cy - a + 24;
+    const int x1 = cx + a, y1 = cy + a + 24;
+    Color front{56, 189, 248, 235};
+    Color side{109, 80, 220, 235};
+    Color top{196, 181, 253, 235};
+    c.fill_rect(x0, y0, x1 - x0, y1 - y0, front);
+    for (int i = 0; i < dx; ++i) {
+      const int yy0 = y0 + (dy * i) / dx;
+      const int yy1 = y1 + (dy * i) / dx;
+      c.draw_line(x1 + i, yy0, x1 + i, yy1, side);
+    }
+    for (int i = 0; i < -dy; ++i) {
+      const int xx0 = x0 + (dx * i) / (-dy);
+      const int xx1 = x1 + (dx * i) / (-dy);
+      c.draw_line(xx0, y0 - i, xx1, y0 - i, top);
+    }
     shade_poly_line(x0, y0, x1, y0);
     shade_poly_line(x1, y0, x1, y1);
     shade_poly_line(x1, y1, x0, y1);
     shade_poly_line(x0, y1, x0, y0);
-    // back
     shade_poly_line(x0 + dx, y0 + dy, x1 + dx, y0 + dy);
     shade_poly_line(x1 + dx, y0 + dy, x1 + dx, y1 + dy);
     shade_poly_line(x1 + dx, y1 + dy, x0 + dx, y1 + dy);
     shade_poly_line(x0 + dx, y1 + dy, x0 + dx, y0 + dy);
-    // connectors
     shade_poly_line(x0, y0, x0 + dx, y0 + dy);
     shade_poly_line(x1, y0, x1 + dx, y0 + dy);
     shade_poly_line(x1, y1, x1 + dx, y1 + dy);
     shade_poly_line(x0, y1, x0 + dx, y1 + dy);
-    c.fill_rect(x0 + 8, y0 + 8, (x1 - x0) - 16, (y1 - y0) - 16, fill);
+    auto glow_edge = [&](int ax, int ay, int bx, int by) {
+      c.draw_line(ax, ay, bx, by, cyan);
+      c.draw_line(ax, ay + 1, bx, by + 1, violet);
+    };
+    glow_edge(x0, y0, x1, y0);
+    glow_edge(x1, y0, x1, y1);
+    glow_edge(x1, y1, x0, y1);
+    glow_edge(x0, y1, x0, y0);
   }
   return c.texture();
 }

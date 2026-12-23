@@ -57,9 +57,10 @@ def _spatial_from_state(
         if not overlay.get("visible", True):
             continue
         key = str(overlay.get("key", ""))
-        if key.startswith("steam.frame.mcp."):
+        if key == "steam.frame.mcp.cursor" or key.endswith(".cursor"):
             continue
         pose = (overlay.get("pose") or {}).get("position") or {}
+        default_width = 0.45 if "callout" in key else 0.28 if "object" in key else 1.0
         panels.append(
             Panel(
                 key=key,
@@ -68,9 +69,29 @@ def _spatial_from_state(
                     float(pose.get("y", 0)),
                     float(pose.get("z", 0)),
                 ),
-                width_m=float(overlay.get("width_m") or 1.0),
+                width_m=float(overlay.get("width_m") or default_width),
             )
         )
+    seen = {panel.key for panel in panels}
+    for drawing in state.get("drawings") or []:
+        drawing_id = str(drawing.get("id") or "")
+        key = f"steam.frame.mcp.{drawing_id}" if drawing_id else ""
+        if not key or key in seen:
+            continue
+        pose = drawing.get("position") or {}
+        kind = str(drawing.get("kind") or "")
+        panels.append(
+            Panel(
+                key=key,
+                position=Vec3(
+                    float(pose.get("x", 0)),
+                    float(pose.get("y", 0)),
+                    float(pose.get("z", 0)),
+                ),
+                width_m=0.45 if kind == "callout" else 0.28,
+            )
+        )
+        seen.add(key)
     chap = state.get("chaperone") or {}
     chaperone = Chaperone(
         min_x=float(chap.get("min_x", -1)),

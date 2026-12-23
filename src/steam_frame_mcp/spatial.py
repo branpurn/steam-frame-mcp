@@ -170,7 +170,7 @@ def compute_staging_point(
     up = Vec3(0.0, 1.0, 0.0)
     panel_list = list(panels)
     distances = (preferred_distance_m, 0.85, 1.15, 1.4, 0.7)
-    laterals = (0.0, -0.35, 0.35, -0.6, 0.6, -0.85, 0.85)
+    laterals = (0.0, -0.45, 0.45, -0.35, 0.35, -0.6, 0.6, -0.85, 0.85)
     verticals = (
         height_offset_m,
         height_offset_m + 0.18,

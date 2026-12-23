@@ -182,11 +182,25 @@ StagingInput Scene::make_staging_input() {
   for (const auto& o : backend_->overlays()) {
     if (!o.visible) continue;
     if (o.key == kCursorKey) continue;
-    if (o.key.rfind("steam.frame.mcp.", 0) == 0) continue;
     PanelPose p;
     p.key = o.key;
     p.position = o.pose.position;
     p.width_m = o.width_m;
+    in.panels.push_back(p);
+  }
+  for (const auto& kv : drawings_) {
+    bool already = false;
+    for (const auto& panel : in.panels) {
+      if (panel.key == kv.second.overlay_key) {
+        already = true;
+        break;
+      }
+    }
+    if (already) continue;
+    PanelPose p;
+    p.key = kv.second.overlay_key;
+    p.position = kv.second.position;
+    p.width_m = kv.second.kind == "callout" ? 0.45f : 0.28f;
     in.panels.push_back(p);
   }
   return in;
@@ -304,7 +318,7 @@ Json Scene::draw_callout(const Json& params) {
   const std::string title = params.at("title").as_string("Callout");
   const std::string body = params.at("body").as_string("");
   const std::string badge = params.at("badge").as_string("");
-  Color accent = parse_color(params, {64, 196, 255, 255});
+  Color accent = parse_color(params, {56, 189, 248, 255});
   OverlayTexture tex = render_callout(title, body, badge, accent);
   if (!backend_->create_overlay(key, title, 0.45f, &err) ||
       !backend_->set_overlay_texture(key, tex, &err)) {
@@ -360,7 +374,7 @@ Json Scene::draw_3d_object(const Json& params) {
   }
   const std::string id = params.at("id").as_string("object-" + std::to_string(next_id_++));
   const std::string key = "steam.frame.mcp." + id;
-  Color color = parse_color(params, {255, 180, 64, 255});
+  Color color = parse_color(params, {56, 189, 248, 255});
   OverlayTexture tex = render_primitive(kind, color);
   const float width = static_cast<float>(params.at("width_m").as_number(0.28));
   if (!backend_->create_overlay(key, kind, width, &err) ||

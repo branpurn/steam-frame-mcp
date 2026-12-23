@@ -308,6 +308,8 @@ class OpenVrBackend : public VrBackend {
       return false;
     }
     vr::VROverlay()->SetOverlayWidthInMeters(handle, width_m);
+    vr::VROverlay()->SetOverlayAlpha(handle, 1.0f);
+    vr::VROverlay()->SetOverlayColor(handle, 1.0f, 1.0f, 1.0f);
     const bool cursor = key.find(".cursor") != std::string::npos;
     const OverlayPresentConfig cfg = mcp_overlay_present_config(cursor);
     auto set_flag = [&](uint32_t bit, bool enabled) {
