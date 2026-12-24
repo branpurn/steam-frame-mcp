@@ -282,6 +282,23 @@ class MockBackend : public VrBackend {
     return true;
   }
 
+  bool set_overlay_width(const std::string& key, float width_m, std::string* error) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = overlays_.find(key);
+    if (it == overlays_.end()) {
+      if (error) *error = "unknown overlay";
+      return false;
+    }
+    it->second.width_m = width_m;
+    if (it->second.texture.width > 0 && it->second.texture.height > 0) {
+      it->second.height_m = width_m * (static_cast<float>(it->second.texture.height) /
+                                       static_cast<float>(it->second.texture.width));
+    } else {
+      it->second.height_m = overlay_height_m(width_m, 0.f);
+    }
+    return true;
+  }
+
   bool destroy_overlay(const std::string& key) override {
     std::lock_guard<std::mutex> lock(mu_);
     overlays_.erase(key);

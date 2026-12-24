@@ -147,7 +147,15 @@ static void test_controller_rays_and_overlay_hits() {
   cursor.width_m = 0.16f;
   cursor.height_m = 0.16f;
   CHECK(sf::is_cursor_overlay_key(cursor.key));
+  CHECK(sf::is_helper_overlay_key("steam.frame.mcp.cursor_bubbles"));
   CHECK(!sf::ray_hits_overlay({-0.1f, 1.4f, -0.2f}, {0.f, 0.f, -1.f}, cursor, nullptr));
+
+  sf::OverlayQuad bubbles;
+  bubbles.key = "steam.frame.mcp.cursor_bubbles";
+  bubbles.visible = true;
+  bubbles.pose = sf::identity_at({0.1f, 1.5f, -0.7f});
+  bubbles.width_m = 0.32f;
+  CHECK(!sf::ray_hits_overlay({0.1f, 1.5f, -0.2f}, {0.f, 0.f, -1.f}, bubbles, nullptr));
 
   std::vector<sf::OverlayQuad> overlays{dashboard, cursor};
   sf::OverlayHit closest =
@@ -431,6 +439,53 @@ static void test_raster() {
   CHECK(px(6, 8) == 0);
   auto cube = sf::render_primitive("cube", {255, 180, 64, 255});
   CHECK(cube.rgba.size() == 384u * 384u * 4u);
+
+  auto wrapped = sf::wrap_bubble_text(
+      "one two three four five six seven eight nine ten eleven twelve "
+      "thirteen fourteen fifteen sixteen seventeen eighteen",
+      36, 4);
+  CHECK(wrapped.size() <= 4u);
+  CHECK(!wrapped.empty());
+  auto long_word = sf::wrap_bubble_text(std::string(160, 'A'), 36, 4);
+  CHECK(long_word.size() == 4u);
+  CHECK(long_word.back().size() >= 3u);
+  CHECK(long_word.back().substr(long_word.back().size() - 3) == "...");
+
+  CHECK(std::fabs(sf::bubble_default_ttl_s("thought") - 5.f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_default_ttl_s("reply") - 12.f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_default_ttl_s("typing") - 15.f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_fade_alpha(2.f) - 1.f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_fade_alpha(0.4f) - 0.5f) < 1e-5f);
+  CHECK(sf::bubble_fade_alpha(0.f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_overlay_width_m(0.5f) - 0.22f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_overlay_width_m(1.5f) - 0.36f) < 1e-5f);
+  CHECK(std::fabs(sf::bubble_overlay_width_m(4.f) - 0.55f) < 1e-5f);
+
+  std::vector<sf::BubbleDrawItem> items;
+  sf::BubbleDrawItem thought;
+  thought.text = "checking the desk";
+  thought.kind = "thought";
+  thought.newest = false;
+  thought.dim = 0.7f;
+  items.push_back(thought);
+  sf::BubbleDrawItem reply;
+  reply.text = "Ready when you are";
+  reply.kind = "reply";
+  reply.newest = true;
+  reply.dim = 1.f;
+  items.push_back(reply);
+  auto bubbles = sf::render_cursor_bubbles(items);
+  CHECK(bubbles.width == 512);
+  CHECK(bubbles.height == 640);
+  CHECK(bubbles.rgba.size() == 512u * 640u * 4u);
+  bool bubble_px = false;
+  for (size_t i = 0; i + 3 < bubbles.rgba.size(); i += 4) {
+    if (bubbles.rgba[i + 3] > 80) {
+      bubble_px = true;
+      break;
+    }
+  }
+  CHECK(bubble_px);
 }
 
 static void test_mock_scene() {
@@ -1666,6 +1721,117 @@ static void test_obj_aabb_pivot_and_surface_spawn() {
   std::filesystem::remove_all(dir, ec);
 }
 
+static void test_cursor_bubbles() {
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  scene.tick(0.01f);
+
+  sf::Json typing = sf::Json::object();
+  typing.set("kind", sf::Json("typing"));
+  sf::Json typed = scene.cursor_bubble(typing);
+  CHECK(typed.at("ok").as_bool());
+  CHECK(typed.at("active_count").as_int() == 1);
+  CHECK(typed.at("bubbles").items()[0].at("kind").as_string() == "typing");
+  CHECK(std::fabs(typed.at("bubbles").items()[0].at("ttl_s").as_number() - 15.0) < 1e-5);
+
+  sf::Json thought = sf::Json::object();
+  thought.set("kind", sf::Json("thought"));
+  thought.set("text", sf::Json("looking around"));
+  sf::Json thought_r = scene.cursor_bubble(thought);
+  CHECK(thought_r.at("ok").as_bool());
+  CHECK(thought_r.at("active_count").as_int() == 1);
+  CHECK(thought_r.at("bubbles").items()[0].at("kind").as_string() == "thought");
+  CHECK(std::fabs(thought_r.at("bubbles").items()[0].at("ttl_s").as_number() - 5.0) < 1e-5);
+
+  sf::Json reply = sf::Json::object();
+  reply.set("kind", sf::Json("reply"));
+  reply.set("text", sf::Json("here is the answer"));
+  sf::Json reply_r = scene.cursor_bubble(reply);
+  CHECK(reply_r.at("ok").as_bool());
+  CHECK(reply_r.at("active_count").as_int() == 2);
+  CHECK(reply_r.at("bubbles").items()[0].at("kind").as_string() == "thought");
+  CHECK(reply_r.at("bubbles").items()[1].at("kind").as_string() == "reply");
+  CHECK(std::fabs(reply_r.at("bubbles").items()[1].at("ttl_s").as_number() - 12.0) < 1e-5);
+
+  for (int i = 0; i < 4; ++i) {
+    sf::Json extra = sf::Json::object();
+    extra.set("text", sf::Json(std::string("stack ") + std::to_string(i)));
+    extra.set("kind", sf::Json("reply"));
+    scene.cursor_bubble(extra);
+  }
+  sf::Json stacked = scene.spatial_state();
+  CHECK(stacked.at("cursor_bubbles").at("count").as_int() == 3);
+  CHECK(stacked.at("cursor").at("bubble_count").as_int() == 3);
+  const auto& stack_items = stacked.at("cursor_bubbles").at("bubbles").items();
+  CHECK(stack_items.size() == 3u);
+  CHECK(stack_items[0].at("text").as_string() == "stack 1");
+  CHECK(stack_items[2].at("text").as_string() == "stack 3");
+
+  bool saw_bubble_overlay = false;
+  for (const auto& o : stacked.at("overlays").items()) {
+    if (o.at("key").as_string() == "steam.frame.mcp.cursor_bubbles") {
+      saw_bubble_overlay = true;
+      CHECK(o.at("visible").as_bool());
+    }
+  }
+  CHECK(saw_bubble_overlay);
+
+  sf::Json fade_clear = sf::Json::object();
+  fade_clear.set("clear", sf::Json(true));
+  CHECK(scene.cursor_bubble(fade_clear).at("active_count").as_int() == 0);
+
+  sf::Json fade = sf::Json::object();
+  fade.set("text", sf::Json("fading"));
+  fade.set("kind", sf::Json("reply"));
+  fade.set("ttl_s", sf::Json(0.9));
+  CHECK(scene.cursor_bubble(fade).at("ok").as_bool());
+  scene.tick(0.01f);
+  sf::Json full = scene.spatial_state();
+  CHECK(full.at("cursor_bubbles").at("alpha").as_number() > 0.95);
+  scene.tick(0.25f);
+  sf::Json fading = scene.spatial_state();
+  CHECK(fading.at("cursor_bubbles").at("count").as_int() == 1);
+  CHECK(fading.at("cursor_bubbles").at("alpha").as_number() < 0.95);
+  CHECK(fading.at("cursor_bubbles").at("alpha").as_number() > 0.5);
+
+  sf::Json short_ttl = sf::Json::object();
+  short_ttl.set("clear", sf::Json(true));
+  scene.cursor_bubble(short_ttl);
+  sf::Json brief = sf::Json::object();
+  brief.set("text", sf::Json("bye"));
+  brief.set("ttl_s", sf::Json(0.2));
+  CHECK(scene.cursor_bubble(brief).at("active_count").as_int() == 1);
+  scene.tick(0.05f);
+  CHECK(scene.spatial_state().at("cursor_bubbles").at("count").as_int() == 1);
+  scene.tick(0.3f);
+  sf::Json gone = scene.spatial_state();
+  CHECK(gone.at("cursor_bubbles").at("count").as_int() == 0);
+  CHECK(gone.at("cursor_bubbles").at("visible").as_bool() == false);
+
+  sf::Json glide = sf::Json::object();
+  glide.set("x", sf::Json(0.2));
+  glide.set("y", sf::Json(1.4));
+  glide.set("z", sf::Json(-0.8));
+  glide.set("duration_s", sf::Json(0.0));
+  glide.set("thought", sf::Json("on the way"));
+  glide.set("thought_ttl_s", sf::Json(4.0));
+  sf::Json glided = scene.cursor_glide(glide);
+  CHECK(glided.at("ok").as_bool());
+  CHECK(glided.at("active_count").as_int() == 1);
+  CHECK(glided.at("bubbles").items()[0].at("kind").as_string() == "thought");
+  CHECK(glided.at("bubbles").items()[0].at("text").as_string() == "on the way");
+  CHECK(std::fabs(glided.at("bubbles").items()[0].at("ttl_s").as_number() - 4.0) < 1e-5);
+
+  sf::Json hidden = scene.cursor_hide();
+  CHECK(hidden.at("ok").as_bool());
+  CHECK(hidden.at("active_count").as_int() == 0);
+  CHECK(scene.spatial_state().at("cursor_bubbles").at("count").as_int() == 0);
+
+  backend->shutdown();
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -1690,6 +1856,7 @@ int main() {
   test_vrchap();
   test_raster();
   test_mock_scene();
+  test_cursor_bubbles();
   test_scenegraph_manager();
   test_scenegraph_via_scene();
   test_png_crop_and_uniform();

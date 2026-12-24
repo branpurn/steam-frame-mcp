@@ -235,7 +235,9 @@ Json Scene::spatial_state() {
   cursor.set("status", Json(cursor_status_));
   cursor.set("label", Json(format_cursor_label(cursor_status_)));
   cursor.set("idle_timeout_s", Json(idle_timeout_s_));
+  cursor.set("bubble_count", Json(static_cast<int>(bubbles_.size())));
   r.set("cursor", std::move(cursor));
+  r.set("cursor_bubbles", bubbles_json(scene_clock()));
   Json drawings = Json::array();
   for (const auto& kv : drawings_) {
     Json d = Json::object();
@@ -420,6 +422,7 @@ StagingInput Scene::make_staging_input() {
     if (o.key == kCursorKey) continue;
     if (is_helper_overlay_key(o.key)) continue;
     if (o.key.find(".cursor.") != std::string::npos) continue;
+    if (o.key == kCursorBubblesOverlayKey) continue;
     PanelPose p;
     p.key = o.key;
     p.position = o.pose.position;
@@ -472,6 +475,7 @@ Json Scene::cursor_state() const {
   r.set("alpha", Json(cursor_alpha_));
   r.set("status", Json(cursor_status_));
   r.set("label", Json(format_cursor_label(cursor_status_)));
+  r.set("bubble_count", Json(static_cast<int>(bubbles_.size())));
   return r;
 }
 
@@ -516,6 +520,20 @@ Json Scene::cursor_glide(const Json& params) {
   }
   apply_cursor_pose();
 
+  const std::string thought = params.at("thought").as_string("");
+  if (!thought.empty()) {
+    float thought_ttl = kBubbleTtlThoughtS;
+    if (params.has("thought_ttl_s") && params.at("thought_ttl_s").is_number()) {
+      thought_ttl = clampf(static_cast<float>(params.at("thought_ttl_s").as_number(thought_ttl)),
+                           0.05f, 120.f);
+    }
+    push_bubble(thought, "thought", thought_ttl);
+    std::string bubble_err;
+    if (ensure_bubbles(&bubble_err)) {
+      apply_bubble_pose(1.f);
+    }
+  }
+
   Json r = Json::object();
   r.set("ok", Json(true));
   r.set("from", vec_json(glide_from_));
@@ -525,6 +543,11 @@ Json Scene::cursor_glide(const Json& params) {
   r.set("status", Json(cursor_status_));
   r.set("label", Json(format_cursor_label(cursor_status_)));
   r.set("alpha", Json(cursor_alpha_));
+  {
+    Json bubble_summary = bubbles_json(scene_clock());
+    r.set("active_count", Json(static_cast<int>(bubbles_.size())));
+    r.set("bubbles", bubble_summary.at("bubbles"));
+  }
   if (staged) {
     r.set("stage_reason", Json(staging.reason));
     r.set("avoided_panels", Json(staging.avoided_panels));
@@ -542,11 +565,221 @@ Json Scene::cursor_hide() {
   std::string err;
   backend_->set_overlay_alpha(kCursorKey, 0.f, &err);
   backend_->show_overlay(kCursorKey, false, &err);
+  clear_bubbles();
   Json r = Json::object();
   r.set("ok", Json(true));
   r.set("visible", Json(false));
   r.set("alpha", Json(0.0));
+  r.set("active_count", Json(0));
   return r;
+}
+
+std::chrono::steady_clock::time_point Scene::scene_clock() const {
+  return have_last_tick_ ? last_tick_ : std::chrono::steady_clock::now();
+}
+
+Json Scene::bubbles_json(const std::chrono::steady_clock::time_point& now) const {
+  Json list = Json::array();
+  float newest_remaining = 0.f;
+  for (const auto& b : bubbles_) {
+    const float age = std::chrono::duration<float>(now - b.created_at).count();
+    const float remaining = b.ttl_s - age;
+    Json item = Json::object();
+    item.set("id", Json(b.id));
+    item.set("text", Json(b.text));
+    item.set("kind", Json(b.kind));
+    item.set("ttl_s", Json(static_cast<double>(b.ttl_s)));
+    item.set("age_s", Json(static_cast<double>(std::max(0.f, age))));
+    item.set("remaining_s", Json(static_cast<double>(remaining)));
+    list.push(std::move(item));
+    newest_remaining = remaining;
+  }
+  Json o = Json::object();
+  o.set("count", Json(static_cast<int>(bubbles_.size())));
+  o.set("visible", Json(bubbles_visible_ && bubble_alpha_ > 0.01f && !bubbles_.empty()));
+  o.set("alpha", Json(bubbles_.empty() ? 0.0 : static_cast<double>(bubble_fade_alpha(newest_remaining))));
+  o.set("bubbles", std::move(list));
+  return o;
+}
+
+Json Scene::bubbles_result(bool ok, const std::string& error) const {
+  Json r = bubbles_json(scene_clock());
+  r.set("ok", Json(ok));
+  r.set("active_count", Json(static_cast<int>(bubbles_.size())));
+  if (!error.empty()) r.set("error", Json(error));
+  return r;
+}
+
+void Scene::push_bubble(std::string text, std::string kind, float ttl_s) {
+  if (kind == "reply" || kind == "thought") {
+    bubbles_.erase(std::remove_if(bubbles_.begin(), bubbles_.end(),
+                                  [](const CursorBubble& b) { return b.kind == "typing"; }),
+                   bubbles_.end());
+  }
+  if (text.size() > 512) text.resize(512);
+  if (kind == "typing") text = "• • •";
+  CursorBubble b;
+  b.id = "bubble-" + std::to_string(next_id_++);
+  b.text = std::move(text);
+  b.kind = std::move(kind);
+  b.created_at = scene_clock();
+  b.ttl_s = clampf(ttl_s, 0.05f, 120.f);
+  bubbles_.push_back(std::move(b));
+  while (static_cast<int>(bubbles_.size()) > kBubbleMaxVisible) {
+    bubbles_.erase(bubbles_.begin());
+  }
+  bubbles_dirty_ = true;
+}
+
+void Scene::hide_bubbles_overlay() {
+  if (!bubbles_visible_ && bubble_alpha_ <= 0.01f) {
+    bubble_pose_valid_ = false;
+    return;
+  }
+  bubble_alpha_ = 0.f;
+  bubbles_visible_ = false;
+  bubble_pose_valid_ = false;
+  if (!bubbles_overlay_ready_) return;
+  std::string err;
+  backend_->set_overlay_alpha(kCursorBubblesOverlayKey, 0.f, &err);
+  backend_->show_overlay(kCursorBubblesOverlayKey, false, &err);
+}
+
+void Scene::clear_bubbles() {
+  bubbles_.clear();
+  bubbles_dirty_ = false;
+  hide_bubbles_overlay();
+}
+
+bool Scene::ensure_bubbles(std::string* error) {
+  if (!bubbles_overlay_ready_) {
+    if (!backend_->create_overlay(kCursorBubblesOverlayKey, "Frame MCP Cursor Bubbles",
+                                  bubble_width_m_, error)) {
+      return false;
+    }
+    bubbles_overlay_ready_ = true;
+    bubbles_dirty_ = true;
+  }
+  if (bubbles_dirty_) return refresh_bubbles_texture(error);
+  return true;
+}
+
+bool Scene::refresh_bubbles_texture(std::string* error) {
+  std::vector<BubbleDrawItem> items;
+  items.reserve(bubbles_.size());
+  const int n = static_cast<int>(bubbles_.size());
+  for (int i = 0; i < n; ++i) {
+    BubbleDrawItem d;
+    d.text = bubbles_[static_cast<size_t>(i)].text;
+    d.kind = bubbles_[static_cast<size_t>(i)].kind;
+    d.newest = (i == n - 1);
+    d.dim = (n <= 1) ? 1.f : (0.62f + 0.38f * (static_cast<float>(i) / static_cast<float>(n - 1)));
+    items.push_back(std::move(d));
+  }
+  OverlayTexture tex = render_cursor_bubbles(items);
+  if (!backend_->set_overlay_texture(kCursorBubblesOverlayKey, tex, error)) return false;
+  bubbles_dirty_ = false;
+  return true;
+}
+
+void Scene::apply_bubble_pose(float dt) {
+  if (bubbles_.empty() || !bubbles_overlay_ready_) return;
+  PoseSample hmd = backend_->hmd_pose();
+  const Vec3 cursor = current_cursor_pos();
+  const Vec3 hmd_pos = hmd.valid ? hmd.position : cursor + Vec3{0.f, 0.f, 1.f};
+  const Mat34 cursor_bb = billboard_facing_hmd(cursor, hmd_pos);
+  const Vec3 right = normalize(mat_axis_x(cursor_bb));
+  const Vec3 up = normalize(mat_axis_y(cursor_bb));
+  const float dist = std::max(0.05f, length(hmd_pos - cursor));
+  const float width = bubble_overlay_width_m(dist);
+  const float height_m =
+      width * (static_cast<float>(kBubbleCanvasH) / static_cast<float>(kBubbleCanvasW));
+  const Vec3 target =
+      cursor + right * kBubbleOffsetXM + up * kBubbleOffsetYM + up * (height_m * 0.5f);
+  if (!bubble_pose_valid_) {
+    bubble_pos_ = target;
+    bubble_pose_valid_ = true;
+  } else {
+    const float k = clampf(dt * kBubbleFollowHz, 0.f, 1.f);
+    bubble_pos_ = bubble_pos_ + (target - bubble_pos_) * k;
+  }
+  std::string err;
+  if (std::fabs(width - bubble_width_m_) > 0.004f || !bubbles_visible_) {
+    bubble_width_m_ = width;
+    backend_->set_overlay_width(kCursorBubblesOverlayKey, bubble_width_m_, &err);
+  }
+  const Mat34 m = billboard_facing_hmd(bubble_pos_, hmd_pos);
+  backend_->set_overlay_transform(kCursorBubblesOverlayKey, m, &err);
+  backend_->set_overlay_alpha(kCursorBubblesOverlayKey, bubble_alpha_, &err);
+  const bool show = bubble_alpha_ > 0.01f;
+  bubbles_visible_ = show;
+  backend_->show_overlay(kCursorBubblesOverlayKey, show, &err);
+}
+
+void Scene::tick_bubbles(float dt, const std::chrono::steady_clock::time_point& now) {
+  if (bubbles_.empty()) {
+    if (bubbles_visible_ || bubble_alpha_ > 0.01f) hide_bubbles_overlay();
+    return;
+  }
+  bool expired = false;
+  bubbles_.erase(std::remove_if(bubbles_.begin(), bubbles_.end(),
+                                [&](const CursorBubble& b) {
+                                  const float remaining =
+                                      b.ttl_s - std::chrono::duration<float>(now - b.created_at).count();
+                                  if (remaining <= 0.f) {
+                                    expired = true;
+                                    return true;
+                                  }
+                                  return false;
+                                }),
+                 bubbles_.end());
+  if (bubbles_.empty()) {
+    bubbles_dirty_ = false;
+    hide_bubbles_overlay();
+    return;
+  }
+  if (expired) bubbles_dirty_ = true;
+  const float remaining = bubbles_.back().ttl_s -
+                          std::chrono::duration<float>(now - bubbles_.back().created_at).count();
+  bubble_alpha_ = bubble_fade_alpha(remaining);
+  std::string err;
+  if (!ensure_bubbles(&err)) return;
+  apply_bubble_pose(dt);
+}
+
+Json Scene::cursor_bubble(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (params.at("clear").as_bool(false)) {
+    clear_bubbles();
+    return bubbles_result(true);
+  }
+  std::string kind = params.at("kind").as_string("reply");
+  if (kind.empty()) kind = "reply";
+  if (!is_bubble_kind(kind)) {
+    return bubbles_result(false, "invalid kind");
+  }
+  std::string text = params.at("text").as_string("");
+  if (kind != "typing" && text.empty()) {
+    return bubbles_result(false, "text is required");
+  }
+  float ttl = bubble_default_ttl_s(kind);
+  if (params.has("ttl_s") && params.at("ttl_s").is_number()) {
+    const float requested = static_cast<float>(params.at("ttl_s").as_number(ttl));
+    if (requested <= 0.f) return bubbles_result(false, "ttl_s must be positive");
+    ttl = requested;
+  }
+  push_bubble(std::move(text), kind, ttl);
+  std::string err;
+  if (!ensure_bubbles(&err)) {
+    Json r = bubbles_result(false, err);
+    r.set("ok", Json(false));
+    return r;
+  }
+  const float remaining = bubbles_.back().ttl_s -
+                          std::chrono::duration<float>(scene_clock() - bubbles_.back().created_at).count();
+  bubble_alpha_ = bubble_fade_alpha(remaining);
+  apply_bubble_pose(1.f);
+  return bubbles_result(true);
 }
 
 Json Scene::stage_point(const Json& params) {
@@ -1405,6 +1638,7 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
   if (cursor_visible_ || cursor_alpha_ > 0.01f) {
     apply_cursor_pose();
   }
+  tick_bubbles(dt, now);
   PoseSample hmd = backend_->hmd_pose();
   for (auto& kv : drawings_) {
     Mat34 m = billboard_facing_hmd(kv.second.position, hmd.position);

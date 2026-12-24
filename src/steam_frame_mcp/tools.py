@@ -44,6 +44,7 @@ from steam_frame_mcp.windows import launch_floating_app as launch_floating_app_i
 from steam_frame_mcp.windows import list_windows as list_windows_impl
 
 _CLIENT: DaemonClient | None = None
+_BUBBLE_KINDS = {"reply", "thought", "typing"}
 
 
 def get_client() -> DaemonClient:
@@ -75,7 +76,11 @@ def _is_cursor_overlay(key: str) -> bool:
 
 
 def _is_helper_overlay(key: str) -> bool:
-    return _is_cursor_overlay(key) or key == "steam.frame.mcp.scenegraph"
+    return (
+        _is_cursor_overlay(key)
+        or key == "steam.frame.mcp.scenegraph"
+        or key == "steam.frame.mcp.cursor_bubbles"
+    )
 
 
 def _spatial_from_state(
@@ -756,12 +761,18 @@ def cursor_glide(
     auto_stage: bool = False,
     status: str | None = None,
     idle_timeout_s: float | None = None,
+    thought: str | None = None,
+    thought_ttl_s: float | None = None,
 ) -> dict[str, Any]:
     params: dict[str, Any] = {"duration_s": duration_s}
     if status:
         params["status"] = status
     if idle_timeout_s is not None:
         params["idle_timeout_s"] = idle_timeout_s
+    if thought:
+        params["thought"] = thought
+    if thought_ttl_s is not None:
+        params["thought_ttl_s"] = float(thought_ttl_s)
     explicit = x is not None and y is not None and z is not None
     if explicit and not auto_stage:
         params.update({"x": x, "y": y, "z": z})
@@ -780,6 +791,27 @@ def cursor_glide(
 
 def cursor_hide() -> dict[str, Any]:
     return _daemon_call("cursor_hide")
+
+
+def cursor_bubble(
+    text: str = "",
+    kind: str = "reply",
+    ttl_s: float | None = None,
+    clear: bool = False,
+) -> dict[str, Any]:
+    if clear:
+        return _daemon_call("cursor_bubble", {"clear": True})
+    kind_n = str(kind or "reply").strip().lower()
+    if kind_n not in _BUBBLE_KINDS:
+        return {"ok": False, "error": "invalid kind", "active_count": 0, "bubbles": []}
+    if kind_n != "typing" and not str(text or "").strip():
+        return {"ok": False, "error": "text is required", "active_count": 0, "bubbles": []}
+    if ttl_s is not None and float(ttl_s) <= 0:
+        return {"ok": False, "error": "ttl_s must be positive", "active_count": 0, "bubbles": []}
+    params: dict[str, Any] = {"text": str(text or ""), "kind": kind_n}
+    if ttl_s is not None:
+        params["ttl_s"] = float(ttl_s)
+    return _daemon_call("cursor_bubble", params)
 
 
 def draw_callout(

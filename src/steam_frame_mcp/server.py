@@ -1,9 +1,9 @@
-"""FastMCP server exposing the v0.1.9 Steam Frame tool surface."""
+"""FastMCP server exposing the v0.2.0 Steam Frame tool surface."""
 
 from __future__ import annotations
 
 import argparse
-from typing import Any
+from typing import Any, Literal
 
 from fastmcp import FastMCP
 
@@ -145,6 +145,8 @@ def cursor_glide(
     auto_stage: bool = False,
     status: str | None = None,
     idle_timeout_s: float | None = None,
+    thought: str | None = None,
+    thought_ttl_s: float | None = None,
 ) -> dict[str, Any]:
     """Glide the free-floating 3D AI cursor to XYZ or an auto-staged nearby point."""
     return tools.cursor_glide(
@@ -155,6 +157,8 @@ def cursor_glide(
         auto_stage=auto_stage,
         status=status,
         idle_timeout_s=idle_timeout_s,
+        thought=thought,
+        thought_ttl_s=thought_ttl_s,
     )
 
 
@@ -162,6 +166,17 @@ def cursor_glide(
 def cursor_hide() -> dict[str, Any]:
     """Hide the 3D AI spatial cursor overlay."""
     return tools.cursor_hide()
+
+
+@mcp.tool
+def cursor_bubble(
+    text: str = "",
+    kind: Literal["reply", "thought", "typing"] = "reply",
+    ttl_s: float | None = None,
+    clear: bool = False,
+) -> dict[str, Any]:
+    """Show a messenger-style reply, thought, or typing bubble beside the 3D AI cursor."""
+    return tools.cursor_bubble(text=text, kind=kind, ttl_s=ttl_s, clear=clear)
 
 
 @mcp.tool

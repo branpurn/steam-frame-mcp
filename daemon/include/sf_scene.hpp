@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace sf {
 
@@ -26,6 +27,7 @@ class Scene {
   Json cursor_state() const;
   Json cursor_glide(const Json& params);
   Json cursor_hide();
+  Json cursor_bubble(const Json& params);
   Json draw_callout(const Json& params);
   Json draw_3d_object(const Json& params);
   Json clear_drawings(const Json& params);
@@ -67,6 +69,16 @@ class Scene {
   void wake_cursor();
   void apply_cursor_idle(const std::chrono::steady_clock::time_point& now);
   void set_cursor_status(const std::string& status);
+  std::chrono::steady_clock::time_point scene_clock() const;
+  Json bubbles_json(const std::chrono::steady_clock::time_point& now) const;
+  Json bubbles_result(bool ok, const std::string& error = {}) const;
+  void push_bubble(std::string text, std::string kind, float ttl_s);
+  void clear_bubbles();
+  void hide_bubbles_overlay();
+  bool ensure_bubbles(std::string* error);
+  bool refresh_bubbles_texture(std::string* error);
+  void apply_bubble_pose(float dt);
+  void tick_bubbles(float dt, const std::chrono::steady_clock::time_point& now);
   StagingInput make_staging_input();
   Vec3 resolve_target(const Json& params, bool* staged, StagingResult* staging);
   Json vec_json(Vec3 v) const;
@@ -121,6 +133,22 @@ class Scene {
   std::chrono::steady_clock::time_point chaperone_refreshed_{};
   std::chrono::steady_clock::time_point last_physics_publish_{};
   bool have_physics_publish_ = false;
+
+  struct CursorBubble {
+    std::string id;
+    std::string text;
+    std::string kind;
+    std::chrono::steady_clock::time_point created_at{};
+    float ttl_s = 12.f;
+  };
+  std::vector<CursorBubble> bubbles_;
+  Vec3 bubble_pos_{};
+  bool bubble_pose_valid_ = false;
+  bool bubbles_overlay_ready_ = false;
+  bool bubbles_visible_ = false;
+  bool bubbles_dirty_ = false;
+  float bubble_alpha_ = 0.f;
+  float bubble_width_m_ = 0.32f;
 };
 
 }  // namespace sf

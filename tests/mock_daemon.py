@@ -15,7 +15,17 @@ class MockDaemon:
         self.socket_path = socket_path
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self.cursor = {"x": 0.0, "y": 1.4, "z": -1.0, "visible": False, "alpha": 0.0, "status": ""}
+        self.cursor = {
+            "x": 0.0,
+            "y": 1.4,
+            "z": -1.0,
+            "visible": False,
+            "alpha": 0.0,
+            "status": "",
+            "bubble_count": 0,
+        }
+        self.bubbles: list[dict[str, Any]] = []
+        self._bubble_n = 0
         self.drawings: dict[str, dict[str, Any]] = {}
         self.models: dict[str, dict[str, Any]] = {}
         self.glides: list[dict[str, Any]] = []
@@ -46,6 +56,41 @@ class MockDaemon:
                 pixels[i + 2] = 96
                 pixels[i + 3] = 255
         return bytes(pixels)
+
+    @staticmethod
+    def _bubble_ttl(kind: str) -> float:
+        return {"thought": 5.0, "typing": 15.0, "reply": 12.0}.get(kind, 12.0)
+
+    def _push_bubble(
+        self, text: str, kind: str, ttl_s: float | None = None
+    ) -> dict[str, Any]:
+        if kind in ("reply", "thought"):
+            self.bubbles = [item for item in self.bubbles if item.get("kind") != "typing"]
+        self._bubble_n += 1
+        item = {
+            "id": f"bubble-{self._bubble_n}",
+            "text": "• • •" if kind == "typing" else text,
+            "kind": kind,
+            "ttl_s": float(ttl_s) if ttl_s is not None else self._bubble_ttl(kind),
+        }
+        self.bubbles.append(item)
+        if len(self.bubbles) > 3:
+            self.bubbles = self.bubbles[-3:]
+        self.cursor["bubble_count"] = len(self.bubbles)
+        return item
+
+    def _bubbles_payload(self, ok: bool = True, error: str | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "ok": ok,
+            "active_count": len(self.bubbles),
+            "count": len(self.bubbles),
+            "visible": bool(self.bubbles),
+            "alpha": 1.0 if self.bubbles else 0.0,
+            "bubbles": list(self.bubbles),
+        }
+        if error:
+            payload["error"] = error
+        return payload
 
     def start(self) -> None:
         Path(self.socket_path).unlink(missing_ok=True)
@@ -207,6 +252,7 @@ class MockDaemon:
                     }
                 ],
                 "cursor": dict(self.cursor),
+                "cursor_bubbles": self._bubbles_payload(),
                 "drawings": list(self.drawings.values()),
                 "models": list(self.models.values()),
                 "surfaces": list(self.surfaces.values()),
@@ -225,6 +271,10 @@ class MockDaemon:
                 }
             )
             label = "Grok · " + status if status else "Grok"
+            thought = str(params.get("thought") or "")
+            if thought:
+                ttl = params.get("thought_ttl_s")
+                self._push_bubble(thought, "thought", float(ttl) if ttl is not None else None)
             result = {
                 "ok": True,
                 "to": dict(self.cursor),
@@ -232,10 +282,36 @@ class MockDaemon:
                 "status": status,
                 "label": label,
                 "alpha": 1.0,
+                "active_count": len(self.bubbles),
+                "bubbles": list(self.bubbles),
             }
         elif method == "cursor_hide":
             self.cursor["visible"] = False
-            result = {"ok": True, "visible": False}
+            self.bubbles.clear()
+            self.cursor["bubble_count"] = 0
+            result = {"ok": True, "visible": False, "active_count": 0}
+        elif method == "cursor_bubble":
+            if params.get("clear"):
+                self.bubbles.clear()
+                self.cursor["bubble_count"] = 0
+                result = self._bubbles_payload()
+            else:
+                kind = str(params.get("kind") or "reply").strip().lower()
+                if kind not in ("reply", "thought", "typing"):
+                    result = self._bubbles_payload(ok=False, error="invalid kind")
+                else:
+                    text = str(params.get("text") or "")
+                    if kind != "typing" and not text.strip():
+                        result = self._bubbles_payload(ok=False, error="text is required")
+                    else:
+                        ttl = params.get("ttl_s")
+                        if ttl is not None and float(ttl) <= 0:
+                            result = self._bubbles_payload(ok=False, error="ttl_s must be positive")
+                        else:
+                            self._push_bubble(
+                                text, kind, float(ttl) if ttl is not None else None
+                            )
+                            result = self._bubbles_payload()
         elif method == "draw_callout":
             drawing_id = params.get("id") or f"callout-{len(self.drawings) + 1}"
             pos = {

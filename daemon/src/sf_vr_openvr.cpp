@@ -507,6 +507,21 @@ class OpenVrBackend : public VrBackend {
     return true;
   }
 
+  bool set_overlay_width(const std::string& key, float width_m, std::string* error) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = handles_.find(key);
+    if (it == handles_.end()) {
+      if (error) *error = "unknown overlay";
+      return false;
+    }
+    auto err = vr::VROverlay()->SetOverlayWidthInMeters(it->second, width_m);
+    if (err != vr::VROverlayError_None) {
+      if (error) *error = vr::VROverlay()->GetOverlayErrorNameFromEnum(err);
+      return false;
+    }
+    return true;
+  }
+
   bool destroy_overlay(const std::string& key) override {
     std::lock_guard<std::mutex> lock(mu_);
     auto it = handles_.find(key);

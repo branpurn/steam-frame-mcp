@@ -94,6 +94,9 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "cursor_hide") {
     return json_rpc_result(id, scene_->cursor_hide());
   }
+  if (method == "cursor_bubble") {
+    return json_rpc_result(id, scene_->cursor_bubble(params));
+  }
   if (method == "cursor_state") {
     return json_rpc_result(id, scene_->cursor_state());
   }
