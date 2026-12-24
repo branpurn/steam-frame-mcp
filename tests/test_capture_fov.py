@@ -56,6 +56,9 @@ def test_capture_fov_fast_vr_screenshot_path(tmp_path: Path) -> None:
         assert Path(str(result["path"])).exists()
         assert daemon.vr_captures
         assert daemon.captures == []
+        assert "depth" in result
+        stereo = Path(str(result["path"])).with_name(Path(str(result["path"])).stem + "_stereo.png")
+        assert not stereo.exists()
     finally:
         tools.set_client(None)
         daemon.stop()
@@ -297,6 +300,18 @@ def _spy_cropped_16_9(monkeypatch) -> list[bool | None]:
     return seen
 
 
+def _spy_screenshot_fov(monkeypatch) -> list[bool]:
+    seen: list[bool] = []
+    real = tools.project_world_point_to_fov
+
+    def spy(*args, **kwargs):
+        seen.append(bool(kwargs.get("use_screenshot_fov")))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tools, "project_world_point_to_fov", spy)
+    return seen
+
+
 def test_capture_fov_vr_screenshot_uses_full_frustum(tmp_path: Path, monkeypatch) -> None:
     daemon, _client_obj = _client(tmp_path)
     seen = _spy_cropped_16_9(monkeypatch)
@@ -314,6 +329,31 @@ def test_capture_fov_vr_screenshot_uses_full_frustum(tmp_path: Path, monkeypatch
         assert result["source"] == "vr_screenshot"
         assert seen
         assert all(flag is False for flag in seen)
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_capture_fov_vr_screenshot_uses_screenshot_fov(tmp_path: Path, monkeypatch) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    seen = _spy_screenshot_fov(monkeypatch)
+    try:
+        out = tmp_path / "fov.png"
+        result = _run(
+            tools.capture_fov(
+                controller="left",
+                annotate_laser=False,
+                path=str(out),
+                max_width=1920,
+            )
+        )
+        assert result["ok"] is True
+        assert result["source"] == "vr_screenshot"
+        assert seen
+        assert all(flag is True for flag in seen)
+        assert result["depth"] is None
+        assert daemon.vr_captures
+        assert daemon.vr_captures[0].get("keep_stereo") is False
     finally:
         tools.set_client(None)
         daemon.stop()
@@ -375,6 +415,34 @@ def test_capture_fov_v4l2_uses_16_9_crop(tmp_path: Path, monkeypatch) -> None:
         assert result["source"] == "v4l2"
         assert seen
         assert all(flag is True for flag in seen)
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_capture_fov_measure_depth_cleans_stereo(tmp_path: Path) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    try:
+        out = tmp_path / "fov.png"
+        result = _run(
+            tools.capture_fov(
+                controller="left",
+                annotate_laser=False,
+                measure_depth=True,
+                path=str(out),
+                max_width=1920,
+            )
+        )
+        assert result["ok"] is True
+        assert result["source"] == "vr_screenshot"
+        stereo = out.with_name(out.stem + "_stereo.png")
+        assert not stereo.exists()
+        depth = result.get("depth")
+        if depth is not None:
+            assert depth["method"] == "stereo_disparity"
+            assert 0.15 <= depth["distance_m"] <= 10.0
+            assert 0.0 <= depth["confidence"] <= 1.0
+        assert daemon.vr_captures[-1].get("keep_stereo") is True
     finally:
         tools.set_client(None)
         daemon.stop()

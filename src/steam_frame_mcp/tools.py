@@ -11,6 +11,7 @@ from typing import Any
 from steam_frame_mcp.capture import capture_screen as capture_screen_impl
 from steam_frame_mcp.capture import capture_v4l2_png, default_fov_path, png_is_blank, read_png_rgba
 from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
+from steam_frame_mcp.depth import measure_stereo_depth, unlink_quiet
 from steam_frame_mcp.fov import (
     add_vec,
     annotate_fov_png,
@@ -18,6 +19,7 @@ from steam_frame_mcp.fov import (
     maybe_downscale_png,
     project_world_point_to_fov,
     scale_laser_2d,
+    uses_screenshot_fov,
 )
 from steam_frame_mcp.health import health_check as health_check_impl
 from steam_frame_mcp.input_ei import input_action as input_action_impl
@@ -368,10 +370,12 @@ def _attach_image_fields(payload: dict[str, Any], path: Path, include_base64: bo
     return payload
 
 
-def _try_vr_screenshot(out: Path, notes: list[str]) -> dict[str, Any] | None:
+def _try_vr_screenshot(
+    out: Path, notes: list[str], keep_stereo: bool = False
+) -> dict[str, Any] | None:
     captured = _daemon_call(
         "capture_vr_screenshot",
-        {"output_path": str(out)},
+        {"output_path": str(out), "keep_stereo": bool(keep_stereo)},
         timeout_s=8.0,
     )
     if captured.get("ok") and out.exists() and not png_is_blank(out):
@@ -459,6 +463,7 @@ async def capture_fov(
     path: str | None = None,
     include_base64: bool = False,
     shutter_sound: bool | None = None,
+    measure_depth: bool | None = None,
 ) -> dict[str, Any]:
     """Capture mixed-reality FOV via IVRScreenshots, then visible HeadsetView, then V4L2."""
     t0 = time.monotonic()
@@ -479,6 +484,8 @@ async def capture_fov(
         "z": 0.0,
     }
 
+    want_depth = bool(annotate_laser) if measure_depth is None else bool(measure_depth)
+
     source = None
     captured: dict[str, Any] = {}
     order = (
@@ -488,7 +495,7 @@ async def capture_fov(
     )
     for method in order:
         if method == "vr_screenshot":
-            got = _try_vr_screenshot(out, notes)
+            got = _try_vr_screenshot(out, notes, keep_stereo=want_depth)
         elif method == "headset_view":
             got = _try_headset_view(out, notes)
         else:
@@ -511,6 +518,7 @@ async def capture_fov(
             "pointed_overlay": None,
             "laser_2d": None,
             "hmd_position": hmd_position,
+            "depth": None,
             "shutter_sound": False,
             "shutter_haptic": False,
         }
@@ -531,6 +539,7 @@ async def capture_fov(
             "pointed_overlay": None,
             "laser_2d": None,
             "hmd_position": hmd_position,
+            "depth": None,
             "shutter_sound": False,
             "shutter_haptic": False,
         }
@@ -540,15 +549,30 @@ async def capture_fov(
     laser_2d = None
     origin_2d = None
     crop_uv = cropped_16_9_for_source(source)
+    screenshot_fov = uses_screenshot_fov(source, projection if isinstance(projection, dict) else None)
     if sample:
         target, pointed_overlay, origin = _laser_target(sample, default_ray_distance_m)
         if target:
             laser_2d = project_world_point_to_fov(
-                target, hmd_matrix, projection, width, height, eye="left", cropped_16_9=crop_uv
+                target,
+                hmd_matrix,
+                projection,
+                width,
+                height,
+                eye="left",
+                cropped_16_9=crop_uv,
+                use_screenshot_fov=screenshot_fov,
             )
         if origin:
             origin_2d = project_world_point_to_fov(
-                origin, hmd_matrix, projection, width, height, eye="left", cropped_16_9=crop_uv
+                origin,
+                hmd_matrix,
+                projection,
+                width,
+                height,
+                eye="left",
+                cropped_16_9=crop_uv,
+                use_screenshot_fov=screenshot_fov,
             )
 
     crop_path = None
@@ -562,6 +586,19 @@ async def capture_fov(
             include_crop=include_crop,
         )
         crop_path = ann.get("crop_path")
+
+    depth = None
+    stereo_path = captured.get("stereo_path") if want_depth else None
+    if want_depth and stereo_path:
+        if laser_2d and laser_2d.get("on_screen"):
+            depth_pixel = (float(laser_2d.get("x", 0.0)), float(laser_2d.get("y", 0.0)))
+        else:
+            depth_pixel = ((width - 1) / 2.0, (height - 1) / 2.0)
+        proj = projection if isinstance(projection, dict) else None
+        depth = measure_stereo_depth(stereo_path, pixel=depth_pixel, projection=proj)
+        unlink_quiet(stereo_path)
+    elif stereo_path:
+        unlink_quiet(stereo_path)
 
     src_w, src_h = width, height
     if max_width and width > max_width:
@@ -584,6 +621,7 @@ async def capture_fov(
         "pointed_overlay": pointed_overlay,
         "laser_2d": laser_2d,
         "hmd_position": hmd_position,
+        "depth": depth,
         "visible": bool(captured.get("visible", source != "headset_view")),
         "non_blank": True,
         "controller": None if not sample else sample.get("role"),

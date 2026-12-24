@@ -242,7 +242,8 @@ class OpenVrBackend : public VrBackend {
     return out;
   }
 
-  VrScreenshotFrame capture_vr_screenshot(const std::string& output_path) override {
+  VrScreenshotFrame capture_vr_screenshot(const std::string& output_path,
+                                          bool keep_stereo) override {
     VrScreenshotFrame out;
     if (!vr::VRScreenshots()) {
       out.error = "screenshots interface unavailable";
@@ -271,7 +272,7 @@ class OpenVrBackend : public VrBackend {
       return out;
     }
     if (!settle_vr_screenshot(preview_base, vr_base, dir, output_path, &out.width, &out.height,
-                              &out.error)) {
+                              &out.error, /*defer_cleanup=*/true, keep_stereo, &out.stereo_path)) {
       return out;
     }
     out.ok = true;

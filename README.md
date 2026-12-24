@@ -1,4 +1,4 @@
-# Vanilla Steam Frame MCP v0.1.8
+# Vanilla Steam Frame MCP v0.1.9
 
 Lean, host-native MCP server plus a C++ OpenVR helper daemon for stock Valve Steam Frame
 (SteamOS ARM64, SteamVR, Gamescope `PerAppId`). No containers, Flatpak, Distrobox, Docker,
@@ -24,7 +24,7 @@ or root required.
                     controller laser rays + overlay hits, 3D cursor, callouts
                     IVRMailbox_002 SceneGraph meshes in vrcompositor (no virtual devices)
                     IVRScreenshots::TakeStereoScreenshot mixed-reality FOV capture
-                    tabletop surfaces, SceneGraph wireframe handles, 60 Hz rigid-body physics
+                    tabletop surfaces, SceneGraph wireframe handles, 30–60 Hz rigid-body physics
 ```
 
 Stock Gamescope already floats a standard top-level X11 window on `DISPLAY=:0` as
@@ -62,7 +62,9 @@ appear under `surfaces`.
 (identity standing transform, shown with no texture) so `vrcompositor` treats the
 graph as visible. Stock Valve render models (`unit_cube`, `unit_sphere`, …) pass
 through; `.glb` / `.gltf` files convert to `.obj` + `.mtl` + `.tga` under
-`~/.cache/steam-frame-mcp/models/` (Pillow is optional for JPEG textures). There are
+`~/.cache/steam-frame-mcp/models/` (Pillow is optional for JPEG textures). When
+`color` is set, the rendermodel node also publishes Valve's `"tint"` property so
+untextured meshes pick up the color instead of rendering fullbright. There are
 no virtual tracked devices and no per-frame CPU copies.
 
 `hmd.projection` carries Steam Frame FOV intrinsics: per-eye `GetProjectionRaw` tangent
@@ -79,13 +81,17 @@ hidden overlay returns a stale cached frame). If both fail, it falls back to
 `/dev/video99` (V4L2 loopback fed by `steamvr-v4l2cam`). Frames narrower than
 `max_width` (default 1280) are not upscaled. The controller laser hit — or a 1.2 m
 point along the ray when nothing virtual is hit — is projected into that frame using
-the matching frustum (`cropped_16_9=False` for `vr_screenshot`, `True` for
-HeadsetView / V4L2) and drawn as a cyan/gold crosshair with a dashed ray from the
-projected tip origin. After a successful grab, `capture_fov` fires Valve's OEM
-Steam screenshot shutter (`pw-play` / `paplay` on `camera1.wav`) and a short
-controller haptic pulse. Both cues are on by default, never block capture, and
-no-op if the player, wav, or OpenVR device is missing. Mute with
-`set_capture_preferences`, `STEAM_FRAME_MCP_SHUTTER_SOUND`, or per-call
+the matching frustum: `vr_screenshot` uses a centered symmetric pinhole from
+SteamVR's screenshot FOV (typically 85°×85° at 960×1080); HeadsetView / V4L2
+use `GetProjectionRaw` plus a 16:9 crop. The 3D controller tip pose is unchanged.
+When `annotate_laser` is on (or `measure_depth=true`), `capture_fov` optionally
+keeps the side-by-side stereo PNG long enough to estimate metric depth at the
+laser pixel via stereo disparity, then deletes the temp file. Raw captures with
+`annotate_laser=false` stay unannotated. After a successful grab, `capture_fov`
+fires Valve's OEM Steam screenshot shutter (`pw-play` / `paplay` on
+`camera1.wav`) and a short controller haptic pulse. Both cues are on by default,
+never block capture, and no-op if the player, wav, or OpenVR device is missing.
+Mute with `set_capture_preferences`, `STEAM_FRAME_MCP_SHUTTER_SOUND`, or per-call
 `shutter_sound=false`.
 
 Resting a tracked controller on a tabletop (`y` 0.35–1.45 m, still ≥ 1.2 s)
@@ -94,7 +100,11 @@ does the same on demand. New or edited surfaces show a SceneGraph wireframe
 rectangle with four corner handles that fade after ~3 s, or stay while a trigger
 drag resizes the rectangle. Opt-in rigid-body physics on `spawn_3d_model`
 (`physics=true`) ticks at ~60 Hz: gravity, floor `y=0`, tabletop OBB bounce,
-Chaperone play-area soft walls, and controller poke/toss.
+Chaperone play-area soft walls, and controller poke/toss. SceneGraph publishes
+only when a body moves more than 0.5 mm / 0.5°, capped at 60 Hz. Grip (or
+trigger ≥ 0.65, when not resizing a surface) within 0.14 m of a body's surface
+grabs it; release throws with smoothed controller velocity. `grabbed_by` is
+`"left"` / `"right"` / `null` on each model.
 
 ## MCP tools
 
@@ -106,14 +116,14 @@ Chaperone play-area soft walls, and controller poke/toss.
 | `launch_floating_app` | Start a GUI command on `DISPLAY=:0` (Flatpak-aware); float the new overlay via `vrcmd --dock-overlay` |
 | `close_window` | Close by tracked PID or X11 id (`WM_DELETE_WINDOW` / `SIGTERM`) |
 | `capture_screen` | `gamescopectl screenshot` (polls for the async PNG), with `xwd` fallback |
-| `capture_fov` | Mixed-reality FOV + laser (`IVRScreenshots` ~220 ms primary, visible HeadsetView, V4L2 fallback); OEM shutter + haptic |
+| `capture_fov` | Mixed-reality FOV + laser (`IVRScreenshots` ~220 ms primary, visible HeadsetView, V4L2 fallback); 85° screenshot pinhole; optional stereo depth; OEM shutter + haptic |
 | `input_action` | On-demand libei `move`, `move_abs`, `click`, `scroll`, `key`, `type_text` |
 | `cursor_glide` / `cursor_hide` | Move or hide the free-floating 3D AI cursor |
 | `draw_callout` / `draw_3d_object` / `clear_drawings` | Spatial callouts and primitives (clears native 3D models by default) |
 | `set_capture_preferences` | Persist shutter sound / haptic (default on); override with `STEAM_FRAME_MCP_SHUTTER_SOUND` |
 | `spawn_3d_model` / `remove_3d_model` | Native `vrcompositor` SceneGraph meshes (stock names, `.obj`, or `.glb`/`.gltf`); optional `physics` |
 | `apply_impulse` / `set_object_physics` | Toss or enable rigid-body physics on a spawned mesh |
-| `mark_surface` / `list_surfaces` / `remove_surface` | Register, list, or delete tabletop surfaces |
+| `mark_surface` / `show_surface_outline` / `list_surfaces` / `remove_surface` | Register, outline, list, or delete tabletop surfaces |
 
 Callouts and objects use cursor-first staging by default: compute a nearby point in front of
 the HMD that avoids existing panels and stays inside chaperone bounds, glide the 3D cursor

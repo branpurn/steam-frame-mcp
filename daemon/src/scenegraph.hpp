@@ -34,6 +34,13 @@ struct Model3D {
   float friction = 0.6f;
   Vec3 velocity{};
   bool sleeping = false;
+  std::string grabbed_by;
+  Vec3 grab_local_pos;
+  Quat grab_local_rot{};
+  Vec3 grab_vel_smooth;
+  Vec3 published_position;
+  Quat published_rotation{};
+  bool published_pose_valid = false;
   int transform_sgid = 0;
   int rendermodel_sgid = 0;
 };

@@ -288,6 +288,7 @@ class MockDaemon:
             if params.get("color"):
                 model["color"] = params["color"]
             model["physics"] = bool(params.get("physics", False))
+            model["grabbed_by"] = None
             if model["physics"]:
                 model["mass"] = float(params.get("mass", 1.0))
                 model["restitution"] = float(params.get("restitution", 0.45))
@@ -378,6 +379,27 @@ class MockDaemon:
                     "latency_ms": 12.0,
                     "source": "vr_screenshot",
                 }
+                if params.get("keep_stereo"):
+                    stereo = Path(output).with_name(Path(output).stem + "_stereo.png")
+                    sw, sh = width * 2, height
+                    shift = 16
+                    left = self._pattern_rgba(width, height, self.vr_screenshot_blank)
+                    pixels = bytearray(sw * sh * 4)
+                    row_l = width * 4
+                    row_s = sw * 4
+                    for y in range(sh):
+                        src = y * row_l
+                        dst = y * row_s
+                        pixels[dst : dst + row_l] = left[src : src + row_l]
+                        src_shift = src + shift * 4
+                        n = (width - shift) * 4
+                        pixels[dst + row_l : dst + row_l + n] = left[src_shift : src_shift + n]
+                        edge = left[src + row_l - 4 : src + row_l]
+                        for x in range(width - shift, width):
+                            off = dst + row_l + x * 4
+                            pixels[off : off + 4] = edge
+                    write_png_rgba(stereo, sw, sh, bytes(pixels))
+                    result["stereo_path"] = str(stereo)
         elif method == "trigger_haptic":
             pulse = {
                 "hand": params.get("hand", "auto"),

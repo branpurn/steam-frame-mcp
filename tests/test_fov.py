@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 
 from steam_frame_mcp.capture import read_png_rgba, write_png_rgba
@@ -6,6 +7,8 @@ from steam_frame_mcp.fov import (
     annotate_fov_png,
     cropped_16_9_for_source,
     project_world_point_to_fov,
+    screenshot_pinhole_bounds,
+    uses_screenshot_fov,
 )
 
 IDENTITY = [
@@ -195,6 +198,86 @@ def test_crosshair_annotation_and_zoomed_crop(tmp_path: Path) -> None:
     # Crop is centered on the crosshair, so the middle pixel is the reticle.
     mid = (32 * 64 + 32) * 4
     assert crop_rgba[mid + 1] > 200 and crop_rgba[mid + 2] > 200
+
+
+def test_uses_screenshot_fov_for_vr_screenshot_only() -> None:
+    assert uses_screenshot_fov("vr_screenshot") is True
+    assert uses_screenshot_fov("headset_view", STEAM_FRAME_DEFAULT_PROJECTION) is False
+    assert uses_screenshot_fov("v4l2") is False
+    assert uses_screenshot_fov(None) is False
+    assert uses_screenshot_fov("custom_shot", {"screenshot_fov_v_deg": 85.0}) is True
+
+
+def test_vr_screenshot_straight_ahead_is_image_center() -> None:
+    hmd = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 1.6],
+        [0.0, 0.0, 1.0, 0.0],
+    ]
+    hit = project_world_point_to_fov(
+        {"x": 0.0, "y": 1.6, "z": -1.0},
+        hmd,
+        STEAM_FRAME_DEFAULT_PROJECTION,
+        960,
+        1080,
+        eye="left",
+        cropped_16_9=False,
+        use_screenshot_fov=True,
+    )
+    assert hit["on_screen"] is True
+    assert abs(hit["u"] - 0.5) < 1e-9
+    assert abs(hit["v"] - 0.5) < 1e-9
+    assert abs(hit["x"] - (960 - 1) / 2) < 1e-6
+    assert abs(hit["y"] - (1080 - 1) / 2) < 1e-6
+
+
+def test_vr_screenshot_85deg_pinhole_960x1080() -> None:
+    w, h = 960, 1080
+    bounds = screenshot_pinhole_bounds(STEAM_FRAME_DEFAULT_PROJECTION, w, h)
+    v_half = math.tan(math.radians(85.0) * 0.5)
+    h_half = v_half * (w / h)
+    assert abs(bounds["top"] + v_half) < 1e-12
+    assert abs(bounds["bottom"] - v_half) < 1e-12
+    assert abs(bounds["left"] + h_half) < 1e-12
+    assert abs(bounds["right"] - h_half) < 1e-12
+    assert bounds["eye_to_head_x"] == 0.0
+    # Square pixels: horizontal FOV is narrower than 85° on a 960x1080 frame.
+    h_fov = math.degrees(2.0 * math.atan(h_half))
+    assert 75.0 < h_fov < 85.0
+    hmd = IDENTITY
+    right_edge = project_world_point_to_fov(
+        (h_half, 0.0, -1.0), hmd, STEAM_FRAME_DEFAULT_PROJECTION, w, h, cropped_16_9=False,
+        use_screenshot_fov=True,
+    )
+    top_edge = project_world_point_to_fov(
+        (0.0, v_half, -1.0), hmd, STEAM_FRAME_DEFAULT_PROJECTION, w, h, cropped_16_9=False,
+        use_screenshot_fov=True,
+    )
+    assert abs(right_edge["u"] - 1.0) < 1e-6
+    assert abs(right_edge["v"] - 0.5) < 1e-6
+    assert abs(top_edge["v"] - 0.0) < 1e-6
+    assert abs(top_edge["u"] - 0.5) < 1e-6
+    # GetProjectionRaw still shifts a head-axis point off center; screenshot FOV does not.
+    raw = project_world_point_to_fov(
+        (0.0, 0.0, -1.0), hmd, STEAM_FRAME_DEFAULT_PROJECTION, w, h, cropped_16_9=False,
+        use_screenshot_fov=False,
+    )
+    shot = project_world_point_to_fov(
+        (0.0, 0.0, -1.0), hmd, STEAM_FRAME_DEFAULT_PROJECTION, w, h, cropped_16_9=False,
+        use_screenshot_fov=True,
+    )
+    assert shot["u"] == 0.5 and shot["v"] == 0.5
+    assert raw["u"] != shot["u"] or raw["v"] != shot["v"]
+
+
+def test_square_screenshot_uses_horizontal_fov() -> None:
+    bounds = screenshot_pinhole_bounds(
+        {"screenshot_fov_h_deg": 90.0, "screenshot_fov_v_deg": 60.0}, 512, 512
+    )
+    h_half = math.tan(math.radians(90.0) * 0.5)
+    v_half = math.tan(math.radians(60.0) * 0.5)
+    assert abs(bounds["right"] - h_half) < 1e-12
+    assert abs(bounds["bottom"] - v_half) < 1e-12
 
 
 def test_annotation_skips_offscreen(tmp_path: Path) -> None:

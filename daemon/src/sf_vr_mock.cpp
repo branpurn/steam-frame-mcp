@@ -103,7 +103,8 @@ class MockBackend : public VrBackend {
     return frame;
   }
 
-  VrScreenshotFrame capture_vr_screenshot(const std::string& output_path) override {
+  VrScreenshotFrame capture_vr_screenshot(const std::string& output_path,
+                                          bool keep_stereo) override {
     VrScreenshotFrame out;
     std::string dir;
     std::string err;
@@ -119,10 +120,15 @@ class MockBackend : public VrBackend {
       schedule_screenshot_cleanup(dir, preview_base + ".png", vr_base + ".png");
       return out;
     }
-    uint8_t stereo_px[16] = {16, 32, 64, 255, 32, 64, 96, 255, 48, 80, 112, 255, 64, 96, 128, 255};
-    write_png_rgba(vr_base + ".png", 2, 2, stereo_px, nullptr);
+    if (keep_stereo) {
+      RgbaImage stereo = mock_vr_stereo_pattern();
+      write_png_rgba(vr_base + ".png", stereo.width, stereo.height, stereo.rgba.data(), nullptr);
+    } else {
+      uint8_t stereo_px[16] = {16, 32, 64, 255, 32, 64, 96, 255, 48, 80, 112, 255, 64, 96, 128, 255};
+      write_png_rgba(vr_base + ".png", 2, 2, stereo_px, nullptr);
+    }
     if (!settle_vr_screenshot(preview_base, vr_base, dir, output_path, &out.width, &out.height,
-                              &out.error, /*defer_cleanup=*/false)) {
+                              &out.error, /*defer_cleanup=*/false, keep_stereo, &out.stereo_path)) {
       return out;
     }
     out.ok = true;

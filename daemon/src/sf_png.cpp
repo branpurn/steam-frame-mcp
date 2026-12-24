@@ -207,6 +207,37 @@ RgbaImage mock_vr_screenshot_pattern() {
   return img;
 }
 
+RgbaImage mock_vr_stereo_pattern() {
+  RgbaImage left = mock_vr_screenshot_pattern();
+  RgbaImage img;
+  img.width = kVrScreenshotStereoWidth;
+  img.height = kVrScreenshotPreviewHeight;
+  img.rgba.resize(static_cast<size_t>(img.width) * static_cast<size_t>(img.height) * 4u);
+  constexpr int kShift = 16;
+  const int half = left.width;
+  for (int y = 0; y < img.height; ++y) {
+    for (int x = 0; x < half; ++x) {
+      const size_t src = (static_cast<size_t>(y) * static_cast<size_t>(half) + static_cast<size_t>(x)) * 4u;
+      const size_t dst_l = (static_cast<size_t>(y) * static_cast<size_t>(img.width) + static_cast<size_t>(x)) * 4u;
+      std::memcpy(img.rgba.data() + dst_l, left.rgba.data() + src, 4);
+      int sx = x + kShift;
+      if (sx >= half) sx = half - 1;
+      const size_t src_r =
+          (static_cast<size_t>(y) * static_cast<size_t>(half) + static_cast<size_t>(sx)) * 4u;
+      const size_t dst_r =
+          (static_cast<size_t>(y) * static_cast<size_t>(img.width) + static_cast<size_t>(half + x)) * 4u;
+      std::memcpy(img.rgba.data() + dst_r, left.rgba.data() + src_r, 4);
+    }
+  }
+  return img;
+}
+
+std::string stereo_sidecar_path(const std::string& preview_path) {
+  if (preview_path.empty()) return {};
+  std::filesystem::path p(preview_path);
+  return (p.parent_path() / (p.stem().string() + "_stereo.png")).string();
+}
+
 bool write_png_rgba(const std::string& path, int width, int height, const uint8_t* rgba,
                     std::string* error) {
   if (path.empty() || !rgba || width <= 0 || height <= 0) {
@@ -377,14 +408,17 @@ void schedule_screenshot_cleanup(const std::string& dir, const std::string& prev
 
 bool settle_vr_screenshot(const std::string& preview_base, const std::string& vr_base,
                           const std::string& dir, const std::string& output_path, int* width,
-                          int* height, std::string* error, bool defer_cleanup) {
+                          int* height, std::string* error, bool defer_cleanup, bool keep_stereo,
+                          std::string* stereo_out) {
   const std::string preview_png = preview_base + ".png";
   const std::string stereo_png = vr_base.empty() ? std::string() : vr_base + ".png";
   auto cleanup = [&]() {
-    if (defer_cleanup) {
+    if (defer_cleanup && !keep_stereo) {
       schedule_screenshot_cleanup(dir, preview_png, stereo_png);
     } else {
-      wait_for_stable_file(stereo_png, kVrScreenshotWaitMs, kVrScreenshotPollMs);
+      if (!keep_stereo) {
+        wait_for_stable_file(stereo_png, kVrScreenshotWaitMs, kVrScreenshotPollMs);
+      }
       std::error_code ec;
       std::filesystem::remove(preview_png, ec);
       std::filesystem::remove(stereo_png, ec);
@@ -414,6 +448,15 @@ bool settle_vr_screenshot(const std::string& preview_base, const std::string& vr
   }
   if (width) *width = w;
   if (height) *height = h;
+  if (keep_stereo && !stereo_png.empty()) {
+    if (wait_for_stable_file(stereo_png, kVrScreenshotWaitMs, kVrScreenshotPollMs)) {
+      const std::string dest = stereo_sidecar_path(output_path);
+      std::string copy_err;
+      if (install_screenshot_png(stereo_png, dest, &copy_err)) {
+        if (stereo_out) *stereo_out = dest;
+      }
+    }
+  }
   cleanup();
   return true;
 }

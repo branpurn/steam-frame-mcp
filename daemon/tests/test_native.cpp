@@ -623,6 +623,23 @@ static void test_mock_scene() {
   CHECK(ss_h == sf::kVrScreenshotPreviewHeight);
   std::remove(ss_path.c_str());
 
+  const std::string ss_stereo_preview =
+      std::string("/tmp/sf-mcp-vr-screenshot-keep-") + std::to_string(getpid()) + ".png";
+  sf::Json ss_keep = sf::Json::object();
+  ss_keep.set("output_path", sf::Json(ss_stereo_preview));
+  ss_keep.set("keep_stereo", sf::Json(true));
+  sf::Json kept = scene.capture_vr_screenshot(ss_keep);
+  CHECK(kept.at("ok").as_bool());
+  CHECK(kept.at("stereo_path").is_string());
+  CHECK(std::filesystem::exists(kept.at("stereo_path").as_string()));
+  int st_w = 0;
+  int st_h = 0;
+  CHECK(sf::png_ihdr_size(kept.at("stereo_path").as_string(), &st_w, &st_h));
+  CHECK(st_w == sf::kVrScreenshotStereoWidth);
+  CHECK(st_h == sf::kVrScreenshotPreviewHeight);
+  std::remove(ss_stereo_preview.c_str());
+  std::remove(kept.at("stereo_path").as_string().c_str());
+
   backend->shutdown();
 }
 
@@ -700,6 +717,7 @@ static void test_scenegraph_manager() {
   CHECK(xf2.at("properties").at("rotation").items().size() == 4);
   CHECK(std::fabs(xf2.at("properties").at("rotation").items()[0].as_number() - 0.707106781) < 1e-5);
   CHECK(xf2.at("children").items()[0].at("properties").at("color").as_string() == "#38bdf8");
+  CHECK(xf2.at("children").items()[0].at("properties").at("tint").as_string() == "#38bdf8");
   CHECK(xf2.at("children").items()[0].at("properties").at("solid").as_bool());
 
   sf::Json upd = sf::Json::object();
@@ -762,6 +780,16 @@ static void test_scenegraph_manager() {
   CHECK(payload.at("scene_graph").at("children").items().empty());
   CHECK(payload.at("retired_sgids").items().size() >= 6);
   CHECK(sg.models().empty());
+
+  sf::Json tinted = sf::Json::object();
+  tinted.set("source", sf::Json("unit_sphere"));
+  tinted.set("color", sf::Json("#cc3333"));
+  CHECK(sg.spawn_3d_model(tinted).at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  CHECK(sg_child(payload, 0).at("children").items()[0].at("properties").at("tint").as_string() ==
+        "#cc3333");
+  CHECK(sg.list_models().items()[0].at("grabbed_by").is_null());
+  sg.clear_3d_models();
 
   // Fallback: manager still tracks models when no compositor mailbox is bound.
   sf::SceneGraphManager fallback;
@@ -1332,6 +1360,154 @@ static void test_physics_floor_surface_impulse_sleep() {
   std::filesystem::remove_all(cfg, ec);
 }
 
+static void test_physics_poke_and_grab() {
+  sf::PhysicsWorld world;
+  world.floor_y = 0.f;
+  world.chaperone = sf::chaperone_from_play_area(4.f, 4.f);
+  const float dt = 1.f / 60.f;
+
+  sf::PhysicsBody resting;
+  resting.enabled = true;
+  resting.position = {0.f, 0.1f, 0.f};
+  resting.half_extents = {0.1f, 0.1f, 0.1f};
+  resting.sleeping = true;
+  resting.velocity = {0.f, 0.f, 0.f};
+  sf::ControllerKinematic still;
+  still.connected = true;
+  still.role = "right";
+  still.position = {0.05f, 0.1f, 0.02f};
+  still.velocity = {0.f, 0.f, 0.f};
+  for (int i = 0; i < 30; ++i) sf::physics_step(&resting, dt, world, {still});
+  CHECK(resting.sleeping);
+  CHECK(std::fabs(resting.velocity.x) < 1e-4f);
+  CHECK(resting.grabbed_by.empty());
+
+  sf::PhysicsBody poked;
+  poked.enabled = true;
+  poked.position = {0.f, 0.1f, 0.f};
+  poked.half_extents = {0.1f, 0.1f, 0.1f};
+  poked.sleeping = true;
+  sf::ControllerKinematic moving = still;
+  moving.velocity = {1.2f, 0.f, 0.f};
+  sf::physics_step(&poked, dt, world, {moving});
+  CHECK(!poked.sleeping);
+  CHECK(poked.velocity.x > 0.5f);
+
+  sf::PhysicsBody held;
+  held.enabled = true;
+  held.position = {0.f, 1.0f, 0.f};
+  held.half_extents = {0.1f, 0.1f, 0.1f};
+  held.rotation = {1.f, 0.f, 0.f, 0.f};
+  sf::ControllerKinematic gripper;
+  gripper.connected = true;
+  gripper.role = "left";
+  gripper.position = {0.02f, 1.0f, 0.0f};
+  gripper.grip = true;
+  gripper.orientation = {1.f, 0.f, 0.f, 0.f};
+  gripper.velocity = {0.f, 0.f, 0.f};
+  CHECK(sf::aabb_surface_distance(held.position, held.half_extents, gripper.position) <= sf::kGrabReachM);
+  sf::physics_step(&held, dt, world, {gripper});
+  CHECK(held.grabbed_by == "left");
+  CHECK(std::fabs(held.position.y - 1.0f) < 0.02f);
+  gripper.position = {0.4f, 1.3f, -0.2f};
+  gripper.velocity = {0.8f, 0.4f, -0.3f};
+  for (int i = 0; i < 8; ++i) sf::physics_step(&held, dt, world, {gripper});
+  CHECK(held.grabbed_by == "left");
+  CHECK(std::fabs(held.position.x - gripper.position.x) < 0.15f);
+  CHECK(std::fabs(held.position.y - gripper.position.y) < 0.15f);
+
+  gripper.grip = false;
+  sf::physics_step(&held, dt, world, {gripper});
+  CHECK(held.grabbed_by.empty());
+  CHECK(!held.sleeping);
+  CHECK(held.velocity.x > 0.2f);
+
+  sf::PhysicsBody triggered;
+  triggered.enabled = true;
+  triggered.position = {0.f, 1.1f, 0.f};
+  triggered.half_extents = {0.08f, 0.08f, 0.08f};
+  sf::ControllerKinematic trig;
+  trig.connected = true;
+  trig.role = "right";
+  trig.position = {0.0f, 1.1f, 0.0f};
+  trig.trigger_value = 0.7f;
+  trig.orientation = {1.f, 0.f, 0.f, 0.f};
+  sf::physics_step(&triggered, dt, world, {trig});
+  CHECK(triggered.grabbed_by == "right");
+  trig.outline_dragging = true;
+  trig.trigger_value = 0.9f;
+  sf::PhysicsBody blocked;
+  blocked.enabled = true;
+  blocked.position = {0.f, 1.2f, 0.f};
+  blocked.half_extents = {0.08f, 0.08f, 0.08f};
+  sf::physics_step(&blocked, dt, world, {trig});
+  CHECK(blocked.grabbed_by.empty());
+
+  const std::string cfg = std::string("/tmp/sf-mcp-native-grab-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::Json spawn = sf::Json::object();
+  spawn.set("source", sf::Json("unit_cube"));
+  spawn.set("x", sf::Json(0.0));
+  spawn.set("y", sf::Json(1.0));
+  spawn.set("z", sf::Json(0.0));
+  spawn.set("scale", sf::Json(0.2));
+  spawn.set("physics", sf::Json(true));
+  spawn.set("id", sf::Json("grab-cube"));
+  CHECK(scene.spawn_3d_model(spawn).at("ok").as_bool());
+  const int sends_after_spawn = scene.scenegraph().mock_mailbox().send_count();
+  sf::ControllerSample hand = resting_hand("right", {0.0f, 1.0f, 0.0f});
+  hand.grip = true;
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 6; ++i) scene.tick(dt);
+  sf::Json listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("grabbed_by").as_string() == "right");
+  CHECK(sf::mock_haptic_count(backend.get()) >= 1);
+  hand.pose.position = {0.25f, 1.15f, 0.0f};
+  hand.pose.matrix = sf::identity_at(hand.pose.position);
+  hand.origin = hand.pose.position;
+  hand.grip = true;
+  sf::mock_set_controllers(backend.get(), {hand});
+  for (int i = 0; i < 8; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("x").as_number() > 0.05);
+  hand.grip = false;
+  sf::mock_set_controllers(backend.get(), {hand});
+  scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("grabbed_by").is_null());
+  CHECK(listed.at("models").items()[0].at("sleeping").as_bool() == false);
+  sf::Json rem = sf::Json::object();
+  rem.set("id", sf::Json("grab-cube"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+
+  sf::Json floor_spawn = sf::Json::object();
+  floor_spawn.set("source", sf::Json("unit_cube"));
+  floor_spawn.set("x", sf::Json(0.5));
+  floor_spawn.set("y", sf::Json(0.1));
+  floor_spawn.set("z", sf::Json(0.5));
+  floor_spawn.set("scale", sf::Json(0.2));
+  floor_spawn.set("physics", sf::Json(true));
+  floor_spawn.set("id", sf::Json("sleep-cube"));
+  CHECK(scene.spawn_3d_model(floor_spawn).at("ok").as_bool());
+  sf::ControllerSample rest = resting_hand("left", {0.5f, 0.1f, 0.5f});
+  rest.grip = false;
+  rest.trigger_value = 0.f;
+  rest.trigger = false;
+  sf::mock_set_controllers(backend.get(), {rest});
+  for (int i = 0; i < 90; ++i) scene.tick(dt);
+  const int sends_resting = scene.scenegraph().mock_mailbox().send_count();
+  for (int i = 0; i < 45; ++i) scene.tick(dt);
+  CHECK(scene.scenegraph().mock_mailbox().send_count() == sends_resting);
+  (void)sends_after_spawn;
+  backend->shutdown();
+  std::error_code grab_ec;
+  std::filesystem::remove_all(cfg, grab_ec);
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -1366,6 +1542,7 @@ int main() {
   test_passive_surfaces_session_only_and_capped();
   test_corner_handle_resize();
   test_physics_floor_surface_impulse_sleep();
+  test_physics_poke_and_grab();
   std::error_code ec;
   std::filesystem::remove_all(cfg, ec);
   if (g_fails) {
