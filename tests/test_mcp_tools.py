@@ -21,6 +21,7 @@ EXPECTED_TOOLS = {
     "input_action",
     "cursor_glide",
     "cursor_hide",
+    "cursor_bubble",
     "draw_callout",
     "draw_3d_object",
     "clear_drawings",

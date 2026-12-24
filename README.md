@@ -1,6 +1,6 @@
 # steam-frame-mcp
 
-[![Version](https://img.shields.io/badge/version-0.1.9-blue)](https://github.com/purnell-dev/steam-frame-mcp)
+[![Version](https://img.shields.io/badge/version-0.2.0-blue)](https://github.com/purnell-dev/steam-frame-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and C++ OpenVR spatial daemon for stock **Valve Steam Frame** (SteamOS ARM64, SteamVR, Gamescope `PerAppId`).
@@ -15,7 +15,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 22 tools)
+  steam-frame-mcp (Python FastMCP, 23 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
@@ -29,7 +29,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
     |-- Native SceneGraph rendermodels, tint, .obj AABB bounds, pivot-aware physics
     |-- 30–60 Hz rigid-body simulation, grip/trigger grab-and-throw + haptics
     |-- Tabletop surface registry (persisted manual + silent session-only passive)
-    |-- Free-floating 3D AI cursor avatar & 2D/3D overlay callouts
+    |-- Free-floating 3D AI cursor avatar, messenger-style bubbles, and 2D/3D overlay callouts
 ```
 
 ---
@@ -51,13 +51,16 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 - **Tabletop Surfaces (Manual + Passive Resting Detection):**
   - Explicit `mark_surface` registers a persisted horizontal tabletop surface with optional wireframe outline and 4 draggable corner handles.
   - Passive resting-controller detection silently registers temporary, session-only surfaces (never written to disk, capped automatically) with no unrequested visual clutter.
+- **Messenger-Style Cursor Bubbles:**
+  - `cursor_bubble` shows up to 3 reply / thought / typing pills on a single companion overlay tethered beside the cursor, with distance-aware width, HMD billboarding, and TTL fade-out (no per-frame texture uploads).
+  - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide.
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
   - Configurable capture shutter sound and controller haptic feedback via `set_capture_preferences`.
 
 ---
 
-## Tool Reference (22 MCP Tools)
+## Tool Reference (23 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
@@ -83,8 +86,9 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | Tool | Description |
 | --- | --- |
 | `input_action` | Send one on-demand `libei` action (`move`, `click`, `scroll`, `key`, `text`) and disconnect immediately. |
-| `cursor_glide` | Glide the free-floating 3D AI cursor overlay to `(x, y, z)` or an auto-staged nearby point. |
-| `cursor_hide` | Hide the 3D AI cursor overlay. |
+| `cursor_glide` | Glide the free-floating 3D AI cursor overlay to `(x, y, z)` or an auto-staged nearby point. Optional `thought` / `thought_ttl_s` posts a thought bubble in the same call. |
+| `cursor_hide` | Hide the 3D AI cursor overlay and clear any active cursor bubbles. |
+| `cursor_bubble` | Show a messenger-style `reply`, `thought`, or `typing` bubble beside the cursor (`clear=true` removes all). |
 
 ### 3D Models, Callouts & Physics
 | Tool | Description |

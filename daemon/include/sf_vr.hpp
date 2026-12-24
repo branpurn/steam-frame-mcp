@@ -161,6 +161,12 @@ class VrBackend {
                                      std::string* error) = 0;
   virtual bool show_overlay(const std::string& key, bool visible, std::string* error) = 0;
   virtual bool set_overlay_alpha(const std::string& key, float alpha, std::string* error) = 0;
+  virtual bool set_overlay_width(const std::string& key, float width_m, std::string* error) {
+    (void)key;
+    (void)width_m;
+    if (error) *error = "set_overlay_width unsupported";
+    return false;
+  }
   virtual bool destroy_overlay(const std::string& key) = 0;
 
   // IVRSystem::TriggerHapticPulse on the named hand ("left"/"right"). Mock is a recorded no-op.

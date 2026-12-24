@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sf_math.hpp"
 #include "sf_vr.hpp"
 
 #include <cstdint>
@@ -42,5 +43,54 @@ std::string format_cursor_label(const std::string& status = "");
 OverlayTexture render_callout(const std::string& title, const std::string& body,
                               const std::string& badge, Color accent);
 OverlayTexture render_primitive(const std::string& kind, Color color);
+
+constexpr const char* kCursorBubblesOverlayKey = "steam.frame.mcp.cursor_bubbles";
+constexpr int kBubbleMaxVisible = 3;
+constexpr int kBubbleWrapChars = 36;
+constexpr int kBubbleMaxLines = 4;
+constexpr int kBubbleCanvasW = 512;
+constexpr int kBubbleCanvasH = 640;
+constexpr float kBubbleTtlReplyS = 12.f;
+constexpr float kBubbleTtlThoughtS = 5.f;
+constexpr float kBubbleTtlTypingS = 15.f;
+constexpr float kBubbleFadeS = 0.8f;
+constexpr float kBubbleOffsetXM = 0.14f;
+constexpr float kBubbleOffsetYM = 0.05f;
+constexpr float kBubbleFollowHz = 12.f;
+constexpr float kBubbleWidthPerMeter = 0.24f;
+constexpr float kBubbleWidthMinM = 0.22f;
+constexpr float kBubbleWidthMaxM = 0.55f;
+
+inline bool is_bubble_kind(const std::string& kind) {
+  return kind == "reply" || kind == "thought" || kind == "typing";
+}
+
+inline float bubble_default_ttl_s(const std::string& kind) {
+  if (kind == "thought") return kBubbleTtlThoughtS;
+  if (kind == "typing") return kBubbleTtlTypingS;
+  return kBubbleTtlReplyS;
+}
+
+inline float bubble_fade_alpha(float remaining_s, float fade_s = kBubbleFadeS) {
+  if (remaining_s <= 0.f) return 0.f;
+  if (remaining_s >= fade_s) return 1.f;
+  return remaining_s / fade_s;
+}
+
+inline float bubble_overlay_width_m(float dist_to_hmd) {
+  return clampf(dist_to_hmd * kBubbleWidthPerMeter, kBubbleWidthMinM, kBubbleWidthMaxM);
+}
+
+struct BubbleDrawItem {
+  std::string text;
+  std::string kind;  // reply, thought, typing
+  bool newest = false;
+  float dim = 1.f;
+};
+
+std::vector<std::string> wrap_bubble_text(const std::string& text, int max_chars = kBubbleWrapChars,
+                                          int max_lines = kBubbleMaxLines);
+OverlayTexture render_cursor_bubbles(const std::vector<BubbleDrawItem>& items,
+                                     int width = kBubbleCanvasW, int height = kBubbleCanvasH);
 
 }  // namespace sf
