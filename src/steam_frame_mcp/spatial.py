@@ -6,6 +6,11 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from math import sqrt
 
+# Consecutive auto-staged drawings sit this far apart, even beside a large dashboard.
+NEIGHBOR_SPACING_M = 0.45
+# Cap spherical keep-out so a ~2.67 m dashboard does not push the next drawing ~1 m away.
+MAX_KEEPOUT_RADIUS_M = 0.40
+
 
 @dataclass(frozen=True)
 class Vec3:
@@ -128,9 +133,13 @@ def chaperone_from_play_area(width: float, depth: float) -> Chaperone:
     )
 
 
+def panel_keepout_radius(panel: Panel, clearance_m: float) -> float:
+    half = max(0.15, panel.width_m * 0.5)
+    return min(half + clearance_m, MAX_KEEPOUT_RADIUS_M)
+
+
 def point_overlaps_panel(point: Vec3, panel: Panel, clearance_m: float) -> bool:
-    radius = max(0.15, panel.width_m * 0.5) + clearance_m
-    return (point - panel.position).length() < radius
+    return (point - panel.position).length() < panel_keepout_radius(panel, clearance_m)
 
 
 def clamp_to_chaperone(
@@ -155,6 +164,17 @@ def clamp_to_chaperone(
     return Vec3(x, ny, z), clamped
 
 
+def _min_panel_distance(point: Vec3, panels: Sequence[Panel], clearance_m: float) -> float:
+    if not panels:
+        return 1e9
+    best = 1e9
+    for panel in panels:
+        gap = (point - panel.position).length() - panel_keepout_radius(panel, clearance_m)
+        if gap < best:
+            best = gap
+    return best
+
+
 def compute_staging_point(
     hmd_position: Vec3,
     panels: Iterable[Panel],
@@ -169,13 +189,13 @@ def compute_staging_point(
     right, _up_hmd, forward = hmd_axes(hmd_matrix)
     up = Vec3(0.0, 1.0, 0.0)
     panel_list = list(panels)
-    distances = (preferred_distance_m, 0.85, 1.15, 1.4, 0.7)
-    laterals = (0.0, -0.45, 0.45, -0.35, 0.35, -0.6, 0.6, -0.85, 0.85)
+    step = NEIGHBOR_SPACING_M
+    distances = (preferred_distance_m, 0.85, 1.15, 0.7)
+    laterals = (0.0, -step, step, -2 * step, 2 * step, -3 * step, 3 * step)
     verticals = (
         height_offset_m,
         height_offset_m + 0.18,
         height_offset_m - 0.16,
-        height_offset_m + 0.32,
     )
 
     fallback, fallback_clamped = clamp_to_chaperone(
@@ -183,6 +203,9 @@ def compute_staging_point(
         chaperone,
         inset_m,
     )
+    best_fallback = fallback
+    best_fallback_clamped = fallback_clamped
+    best_gap = _min_panel_distance(fallback, panel_list, clearance_m)
 
     for dist in distances:
         for lat in laterals:
@@ -194,6 +217,11 @@ def compute_staging_point(
                     + up.scale(vert)
                 )
                 candidate, clamped = clamp_to_chaperone(candidate, chaperone, inset_m)
+                gap = _min_panel_distance(candidate, panel_list, clearance_m)
+                if gap > best_gap:
+                    best_gap = gap
+                    best_fallback = candidate
+                    best_fallback_clamped = clamped
                 if any(
                     point_overlaps_panel(candidate, panel, clearance_m)
                     for panel in panel_list
@@ -208,9 +236,9 @@ def compute_staging_point(
                 )
 
     return StagingResult(
-        point=fallback,
-        avoided_panels=False,
-        clamped=fallback_clamped,
+        point=best_fallback,
+        avoided_panels=best_gap >= 0.0,
+        clamped=best_fallback_clamped,
         reason="fallback in front of HMD after panel search",
         sequence=["compute_staging_point", "cursor_glide", "spawn"],
     )

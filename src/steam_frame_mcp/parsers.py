@@ -159,6 +159,11 @@ def is_gamescope_window_overlay(key: str) -> bool:
     return bool(_GAMESCOPE_WINDOW_OVERLAY.match(key))
 
 
+def is_gamescope_window_overlay_key(key: str) -> bool:
+    """True only for window overlays, never cursor or dashboard chrome keys."""
+    return is_gamescope_window_overlay(key)
+
+
 def normalize_title(value: str | None) -> str:
     if not value:
         return ""

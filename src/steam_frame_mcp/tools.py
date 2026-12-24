@@ -45,6 +45,10 @@ def _daemon_call(method: str, params: dict[str, Any] | None = None) -> dict[str,
         return {"ok": False, "error": str(exc)}
 
 
+def _is_cursor_overlay(key: str) -> bool:
+    return key == "steam.frame.mcp.cursor" or ".cursor." in key or key.endswith(".cursor")
+
+
 def _spatial_from_state(
     state: dict[str, Any],
 ) -> tuple[Vec3, list[Panel], Chaperone, list | None]:
@@ -53,11 +57,12 @@ def _spatial_from_state(
     hmd_position = Vec3(float(pos.get("x", 0)), float(pos.get("y", 1.6)), float(pos.get("z", 0)))
     hmd_matrix = matrix_from_pose(hmd)
     panels: list[Panel] = []
+    seen: set[str] = set()
     for overlay in state.get("overlays") or []:
         if not overlay.get("visible", True):
             continue
         key = str(overlay.get("key", ""))
-        if key == "steam.frame.mcp.cursor" or key.endswith(".cursor"):
+        if _is_cursor_overlay(key):
             continue
         pose = (overlay.get("pose") or {}).get("position") or {}
         default_width = 0.45 if "callout" in key else 0.28 if "object" in key else 1.0
@@ -72,14 +77,15 @@ def _spatial_from_state(
                 width_m=float(overlay.get("width_m") or default_width),
             )
         )
-    seen = {panel.key for panel in panels}
+        seen.add(key)
     for drawing in state.get("drawings") or []:
         drawing_id = str(drawing.get("id") or "")
-        key = f"steam.frame.mcp.{drawing_id}" if drawing_id else ""
-        if not key or key in seen:
+        key = str(drawing.get("overlay_key") or (f"steam.frame.mcp.{drawing_id}" if drawing_id else ""))
+        if not key or key in seen or _is_cursor_overlay(key):
             continue
         pose = drawing.get("position") or {}
-        kind = str(drawing.get("kind") or "")
+        kind = str(drawing.get("kind") or "callout")
+        default_width = 0.45 if kind == "callout" else 0.28
         panels.append(
             Panel(
                 key=key,
@@ -88,7 +94,7 @@ def _spatial_from_state(
                     float(pose.get("y", 0)),
                     float(pose.get("z", 0)),
                 ),
-                width_m=0.45 if kind == "callout" else 0.28,
+                width_m=float(drawing.get("width_m") or default_width),
             )
         )
         seen.add(key)
@@ -140,12 +146,16 @@ def list_windows() -> dict[str, Any]:
     return {"ok": True, "windows": windows, "count": len(windows)}
 
 
-def launch_floating_app(command: Sequence[str] | str, timeout_s: float = 8.0) -> dict[str, Any]:
+def launch_floating_app(
+    command: Sequence[str] | str,
+    timeout_s: float = 8.0,
+    dock_location: str = "world",
+) -> dict[str, Any]:
     if isinstance(command, str):
         argv = command.split()
     else:
         argv = list(command)
-    result = launch_floating_app_impl(argv, timeout_s=timeout_s)
+    result = launch_floating_app_impl(argv, timeout_s=timeout_s, dock_location=dock_location)
     return {
         "ok": True,
         "pid": result.pid,
@@ -153,6 +163,8 @@ def launch_floating_app(command: Sequence[str] | str, timeout_s: float = 8.0) ->
         "overlay_key": result.overlay_key,
         "window_id": result.window_id,
         "mapped": result.mapped,
+        "dock_location": result.dock_location,
+        "docked": result.docked,
         "notes": result.notes,
     }
 

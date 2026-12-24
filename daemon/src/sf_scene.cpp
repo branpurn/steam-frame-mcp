@@ -138,7 +138,9 @@ Json Scene::spatial_state() {
     Json d = Json::object();
     d.set("id", Json(kv.second.id));
     d.set("kind", Json(kv.second.kind));
+    d.set("overlay_key", Json(kv.second.overlay_key));
     d.set("position", vec_json(kv.second.position));
+    d.set("width_m", Json(kv.second.width_m));
     drawings.push(std::move(d));
   }
   r.set("drawings", std::move(drawings));
@@ -182,6 +184,7 @@ StagingInput Scene::make_staging_input() {
   for (const auto& o : backend_->overlays()) {
     if (!o.visible) continue;
     if (o.key == kCursorKey) continue;
+    if (o.key.find(".cursor.") != std::string::npos) continue;
     PanelPose p;
     p.key = o.key;
     p.position = o.pose.position;
@@ -200,7 +203,7 @@ StagingInput Scene::make_staging_input() {
     PanelPose p;
     p.key = kv.second.overlay_key;
     p.position = kv.second.position;
-    p.width_m = kv.second.kind == "callout" ? 0.45f : 0.28f;
+    p.width_m = kv.second.width_m;
     in.panels.push_back(p);
   }
   return in;
@@ -337,6 +340,7 @@ Json Scene::draw_callout(const Json& params) {
   d.kind = "callout";
   d.overlay_key = key;
   d.position = target;
+  d.width_m = 0.45f;
   drawings_[id] = d;
 
   if (cursor_first) {
@@ -403,6 +407,7 @@ Json Scene::draw_3d_object(const Json& params) {
   d.kind = kind;
   d.overlay_key = key;
   d.position = target;
+  d.width_m = width;
   drawings_[id] = d;
 
   if (cursor_first) {

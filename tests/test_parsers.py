@@ -2,6 +2,7 @@ from pathlib import Path
 
 from steam_frame_mcp.parsers import (
     chaperone_is_standby_stub,
+    is_gamescope_window_overlay_key,
     match_windows_to_overlays,
     overlay_key_for_window,
     parse_focusable_windows,
@@ -26,6 +27,14 @@ def test_parse_vrcmd_overlays() -> None:
     assert main.width_m == 1.40
     cursor = next(item for item in overlays if item.key.endswith("cursor.1001"))
     assert cursor.visible is False
+
+
+def test_gamescope_window_overlay_key_is_strict() -> None:
+    assert is_gamescope_window_overlay_key("gamescope.gamescope-0.window.4242")
+    assert is_gamescope_window_overlay_key(overlay_key_for_window(2))
+    assert not is_gamescope_window_overlay_key("gamescope.gamescope-0.cursor.4242")
+    assert not is_gamescope_window_overlay_key("gamescope.gamescope-0.window.2.extra")
+    assert not is_gamescope_window_overlay_key("valve.steam.gamepadui.main")
 
 
 def test_parse_xprop_root_and_windows() -> None:

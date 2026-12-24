@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import os
 import struct
+import time
 import zlib
 from pathlib import Path
 
@@ -66,6 +67,29 @@ def default_capture_path() -> Path:
     return folder / "capture.png"
 
 
+def wait_for_png(
+    path: Path,
+    timeout_s: float = 3.0,
+    interval_s: float = 0.1,
+) -> bool:
+    """Poll until a PNG exists and has a stable non-empty size (gamescopectl writes async)."""
+    deadline = time.time() + timeout_s
+    last_size = -1
+    while time.time() < deadline:
+        try:
+            size = path.stat().st_size if path.exists() else 0
+        except OSError:
+            size = 0
+        if size > 0 and size == last_size:
+            return True
+        last_size = size
+        time.sleep(interval_s)
+    try:
+        return path.exists() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def capture_screen(
     path: str | None = None, include_base64: bool = False
 ) -> dict[str, object]:
@@ -78,7 +102,7 @@ def capture_screen(
         env = os.environ.copy()
         env.setdefault("WAYLAND_DISPLAY", "gamescope-0")
         proc = run_cmd([gamescope, "screenshot", str(out)], timeout_s=10.0, env=env)
-        if proc.returncode == 0 and out.exists() and out.stat().st_size > 0:
+        if proc.returncode == 0 and wait_for_png(out):
             method = "gamescopectl"
         else:
             notes.append(proc.stderr.strip() or "gamescopectl screenshot failed")

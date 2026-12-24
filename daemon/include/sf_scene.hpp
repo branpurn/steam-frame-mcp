@@ -34,6 +34,7 @@ class Scene {
     std::string kind;  // callout or object
     std::string overlay_key;
     Vec3 position;
+    float width_m = 0.45f;
   };
 
   Vec3 current_cursor_pos() const;
