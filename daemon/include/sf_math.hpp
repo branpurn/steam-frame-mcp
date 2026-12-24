@@ -296,6 +296,47 @@ inline bool ray_hits_sphere(Vec3 origin, Vec3 dir, Vec3 center, float radius, fl
   return true;
 }
 
+// Axis-aligned box in world space. Origin-inside counts as a hit at t = 0.
+inline bool ray_hits_aabb(Vec3 origin, Vec3 dir, Vec3 center, Vec3 half, float* t_hit) {
+  const Vec3 bmin = center - half;
+  const Vec3 bmax = center + half;
+  float tmin = 0.f;
+  float tmax = 1e9f;
+  const float o[3] = {origin.x, origin.y, origin.z};
+  const float d[3] = {dir.x, dir.y, dir.z};
+  const float lo[3] = {bmin.x, bmin.y, bmin.z};
+  const float hi[3] = {bmax.x, bmax.y, bmax.z};
+  for (int i = 0; i < 3; ++i) {
+    if (std::fabs(d[i]) < 1e-8f) {
+      if (o[i] < lo[i] || o[i] > hi[i]) return false;
+      continue;
+    }
+    const float inv = 1.f / d[i];
+    float t1 = (lo[i] - o[i]) * inv;
+    float t2 = (hi[i] - o[i]) * inv;
+    if (t1 > t2) {
+      const float tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) tmax = t2;
+    if (tmax < tmin) return false;
+  }
+  if (tmax < 0.f) return false;
+  const float t = tmin >= 0.f ? tmin : 0.f;
+  if (t_hit) *t_hit = t;
+  return true;
+}
+
+// Oriented box: AABB in the model's local space (rotation applied).
+inline bool ray_hits_obb(Vec3 origin, Vec3 dir, Vec3 center, Vec3 half, Quat rotation, float* t_hit) {
+  const Quat inv = quat_conj(quat_normalize(rotation));
+  const Vec3 local_o = quat_rotate(inv, origin - center);
+  const Vec3 local_d = quat_rotate(inv, dir);
+  return ray_hits_aabb(local_o, local_d, {0.f, 0.f, 0.f}, half, t_hit);
+}
+
 inline bool ray_hit_plane_y(Vec3 origin, Vec3 dir, float y, Vec3* hit) {
   if (std::fabs(dir.y) < 1e-6f) return false;
   const float t = (y - origin.y) / dir.y;

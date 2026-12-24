@@ -58,6 +58,7 @@ struct ControllerKinematic {
   bool grip = false;
   float trigger_value = 0.f;
   bool outline_dragging = false;
+  bool ray_dragging = false;
 };
 
 struct PhysicsWorld {

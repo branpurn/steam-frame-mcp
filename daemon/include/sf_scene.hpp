@@ -93,13 +93,37 @@ class Scene {
   Json chaperone_json(const ChaperoneBounds& b, bool fallback) const;
   Json controller_json(const ControllerSample& c) const;
   Json hit_json(const OverlayHit& hit) const;
+
+  struct RayDragState {
+    enum class Target { None, Cursor, Model };
+    Target target = Target::None;
+    std::string hand;
+    std::string model_id;
+    float distance_m = 0.f;
+    Vec3 last_pos{};
+    Vec3 vel_smooth{};
+    bool active() const { return target != Target::None; }
+  };
+
   void tick_locked(float dt, const std::chrono::steady_clock::time_point& now);
   void tick_resting(float dt, const PoseSample& hmd,
                     const std::vector<ControllerSample>& controllers);
   void poll_playspace_reset();
   void promote_surface(Surface* surface);
   void tick_outline(float dt, const std::vector<ControllerSample>& controllers);
+  void tick_ray_drag(float dt, const std::vector<ControllerSample>& controllers);
   void tick_physics(float dt, const std::vector<ControllerSample>& controllers);
+  void ensure_cursor_for_bubbles(const PoseSample& hmd);
+  bool cursor_is_ray_held() const;
+  bool hand_is_ray_dragging(const std::string& role) const;
+  bool corner_handle_blocks_hand(const ControllerSample& c) const;
+  ModelRayBounds model_ray_bounds(const Model3D& model) const;
+  int ray_drag_slot(const std::string& role) const;
+  void begin_ray_drag(int slot, const ControllerSample& c, RayDragState::Target target,
+                      const std::string& model_id, float distance_m, Vec3 pos);
+  void update_ray_drag(RayDragState* drag, const ControllerSample& c, float dt, bool* pose_changed);
+  void release_ray_drag(RayDragState* drag, bool* pose_changed);
+  void publish_dragged_models();
   void show_surface_outline(const Surface& surface, float fade_after_s);
   void hide_surface_outline();
   void upsert_outline_models(const Surface& surface, float opacity);
@@ -156,6 +180,8 @@ class Scene {
   bool bubbles_dirty_ = false;
   float bubble_alpha_ = 0.f;
   float bubble_width_m_ = 0.32f;
+  bool cursor_ever_shown_ = false;
+  RayDragState ray_drags_[2];
 
   struct OverlayPresentCache {
     Mat34 transform{};

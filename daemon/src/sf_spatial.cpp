@@ -226,4 +226,19 @@ float cursor_idle_alpha(float idle_s, float idle_timeout_s, float fade_duration_
   return clampf(1.f - (idle_s - idle_timeout_s) / fade_duration_s, 0.f, 1.f);
 }
 
+bool ray_hits_cursor_overlay(Vec3 origin, Vec3 direction, Vec3 cursor_pos, float width_m,
+                             float* t_hit) {
+  return ray_hits_sphere(origin, normalize(direction), cursor_pos,
+                         cursor_overlay_hit_radius(width_m), t_hit);
+}
+
+bool ray_hits_model_bounds(Vec3 origin, Vec3 direction, const ModelRayBounds& model, float* t_hit) {
+  Vec3 half = model.half_extents;
+  half.x = std::max(half.x, 0.001f);
+  half.y = std::max(half.y, 0.001f);
+  half.z = std::max(half.z, 0.001f);
+  const Vec3 center = model_collider_center(model.position, half, model.bottom_offset_y);
+  return ray_hits_obb(origin, direction, center, half, model.rotation, t_hit);
+}
+
 }  // namespace sf

@@ -150,7 +150,7 @@ bool try_grab(PhysicsBody* body, Vec3 aabb_center, Vec3 half,
 }  // namespace
 
 bool controller_wants_grab(const ControllerKinematic& c) {
-  if (!c.connected || c.outline_dragging) return false;
+  if (!c.connected || c.outline_dragging || c.ray_dragging) return false;
   return c.grip || c.trigger_value >= kGrabTrigger;
 }
 
