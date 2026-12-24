@@ -97,3 +97,11 @@ def test_png_roundtrip_and_blank_detection(tmp_path: Path) -> None:
     assert new_w == 16
     assert new_h == 8
     assert len(scaled) == 16 * 8 * 4
+
+
+def test_downscale_rgba_does_not_upscale() -> None:
+    width, height = 960, 10
+    rgba = bytes([12, 24, 48, 255] * (width * height))
+    new_w, new_h, scaled = downscale_rgba(rgba, width, height, 1280)
+    assert (new_w, new_h) == (width, height)
+    assert scaled == rgba

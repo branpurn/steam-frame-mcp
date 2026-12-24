@@ -3,12 +3,15 @@
 #include "sf_json.hpp"
 #include "scenegraph.hpp"
 
+#include "sf_png.hpp"
+
 #include <openvr.h>
 
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -115,6 +118,25 @@ std::string default_vrchap_path() {
   return {};
 }
 
+const char* screenshot_error_name(vr::EVRScreenshotError err) {
+  switch (err) {
+    case vr::VRScreenshotError_None:
+      return "None";
+    case vr::VRScreenshotError_RequestFailed:
+      return "RequestFailed";
+    case vr::VRScreenshotError_IncompatibleVersion:
+      return "IncompatibleVersion";
+    case vr::VRScreenshotError_NotFound:
+      return "NotFound";
+    case vr::VRScreenshotError_BufferTooSmall:
+      return "BufferTooSmall";
+    case vr::VRScreenshotError_ScreenshotAlreadyInProgress:
+      return "ScreenshotAlreadyInProgress";
+    default:
+      return "Unknown";
+  }
+}
+
 class OpenVrBackend : public VrBackend {
  public:
   bool init(std::string* error) override {
@@ -217,6 +239,43 @@ class OpenVrBackend : public VrBackend {
     const size_t nbytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
     if (buf.size() > nbytes) buf.resize(nbytes);
     out.rgba = std::move(buf);
+    return out;
+  }
+
+  VrScreenshotFrame capture_vr_screenshot(const std::string& output_path) override {
+    VrScreenshotFrame out;
+    if (!vr::VRScreenshots()) {
+      out.error = "screenshots interface unavailable";
+      return out;
+    }
+    std::string dir;
+    std::string err;
+    if (!make_screenshot_temp_dir(&dir, &err)) {
+      out.error = err.empty() ? "mkdtemp failed" : err;
+      return out;
+    }
+    const std::string preview_base = (std::filesystem::path(dir) / "preview").string();
+    const std::string vr_base = (std::filesystem::path(dir) / "stereo").string();
+    vr::ScreenshotHandle_t handle = vr::k_unScreenshotHandleInvalid;
+    auto ss_err = vr::VRScreenshots()->TakeStereoScreenshot(&handle, preview_base.c_str(),
+                                                            vr_base.c_str());
+    if (ss_err == vr::VRScreenshotError_ScreenshotAlreadyInProgress) {
+      usleep(50000);
+      ss_err = vr::VRScreenshots()->TakeStereoScreenshot(&handle, preview_base.c_str(),
+                                                         vr_base.c_str());
+    }
+    if (ss_err != vr::VRScreenshotError_None) {
+      out.error = screenshot_error_name(ss_err);
+      std::error_code ec;
+      std::filesystem::remove_all(dir, ec);
+      return out;
+    }
+    if (!settle_vr_screenshot(preview_base, vr_base, dir, output_path, &out.width, &out.height,
+                              &out.error)) {
+      return out;
+    }
+    out.ok = true;
+    out.path = output_path;
     return out;
   }
 

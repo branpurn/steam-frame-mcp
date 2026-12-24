@@ -55,7 +55,8 @@ target_include_directories(sf_core PUBLIC
 target_compile_options(sf_core PRIVATE -Wall -Wextra -Wpedantic)
 
 find_package(ZLIB REQUIRED)
-target_link_libraries(sf_core PUBLIC ZLIB::ZLIB)
+find_package(Threads REQUIRED)
+target_link_libraries(sf_core PUBLIC ZLIB::ZLIB Threads::Threads)
 
 add_executable(frame-vr-daemon src/main.cpp)
 target_link_libraries(frame-vr-daemon PRIVATE sf_core)

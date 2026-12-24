@@ -10,6 +10,11 @@ constexpr int kHeadsetViewActiveWidth = 1920;
 constexpr int kHeadsetViewActiveHeight = 1080;
 constexpr int kHeadsetViewBufferWidth = 2048;
 constexpr int kHeadsetViewBufferHeight = 1280;
+// Hardware-verified IVRScreenshots preview size on Steam Frame (SteamVR 2.19.7).
+constexpr int kVrScreenshotPreviewWidth = 960;
+constexpr int kVrScreenshotPreviewHeight = 1080;
+constexpr int kVrScreenshotWaitMs = 2000;
+constexpr int kVrScreenshotPollMs = 25;
 
 struct RgbaImage {
   int width = 0;
@@ -31,7 +36,37 @@ RgbaImage crop_letterbox(const uint8_t* rgba, int width, int height);
 // a 1920x1080 RGB gradient (used when SF_MOCK_OPENVR=ON).
 RgbaImage mock_headset_view_pattern();
 
+// Deterministic 960x1080 non-blank RGB gradient used by the mock VR screenshot path.
+RgbaImage mock_vr_screenshot_pattern();
+
 bool write_png_rgba(const std::string& path, int width, int height, const uint8_t* rgba,
                     std::string* error);
+
+// Read width/height from an 8-bit PNG IHDR without decoding pixels.
+bool png_ihdr_size(const std::string& path, int* width, int* height);
+
+// Poll until path exists and its size is stable across two consecutive checks.
+bool wait_for_stable_file(const std::string& path, int timeout_ms = kVrScreenshotWaitMs,
+                          int interval_ms = kVrScreenshotPollMs);
+
+// Unique directory under $XDG_RUNTIME_DIR/steam-frame-mcp or /tmp/steam-frame-mcp-ss-XXXXXX.
+bool make_screenshot_temp_dir(std::string* dir, std::string* error);
+
+// Move preview.png onto dest (copy+remove if rename spans filesystems).
+bool install_screenshot_png(const std::string& preview_png, const std::string& dest,
+                            std::string* error);
+
+// Delete preview/stereo PNGs and the temp dir once the stereo file finishes (or times out).
+void schedule_screenshot_cleanup(const std::string& dir, const std::string& preview_png,
+                                 const std::string& stereo_png,
+                                 int timeout_ms = kVrScreenshotWaitMs);
+
+// Wait for `<preview_base>.png` to stabilize, install it at output_path, then clean temps.
+// `preview_base` and `vr_base` are paths WITHOUT the `.png` suffix (OpenVR appends it).
+// When `defer_cleanup` is true, stereo PNG removal runs in a background thread so the
+// ~200 ms late VR image never blocks the preview return path.
+bool settle_vr_screenshot(const std::string& preview_base, const std::string& vr_base,
+                          const std::string& dir, const std::string& output_path, int* width,
+                          int* height, std::string* error, bool defer_cleanup = true);
 
 }  // namespace sf

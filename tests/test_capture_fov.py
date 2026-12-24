@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 
 from steam_frame_mcp import tools
-from steam_frame_mcp.capture import write_png_rgba
+from steam_frame_mcp.capture import read_png_rgba, write_png_rgba
 from steam_frame_mcp.daemon_client import DaemonClient
 from tests.mock_daemon import MockDaemon
 
@@ -32,7 +32,7 @@ def _v4l2_png(path: Path, width: int = 160, height: int = 90) -> None:
     write_png_rgba(path, width, height, bytes(pixels))
 
 
-def test_capture_fov_fast_headset_view_path(tmp_path: Path) -> None:
+def test_capture_fov_fast_vr_screenshot_path(tmp_path: Path) -> None:
     daemon, _client_obj = _client(tmp_path)
     try:
         out = tmp_path / "fov.png"
@@ -45,16 +45,89 @@ def test_capture_fov_fast_headset_view_path(tmp_path: Path) -> None:
             )
         )
         assert result["ok"] is True
-        assert result["source"] == "headset_view"
-        assert result["method"] == "headset_view"
-        assert result["width"] == 160
-        assert result["height"] == 90
+        assert result["source"] == "vr_screenshot"
+        assert result["method"] == "vr_screenshot"
+        assert result["width"] == 960
+        assert result["height"] == 1080
         assert result["pointed_overlay"]["overlay_key"] == "valve.steam.gamepadui.main"
         assert result["laser_2d"]["on_screen"] is True
         assert result["hmd_position"]["y"] == 1.6
         assert result["controller"] == "left"
         assert Path(str(result["path"])).exists()
+        assert daemon.vr_captures
+        assert daemon.captures == []
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_capture_fov_does_not_upscale_narrow_source(tmp_path: Path) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    try:
+        out = tmp_path / "fov.png"
+        result = _run(
+            tools.capture_fov(
+                controller="none",
+                annotate_laser=False,
+                path=str(out),
+                max_width=1280,
+            )
+        )
+        assert result["ok"] is True
+        assert result["source"] == "vr_screenshot"
+        assert result["width"] == 960
+        assert result["height"] == 1080
+        width, height, _ = read_png_rgba(out)
+        assert (width, height) == (960, 1080)
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_capture_fov_blank_vr_screenshot_falls_back_to_headset_view(tmp_path: Path) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    daemon.vr_screenshot_blank = True
+    try:
+        out = tmp_path / "fov.png"
+        result = _run(
+            tools.capture_fov(
+                controller="left",
+                annotate_laser=False,
+                path=str(out),
+                max_width=1920,
+            )
+        )
+        assert result["ok"] is True
+        assert result["source"] == "headset_view"
+        assert any("blank" in note for note in result["notes"])
+        assert result["width"] == 160
+        assert result["height"] == 90
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_capture_fov_vr_screenshot_failure_falls_back_to_headset_view(tmp_path: Path) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    daemon.vr_screenshot_ok = False
+    try:
+        out = tmp_path / "fov.png"
+        result = _run(
+            tools.capture_fov(
+                controller="left",
+                annotate_laser=False,
+                path=str(out),
+                max_width=1920,
+            )
+        )
+        assert result["ok"] is True
+        assert result["source"] == "headset_view"
+        assert result["method"] == "headset_view"
+        assert result["width"] == 160
+        assert result["height"] == 90
+        assert daemon.vr_captures
         assert daemon.captures
+        assert any("vr_screenshot failed" in note for note in result["notes"])
     finally:
         tools.set_client(None)
         daemon.stop()
@@ -62,6 +135,7 @@ def test_capture_fov_fast_headset_view_path(tmp_path: Path) -> None:
 
 def test_capture_fov_blank_falls_back_to_v4l2(tmp_path: Path, monkeypatch) -> None:
     daemon, _client_obj = _client(tmp_path)
+    daemon.vr_screenshot_ok = False
     daemon.headset_view_blank = True
     try:
         out = tmp_path / "fov.png"
@@ -101,6 +175,7 @@ def test_capture_fov_blank_falls_back_to_v4l2(tmp_path: Path, monkeypatch) -> No
 
 def test_capture_fov_hidden_overlay_falls_back(tmp_path: Path, monkeypatch) -> None:
     daemon, _client_obj = _client(tmp_path)
+    daemon.vr_screenshot_ok = False
     daemon.headset_view_visible = False
     try:
         out = tmp_path / "fov.png"
@@ -167,22 +242,20 @@ def test_capture_fov_crop_and_downscale(tmp_path: Path) -> None:
         )
         assert result["ok"] is True
         assert result["width"] == 80
-        assert result["height"] == 45
+        assert result["height"] == 90
         assert result.get("crop_path")
         assert Path(result["crop_path"]).exists()
         assert result["mime_type"] == "image/png"
         assert isinstance(result["image_base64"], str) and len(result["image_base64"]) > 32
-        # Crop is taken at capture resolution (160x90), not the downscaled frame.
-        from steam_frame_mcp.capture import read_png_rgba
-
+        # Crop is taken at capture resolution (960x1080), not the downscaled frame.
         cw, ch, _ = read_png_rgba(Path(result["crop_path"]))
-        assert cw <= 160 and ch <= 90
+        assert cw <= 960 and ch <= 1080
     finally:
         tools.set_client(None)
         daemon.stop()
 
 
-def test_capture_fov_prefer_v4l2_skips_headset_view(tmp_path: Path, monkeypatch) -> None:
+def test_capture_fov_prefer_v4l2_skips_vr_and_headset_view(tmp_path: Path, monkeypatch) -> None:
     daemon, _client_obj = _client(tmp_path)
     try:
         out = tmp_path / "fov.png"
@@ -205,6 +278,39 @@ def test_capture_fov_prefer_v4l2_skips_headset_view(tmp_path: Path, monkeypatch)
         )
         assert result["source"] == "v4l2"
         assert called["n"] == 1
+        assert daemon.captures == []
+        assert daemon.vr_captures == []
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_capture_fov_prefer_v4l2_falls_back_to_vr_screenshot(tmp_path: Path, monkeypatch) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    try:
+        out = tmp_path / "fov.png"
+
+        async def fake_v4l2(**kwargs):
+            return {
+                "ok": False,
+                "path": str(kwargs["path"]),
+                "source": "v4l2",
+                "method": "v4l2",
+                "notes": ["ffmpeg v4l2 capture failed"],
+            }
+
+        monkeypatch.setattr("steam_frame_mcp.tools.capture_v4l2_png", fake_v4l2)
+        result = _run(
+            tools.capture_fov(
+                prefer_v4l2=True,
+                path=str(out),
+                annotate_laser=False,
+                max_width=1920,
+            )
+        )
+        assert result["ok"] is True
+        assert result["source"] == "vr_screenshot"
+        assert daemon.vr_captures
         assert daemon.captures == []
     finally:
         tools.set_client(None)

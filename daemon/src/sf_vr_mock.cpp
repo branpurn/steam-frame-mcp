@@ -2,6 +2,7 @@
 
 #include "sf_png.hpp"
 
+#include <filesystem>
 #include <map>
 #include <mutex>
 
@@ -61,6 +62,33 @@ class MockBackend : public VrBackend {
     frame.height = img.height;
     frame.rgba = std::move(img.rgba);
     return frame;
+  }
+
+  VrScreenshotFrame capture_vr_screenshot(const std::string& output_path) override {
+    VrScreenshotFrame out;
+    std::string dir;
+    std::string err;
+    if (!make_screenshot_temp_dir(&dir, &err)) {
+      out.error = err.empty() ? "mkdtemp failed" : err;
+      return out;
+    }
+    const std::string preview_base = (std::filesystem::path(dir) / "preview").string();
+    const std::string vr_base = (std::filesystem::path(dir) / "stereo").string();
+    RgbaImage img = mock_vr_screenshot_pattern();
+    if (!write_png_rgba(preview_base + ".png", img.width, img.height, img.rgba.data(), &err)) {
+      out.error = err.empty() ? "failed to write mock preview png" : err;
+      schedule_screenshot_cleanup(dir, preview_base + ".png", vr_base + ".png");
+      return out;
+    }
+    uint8_t stereo_px[16] = {16, 32, 64, 255, 32, 64, 96, 255, 48, 80, 112, 255, 64, 96, 128, 255};
+    write_png_rgba(vr_base + ".png", 2, 2, stereo_px, nullptr);
+    if (!settle_vr_screenshot(preview_base, vr_base, dir, output_path, &out.width, &out.height,
+                              &out.error, /*defer_cleanup=*/false)) {
+      return out;
+    }
+    out.ok = true;
+    out.path = output_path;
+    return out;
   }
 
   std::vector<ControllerSample> controllers() override {

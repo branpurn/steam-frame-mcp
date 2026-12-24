@@ -85,6 +85,9 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "capture_headset_view") {
     return json_rpc_result(id, scene_->capture_headset_view(params));
   }
+  if (method == "capture_vr_screenshot") {
+    return json_rpc_result(id, scene_->capture_vr_screenshot(params));
+  }
   if (method == "cursor_glide") {
     return json_rpc_result(id, scene_->cursor_glide(params));
   }

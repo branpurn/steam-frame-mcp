@@ -122,6 +122,14 @@ struct HeadsetViewFrame {
   std::string error;
 };
 
+struct VrScreenshotFrame {
+  bool ok = false;
+  int width = 0;
+  int height = 0;
+  std::string path;
+  std::string error;
+};
+
 constexpr const char* kHeadsetViewOverlayKey = "system.HeadsetView";
 
 class VrBackend {
@@ -138,6 +146,7 @@ class VrBackend {
   virtual std::vector<OverlaySample> overlays() = 0;
   virtual HmdProjection hmd_projection() = 0;
   virtual HeadsetViewFrame read_headset_view() = 0;
+  virtual VrScreenshotFrame capture_vr_screenshot(const std::string& output_path) = 0;
 
   virtual bool create_overlay(const std::string& key, const std::string& name, float width_m,
                               std::string* error) = 0;

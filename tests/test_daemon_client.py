@@ -23,6 +23,17 @@ def mock_socket(tmp_path: Path):
         daemon.stop()
 
 
+def test_mock_daemon_capture_vr_screenshot(mock_socket: str, tmp_path: Path) -> None:
+    client = DaemonClient(socket_path=mock_socket)
+    png = tmp_path / "vr.png"
+    captured = client.capture_vr_screenshot(str(png))
+    assert captured["ok"] is True
+    assert captured["source"] == "vr_screenshot"
+    assert captured["width"] == 960
+    assert captured["height"] == 1080
+    assert png.exists() and png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
 def test_mock_daemon_ping_and_spatial(mock_socket: str) -> None:
     client = DaemonClient(socket_path=mock_socket)
     ping = client.ping()
@@ -116,13 +127,20 @@ def test_cpp_mock_daemon_integration(tmp_path: Path) -> None:
         client.call("clear_drawings")
         client.call("cursor_hide")
         png = tmp_path / "headset.png"
-        captured = client.call("capture_headset_view", {"output_path": str(png)}, timeout_s=8.0)
+        captured = client.capture_headset_view(str(png), timeout_s=8.0)
         assert captured["ok"] is True
         assert captured["visible"] is True
         assert captured["non_blank"] is True
         assert captured["width"] == 1920
         assert captured["height"] == 1080
         assert png.exists() and png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+        shot = tmp_path / "vr.png"
+        screenshot = client.capture_vr_screenshot(str(shot), timeout_s=8.0)
+        assert screenshot["ok"] is True
+        assert screenshot["source"] == "vr_screenshot"
+        assert screenshot["width"] == 960
+        assert screenshot["height"] == 1080
+        assert shot.exists() and shot.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     finally:
         proc.terminate()
         try:

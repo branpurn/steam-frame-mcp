@@ -364,6 +364,59 @@ def _attach_image_fields(payload: dict[str, Any], path: Path, include_base64: bo
     return payload
 
 
+def _try_vr_screenshot(out: Path, notes: list[str]) -> dict[str, Any] | None:
+    captured = _daemon_call(
+        "capture_vr_screenshot",
+        {"output_path": str(out)},
+        timeout_s=8.0,
+    )
+    if captured.get("ok") and out.exists() and not png_is_blank(out):
+        captured.setdefault("source", "vr_screenshot")
+        return captured
+    why: list[str] = []
+    if captured.get("error"):
+        why.append(str(captured["error"]))
+    if captured.get("ok") and png_is_blank(out):
+        why.append("vr_screenshot blank")
+    if not captured.get("ok") and not captured.get("error"):
+        why.append("capture_vr_screenshot failed")
+    notes.extend(why)
+    return None
+
+
+def _try_headset_view(out: Path, notes: list[str]) -> dict[str, Any] | None:
+    captured = _daemon_call(
+        "capture_headset_view",
+        {"output_path": str(out)},
+        timeout_s=12.0,
+    )
+    if captured.get("ok") and captured.get("visible") and captured.get("non_blank"):
+        captured.setdefault("source", "headset_view")
+        return captured
+    why: list[str] = []
+    if captured.get("error"):
+        why.append(str(captured["error"]))
+    if captured.get("ok") and not captured.get("visible"):
+        why.append("system.HeadsetView hidden")
+    if captured.get("ok") and not captured.get("non_blank"):
+        why.append("system.HeadsetView blank")
+    if not captured.get("ok") and not captured.get("error"):
+        why.append("capture_headset_view failed")
+    notes.extend(why)
+    return None
+
+
+async def _try_v4l2(out: Path, notes: list[str], video_device: str) -> dict[str, Any] | None:
+    v4l2 = await capture_v4l2_png(video_device=video_device, path=out)
+    notes.extend(list(v4l2.get("notes") or []))
+    if v4l2.get("ok") and not png_is_blank(out):
+        v4l2.setdefault("source", "v4l2")
+        return v4l2
+    if v4l2.get("ok") and png_is_blank(out):
+        notes.append("v4l2 frame is blank")
+    return None
+
+
 async def capture_fov(
     controller: str = "auto",
     annotate_laser: bool = True,
@@ -375,7 +428,7 @@ async def capture_fov(
     path: str | None = None,
     include_base64: bool = False,
 ) -> dict[str, Any]:
-    """Capture mixed-reality HeadsetView, fall back to /dev/video99, annotate the laser."""
+    """Capture mixed-reality FOV via IVRScreenshots, then visible HeadsetView, then V4L2."""
     t0 = time.monotonic()
     out = Path(path) if path else default_fov_path()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -396,48 +449,38 @@ async def capture_fov(
 
     source = None
     captured: dict[str, Any] = {}
-    if not prefer_v4l2:
-        captured = _daemon_call(
-            "capture_headset_view",
-            {"output_path": str(out)},
-            timeout_s=12.0,
-        )
-        if captured.get("ok") and captured.get("visible") and captured.get("non_blank"):
-            source = "headset_view"
+    order = (
+        ("v4l2", "vr_screenshot", "headset_view")
+        if prefer_v4l2
+        else ("vr_screenshot", "headset_view", "v4l2")
+    )
+    for method in order:
+        if method == "vr_screenshot":
+            got = _try_vr_screenshot(out, notes)
+        elif method == "headset_view":
+            got = _try_headset_view(out, notes)
         else:
-            why = []
-            if captured.get("error"):
-                why.append(str(captured["error"]))
-            if captured.get("ok") and not captured.get("visible"):
-                why.append("system.HeadsetView hidden")
-            if captured.get("ok") and not captured.get("non_blank"):
-                why.append("system.HeadsetView blank")
-            if not captured.get("ok") and not captured.get("error"):
-                why.append("capture_headset_view failed")
-            notes.extend(why)
-            captured = {}
+            got = await _try_v4l2(out, notes, video_device)
+        if got:
+            source = str(got.get("source") or method)
+            captured = got
+            break
 
     if source is None:
-        v4l2 = await capture_v4l2_png(video_device=video_device, path=out)
-        notes.extend(list(v4l2.get("notes") or []))
-        if v4l2.get("ok") and not png_is_blank(out):
-            source = "v4l2"
-            captured = v4l2
-        else:
-            payload: dict[str, Any] = {
-                "ok": False,
-                "path": str(out),
-                "source": None,
-                "method": None,
-                "notes": notes + ["no live mixed-reality frame"],
-                "width": 0,
-                "height": 0,
-                "latency_ms": (time.monotonic() - t0) * 1000.0,
-                "pointed_overlay": None,
-                "laser_2d": None,
-                "hmd_position": hmd_position,
-            }
-            return payload
+        payload: dict[str, Any] = {
+            "ok": False,
+            "path": str(out),
+            "source": None,
+            "method": None,
+            "notes": notes + ["no live mixed-reality frame"],
+            "width": 0,
+            "height": 0,
+            "latency_ms": (time.monotonic() - t0) * 1000.0,
+            "pointed_overlay": None,
+            "laser_2d": None,
+            "hmd_position": hmd_position,
+        }
+        return payload
 
     try:
         width, height, _rgba = read_png_rgba(out)
@@ -504,7 +547,7 @@ async def capture_fov(
         "pointed_overlay": pointed_overlay,
         "laser_2d": laser_2d,
         "hmd_position": hmd_position,
-        "visible": bool(captured.get("visible", source == "v4l2")),
+        "visible": bool(captured.get("visible", source != "headset_view")),
         "non_blank": True,
         "controller": None if not sample else sample.get("role"),
     }

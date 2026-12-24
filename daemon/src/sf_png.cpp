@@ -1,14 +1,17 @@
 #include "sf_png.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <vector>
 #include <zlib.h>
+#include <unistd.h>
 
 namespace sf {
 namespace {
@@ -186,6 +189,24 @@ RgbaImage mock_headset_view_pattern() {
   return img;
 }
 
+RgbaImage mock_vr_screenshot_pattern() {
+  RgbaImage img;
+  img.width = kVrScreenshotPreviewWidth;
+  img.height = kVrScreenshotPreviewHeight;
+  img.rgba.resize(static_cast<size_t>(img.width) * static_cast<size_t>(img.height) * 4u);
+  for (int y = 0; y < img.height; ++y) {
+    for (int x = 0; x < img.width; ++x) {
+      uint8_t* p =
+          img.rgba.data() + (static_cast<size_t>(y) * static_cast<size_t>(img.width) + static_cast<size_t>(x)) * 4u;
+      p[0] = static_cast<uint8_t>(32 + x * 223 / (img.width - 1));
+      p[1] = static_cast<uint8_t>(32 + y * 223 / (img.height - 1));
+      p[2] = static_cast<uint8_t>(80 + (x + y) % 120);
+      p[3] = 255;
+    }
+  }
+  return img;
+}
+
 bool write_png_rgba(const std::string& path, int width, int height, const uint8_t* rgba,
                     std::string* error) {
   if (path.empty() || !rgba || width <= 0 || height <= 0) {
@@ -248,6 +269,152 @@ bool write_png_rgba(const std::string& path, int width, int height, const uint8_
     if (error) *error = "short png write";
     return false;
   }
+  return true;
+}
+
+bool png_ihdr_size(const std::string& path, int* width, int* height) {
+  FILE* fp = std::fopen(path.c_str(), "rb");
+  if (!fp) return false;
+  uint8_t buf[24] = {};
+  const size_t n = std::fread(buf, 1, 24, fp);
+  std::fclose(fp);
+  if (n < 24) return false;
+  if (buf[0] != 0x89 || buf[1] != 'P' || buf[2] != 'N' || buf[3] != 'G') return false;
+  const int w = (static_cast<int>(buf[16]) << 24) | (static_cast<int>(buf[17]) << 16) |
+                (static_cast<int>(buf[18]) << 8) | static_cast<int>(buf[19]);
+  const int h = (static_cast<int>(buf[20]) << 24) | (static_cast<int>(buf[21]) << 16) |
+                (static_cast<int>(buf[22]) << 8) | static_cast<int>(buf[23]);
+  if (w <= 0 || h <= 0) return false;
+  if (width) *width = w;
+  if (height) *height = h;
+  return true;
+}
+
+bool wait_for_stable_file(const std::string& path, int timeout_ms, int interval_ms) {
+  if (path.empty() || timeout_ms < 0) return false;
+  const int step = std::max(1, interval_ms);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  std::uintmax_t last_size = static_cast<std::uintmax_t>(-1);
+  while (std::chrono::steady_clock::now() < deadline) {
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    std::uintmax_t size = 0;
+    if (exists && !ec) {
+      size = std::filesystem::file_size(path, ec);
+      if (ec) size = 0;
+    }
+    if (size > 0 && size == last_size) return true;
+    last_size = size;
+    std::this_thread::sleep_for(std::chrono::milliseconds(step));
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec)) return false;
+  const std::uintmax_t size = std::filesystem::file_size(path, ec);
+  return !ec && size > 0;
+}
+
+bool make_screenshot_temp_dir(std::string* dir, std::string* error) {
+  if (!dir) {
+    if (error) *error = "missing screenshot temp dir";
+    return false;
+  }
+  std::filesystem::path parent;
+  if (const char* runtime = std::getenv("XDG_RUNTIME_DIR")) {
+    parent = std::filesystem::path(runtime) / "steam-frame-mcp";
+  } else {
+    parent = "/tmp";
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(parent, ec);
+  std::string tmpl = (parent / "steam-frame-mcp-ss-XXXXXX").string();
+  std::vector<char> buf(tmpl.begin(), tmpl.end());
+  buf.push_back('\0');
+  if (!mkdtemp(buf.data())) {
+    if (error) *error = "mkdtemp failed";
+    return false;
+  }
+  *dir = buf.data();
+  return true;
+}
+
+bool install_screenshot_png(const std::string& preview_png, const std::string& dest,
+                            std::string* error) {
+  if (preview_png.empty() || dest.empty()) {
+    if (error) *error = "invalid screenshot path";
+    return false;
+  }
+  std::error_code ec;
+  std::filesystem::path out(dest);
+  if (out.has_parent_path()) {
+    std::filesystem::create_directories(out.parent_path(), ec);
+  }
+  if (std::filesystem::equivalent(preview_png, dest, ec)) return true;
+  ec.clear();
+  std::filesystem::rename(preview_png, dest, ec);
+  if (!ec) return true;
+  ec.clear();
+  std::filesystem::copy_file(preview_png, dest, std::filesystem::copy_options::overwrite_existing, ec);
+  if (ec) {
+    if (error) *error = "failed to install preview png";
+    return false;
+  }
+  std::filesystem::remove(preview_png, ec);
+  return true;
+}
+
+void schedule_screenshot_cleanup(const std::string& dir, const std::string& preview_png,
+                                 const std::string& stereo_png, int timeout_ms) {
+  std::thread([dir, preview_png, stereo_png, timeout_ms]() {
+    if (!stereo_png.empty()) {
+      wait_for_stable_file(stereo_png, timeout_ms, kVrScreenshotPollMs);
+    }
+    std::error_code ec;
+    if (!preview_png.empty()) std::filesystem::remove(preview_png, ec);
+    if (!stereo_png.empty()) std::filesystem::remove(stereo_png, ec);
+    if (!dir.empty()) std::filesystem::remove_all(dir, ec);
+  }).detach();
+}
+
+bool settle_vr_screenshot(const std::string& preview_base, const std::string& vr_base,
+                          const std::string& dir, const std::string& output_path, int* width,
+                          int* height, std::string* error, bool defer_cleanup) {
+  const std::string preview_png = preview_base + ".png";
+  const std::string stereo_png = vr_base.empty() ? std::string() : vr_base + ".png";
+  auto cleanup = [&]() {
+    if (defer_cleanup) {
+      schedule_screenshot_cleanup(dir, preview_png, stereo_png);
+    } else {
+      wait_for_stable_file(stereo_png, kVrScreenshotWaitMs, kVrScreenshotPollMs);
+      std::error_code ec;
+      std::filesystem::remove(preview_png, ec);
+      std::filesystem::remove(stereo_png, ec);
+      std::filesystem::remove_all(dir, ec);
+    }
+  };
+  if (output_path.empty()) {
+    if (error) *error = "missing screenshot output path";
+    cleanup();
+    return false;
+  }
+  if (!wait_for_stable_file(preview_png, kVrScreenshotWaitMs, kVrScreenshotPollMs)) {
+    if (error) *error = "preview png not ready";
+    cleanup();
+    return false;
+  }
+  if (!install_screenshot_png(preview_png, output_path, error)) {
+    cleanup();
+    return false;
+  }
+  int w = 0;
+  int h = 0;
+  if (!png_ihdr_size(output_path, &w, &h)) {
+    if (error) *error = "invalid preview png";
+    cleanup();
+    return false;
+  }
+  if (width) *width = w;
+  if (height) *height = h;
+  cleanup();
   return true;
 }
 
