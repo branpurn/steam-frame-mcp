@@ -1,4 +1,5 @@
 #include "scenegraph.hpp"
+#include "sf_physics.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -284,6 +285,8 @@ Json SceneGraphManager::model_json(const Model3D& model) const {
     o.set("grabbed_by", Json(nullptr));
   else
     o.set("grabbed_by", Json(model.grabbed_by));
+  o.set("half_extents", vec3_array(model.half_extents));
+  o.set("bottom_offset_y", jnum(model.bottom_offset_y));
   o.set("transform_sgid", Json(model.transform_sgid));
   o.set("rendermodel_sgid", Json(model.rendermodel_sgid));
   if (!model.color.empty()) o.set("color", Json(model.color));
@@ -462,6 +465,10 @@ Json SceneGraphManager::spawn_3d_model(const ModelSpawnSpec& spec) {
     r.set("ok", Json(false));
     r.set("error", Json("source is required"));
     return r;
+  }
+  if (!existing || !spec.source.empty() || spec.has_scale || !model.has_bounds) {
+    compute_model_collider(model.source, model.scale, &model.half_extents, &model.bottom_offset_y);
+    model.has_bounds = true;
   }
 
   if (existing) {

@@ -1508,6 +1508,164 @@ static void test_physics_poke_and_grab() {
   std::filesystem::remove_all(cfg, grab_ec);
 }
 
+static void test_obj_aabb_pivot_and_surface_spawn() {
+  auto near = [](float a, float b, float tol) { return std::fabs(a - b) <= tol; };
+  const std::string dir = std::string("/tmp/sf-mcp-obj-test-") + std::to_string(getpid());
+  std::filesystem::create_directories(dir + "/stock_widget");
+
+  // 1. Center-pivoted real-size sphere (radius 0.0335 m, scale 1.0)
+  const std::string ball_obj = dir + "/ball.obj";
+  {
+    std::ofstream out(ball_obj);
+    out << "# centered mesh\n"
+        << "v -0.0335 -0.0335 -0.0335\n"
+        << "v  0.0335  0.0335  0.0335\n"
+        << "vn 0 1 0\n"
+        << "vt 0.5 0.5\n";
+  }
+  sf::MeshBounds bb = sf::compute_obj_bounds(ball_obj);
+  CHECK(bb.valid);
+  CHECK(near(bb.min.y, -0.0335f, 1e-4f));
+  CHECK(near(bb.max.y, 0.0335f, 1e-4f));
+  sf::Vec3 half{};
+  float bottom_off = 0.f;
+  sf::compute_model_collider(ball_obj, {1.f, 1.f, 1.f}, &half, &bottom_off);
+  CHECK(near(half.x, 0.0335f, 1e-4f));
+  CHECK(near(half.y, 0.0335f, 1e-4f));
+  CHECK(near(bottom_off, 0.0335f, 1e-4f));
+
+  // 2. Bottom-pivoted mesh (min_y = 0, max_y = 0.24, scale 0.5 -> height 0.12, bottom_offset_y = 0)
+  const std::string mug_obj = dir + "/mug.obj";
+  {
+    std::ofstream out(mug_obj);
+    out << "v -0.05 0.00 -0.05\n"
+        << "v  0.05 0.24  0.05\n";
+  }
+  sf::compute_model_collider(mug_obj, {0.5f, 0.5f, 0.5f}, &half, &bottom_off);
+  CHECK(near(half.x, 0.025f, 1e-4f));
+  CHECK(near(half.y, 0.06f, 1e-4f));
+  CHECK(near(bottom_off, 0.0f, 1e-5f));
+
+  // 3. Stock rendermodel directory resolution (<stock_dir>/<name>/<name>.obj)
+  const std::string stock_obj = dir + "/stock_widget/stock_widget.obj";
+  {
+    std::ofstream out(stock_obj);
+    out << "v -1.0 -1.0 -1.0\nv 1.0 1.0 1.0\n";
+  }
+  CHECK(sf::resolve_obj_path("stock_widget", dir) == stock_obj);
+  sf::compute_model_collider("stock_widget", {0.0335f, 0.0335f, 0.0335f}, &half, &bottom_off, dir);
+  CHECK(near(half.y, 0.0335f, 1e-4f));
+  CHECK(near(bottom_off, 0.0335f, 1e-4f));
+
+  // 4. Fallback when file is unreadable
+  sf::compute_model_collider(dir + "/missing.obj", {0.2f, 0.4f, 0.2f}, &half, &bottom_off);
+  CHECK(near(half.x, 0.1f, 1e-4f));
+  CHECK(near(half.y, 0.2f, 1e-4f));
+  CHECK(near(bottom_off, 0.2f, 1e-4f));
+
+  // 5. Pivot-aware physics landing on surface (both center-pivoted ball and bottom-pivoted mug)
+  sf::PhysicsWorld world;
+  world.floor_y = 0.f;
+  sf::Surface desk;
+  desk.id = "desk";
+  desk.center = {0.f, 0.75f, -0.5f};
+  desk.width_m = 1.2f;
+  desk.depth_m = 0.8f;
+  world.surfaces.push_back(desk);
+
+  sf::PhysicsBody ball_body;
+  ball_body.enabled = true;
+  ball_body.position = {0.f, 0.95f, -0.5f};
+  ball_body.half_extents = {0.0335f, 0.0335f, 0.0335f};
+  ball_body.bottom_offset_y = 0.0335f;
+  ball_body.has_bottom_offset = true;
+  ball_body.restitution = 0.1f;
+  for (int i = 0; i < 180; ++i) sf::physics_step(&ball_body, 1.f / 60.f, world, {});
+  CHECK(ball_body.sleeping);
+  CHECK(near(ball_body.position.y, 0.75f + 0.0335f, 0.005f));
+
+  sf::PhysicsBody mug_body;
+  mug_body.enabled = true;
+  mug_body.position = {0.1f, 0.95f, -0.5f};
+  mug_body.half_extents = {0.025f, 0.06f, 0.025f};
+  mug_body.bottom_offset_y = 0.0f;
+  mug_body.has_bottom_offset = true;
+  mug_body.restitution = 0.1f;
+  for (int i = 0; i < 180; ++i) sf::physics_step(&mug_body, 1.f / 60.f, world, {});
+  CHECK(mug_body.sleeping);
+  CHECK(near(mug_body.position.y, 0.75f, 0.005f));
+
+  // 6. Scene::spawn_3d_model with surface_id (explicit, "nearest", and missing error)
+  const std::string cfg = dir + "/cfg";
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  CHECK(backend->init(nullptr));
+  sf::Scene scene(backend.get());
+
+  // Missing surface_id returns error
+  sf::Json bad_req = sf::Json::object();
+  bad_req.set("source", sf::Json(ball_obj));
+  bad_req.set("surface_id", sf::Json("nearest"));
+  CHECK(!scene.spawn_3d_model(bad_req).at("ok").as_bool());
+
+  // Register two surfaces (y_offset_m = 0 so surface.center.y == exact y)
+  sf::Json s1 = sf::Json::object();
+  s1.set("name", sf::Json("desk-near"));
+  s1.set("x", sf::Json(0.0));
+  s1.set("y", sf::Json(0.75));
+  s1.set("z", sf::Json(-0.5));
+  s1.set("y_offset_m", sf::Json(0.0));
+  s1.set("width_m", sf::Json(1.0));
+  s1.set("depth_m", sf::Json(0.6));
+  s1.set("show_outline", sf::Json(false));
+  sf::Json r_s1 = scene.mark_surface(s1);
+  CHECK(r_s1.at("ok").as_bool());
+  const std::string near_id = r_s1.at("id").as_string();
+
+  sf::Json s2 = sf::Json::object();
+  s2.set("name", sf::Json("desk-far"));
+  s2.set("x", sf::Json(2.5));
+  s2.set("y", sf::Json(0.90));
+  s2.set("z", sf::Json(-2.5));
+  s2.set("y_offset_m", sf::Json(0.0));
+  s2.set("width_m", sf::Json(1.0));
+  s2.set("depth_m", sf::Json(0.6));
+  s2.set("show_outline", sf::Json(false));
+  sf::Json r_s2 = scene.mark_surface(s2);
+  CHECK(r_s2.at("ok").as_bool());
+  const std::string far_id = r_s2.at("id").as_string();
+
+  // Spawn center-pivoted ball on "nearest" -> lands at y = 0.75 + 0.0335
+  sf::Json sp_ball = sf::Json::object();
+  sp_ball.set("id", sf::Json("surf-ball"));
+  sp_ball.set("source", sf::Json(ball_obj));
+  sp_ball.set("scale", sf::Json(1.0));
+  sp_ball.set("surface_id", sf::Json("nearest"));
+  sf::Json r_ball = scene.spawn_3d_model(sp_ball);
+  CHECK(r_ball.at("ok").as_bool());
+  CHECK(r_ball.at("surface_id").as_string() == near_id);
+  CHECK(near(static_cast<float>(r_ball.at("model").at("y").as_number()), 0.75f + 0.0335f, 1e-3f));
+  CHECK(near(static_cast<float>(r_ball.at("model").at("bottom_offset_y").as_number()), 0.0335f, 1e-4f));
+
+  // Spawn bottom-pivoted mug on explicit far surface with explicit x override -> y = 0.90 + 0.0
+  sf::Json sp_mug = sf::Json::object();
+  sp_mug.set("id", sf::Json("surf-mug"));
+  sp_mug.set("source", sf::Json(mug_obj));
+  sp_mug.set("scale", sf::Json(0.5));
+  sp_mug.set("x", sf::Json(2.6));
+  sp_mug.set("surface_id", sf::Json(far_id));
+  sf::Json r_mug = scene.spawn_3d_model(sp_mug);
+  CHECK(r_mug.at("ok").as_bool());
+  CHECK(r_mug.at("surface_id").as_string() == far_id);
+  CHECK(near(static_cast<float>(r_mug.at("model").at("x").as_number()), 2.6f, 1e-4f));
+  CHECK(near(static_cast<float>(r_mug.at("model").at("y").as_number()), 0.90f, 1e-3f));
+  CHECK(near(static_cast<float>(r_mug.at("model").at("bottom_offset_y").as_number()), 0.0f, 1e-4f));
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -1543,6 +1701,7 @@ int main() {
   test_corner_handle_resize();
   test_physics_floor_surface_impulse_sleep();
   test_physics_poke_and_grab();
+  test_obj_aabb_pivot_and_surface_spawn();
   std::error_code ec;
   std::filesystem::remove_all(cfg, ec);
   if (g_fails) {

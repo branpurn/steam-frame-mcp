@@ -38,6 +38,9 @@ struct Model3D {
   Vec3 grab_local_pos;
   Quat grab_local_rot{};
   Vec3 grab_vel_smooth;
+  Vec3 half_extents{0.1f, 0.1f, 0.1f};
+  float bottom_offset_y = 0.1f;
+  bool has_bounds = false;
   Vec3 published_position;
   Quat published_rotation{};
   bool published_pose_valid = false;

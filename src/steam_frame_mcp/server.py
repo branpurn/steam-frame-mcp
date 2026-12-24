@@ -231,6 +231,7 @@ def spawn_3d_model(
     restitution: float = 0.45,
     friction: float = 0.6,
     velocity: list[float] | None = None,
+    surface_id: str | None = None,
 ) -> dict[str, Any]:
     """Spawn a native SteamVR SceneGraph mesh (stock name, .obj path, or .glb/.gltf)."""
     return tools.spawn_3d_model(
@@ -253,6 +254,7 @@ def spawn_3d_model(
         restitution=restitution,
         friction=friction,
         velocity=velocity,
+        surface_id=surface_id,
     )
 
 

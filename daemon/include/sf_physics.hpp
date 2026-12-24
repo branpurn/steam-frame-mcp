@@ -24,11 +24,19 @@ constexpr unsigned short kHapticCaptureDurationUs = 2500;
 constexpr unsigned short kHapticGrabDurationUs = 1500;
 constexpr unsigned short kHapticReleaseDurationUs = 800;
 
+struct MeshBounds {
+  bool valid = false;
+  Vec3 min;
+  Vec3 max;
+};
+
 struct PhysicsBody {
   Vec3 position;
   Vec3 velocity;
   Quat rotation{};
   Vec3 half_extents{0.1f, 0.1f, 0.1f};
+  float bottom_offset_y = 0.1f;
+  bool has_bottom_offset = false;
   float mass = 1.f;
   float restitution = 0.45f;
   float friction = 0.6f;
@@ -66,5 +74,13 @@ void physics_step(PhysicsBody* body, float dt, const PhysicsWorld& world,
 bool point_in_play_area(Vec3 p, const ChaperoneBounds& bounds);
 float aabb_surface_distance(Vec3 center, Vec3 half, Vec3 point);
 bool controller_wants_grab(const ControllerKinematic& c);
+
+std::string resolve_obj_path(
+    const std::string& source,
+    const std::string& stock_dir = "/opt/steamvr/resources/rendermodels");
+MeshBounds compute_obj_bounds(const std::string& obj_path);
+void compute_model_collider(
+    const std::string& source, Vec3 scale, Vec3* half_extents_out, float* bottom_offset_y_out,
+    const std::string& stock_dir = "/opt/steamvr/resources/rendermodels");
 
 }  // namespace sf

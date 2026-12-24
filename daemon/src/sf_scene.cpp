@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
@@ -753,7 +754,79 @@ Json Scene::clear_drawings(const Json& params) {
 
 Json Scene::spawn_3d_model(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
-  return scenegraph_.spawn_3d_model(params);
+  const std::string surface_id = params.at("surface_id").as_string();
+  if (surface_id.empty()) {
+    return scenegraph_.spawn_3d_model(params);
+  }
+
+  const Json& pos_obj = params.at("position");
+  const bool has_x = params.has("x") || (pos_obj.is_object() && pos_obj.has("x"));
+  const bool has_y = params.has("y") || (pos_obj.is_object() && pos_obj.has("y"));
+  const bool has_z = params.has("z") || (pos_obj.is_object() && pos_obj.has("z"));
+
+  const Surface* surface = nullptr;
+  if (surface_id == "nearest") {
+    const auto& all = surfaces_.surfaces();
+    if (all.empty()) {
+      Json err = Json::object();
+      err.set("ok", Json(false));
+      err.set("error", Json("no surfaces available"));
+      return err;
+    }
+    const PoseSample hmd = backend_->hmd_pose();
+    Vec3 ref = hmd.valid ? hmd.position : Vec3{0.f, 1.4f, 0.f};
+    if (has_x) ref.x = static_cast<float>(params.has("x") ? params.at("x").as_number(ref.x) : pos_obj.at("x").as_number(ref.x));
+    if (has_z) ref.z = static_cast<float>(params.has("z") ? params.at("z").as_number(ref.z) : pos_obj.at("z").as_number(ref.z));
+    float best_d2 = std::numeric_limits<float>::infinity();
+    for (const auto& s : all) {
+      const float dx = s.center.x - ref.x;
+      const float dz = s.center.z - ref.z;
+      const float dy = (has_x || has_z) ? 0.f : (s.center.y - ref.y);
+      const float d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < best_d2) {
+        best_d2 = d2;
+        surface = &s;
+      }
+    }
+  } else {
+    surface = surfaces_.find(surface_id);
+    if (!surface) {
+      Json err = Json::object();
+      err.set("ok", Json(false));
+      err.set("error", Json("unknown surface_id: " + surface_id));
+      return err;
+    }
+  }
+
+  std::string source = params.at("source").as_string();
+  Vec3 scale{0.2f, 0.2f, 0.2f};
+  if (params.has("scale")) {
+    const Json& sv = params.at("scale");
+    if (sv.is_number()) {
+      const float s = static_cast<float>(sv.as_number(0.2));
+      scale = {s, s, s};
+    } else if (sv.is_array() && sv.items().size() == 1 && sv.items()[0].is_number()) {
+      const float s = static_cast<float>(sv.items()[0].as_number(0.2));
+      scale = {s, s, s};
+    } else if (sv.is_array() && sv.items().size() >= 3) {
+      scale = {
+          static_cast<float>(sv.items()[0].as_number(0.2)),
+          static_cast<float>(sv.items()[1].as_number(0.2)),
+          static_cast<float>(sv.items()[2].as_number(0.2)),
+      };
+    }
+  }
+  Vec3 half{};
+  float bottom_offset_y = scale.y * 0.5f;
+  compute_model_collider(source, scale, &half, &bottom_offset_y);
+
+  Json adjusted = params;
+  if (!has_x) adjusted.set("x", Json(static_cast<double>(surface->center.x)));
+  if (!has_z) adjusted.set("z", Json(static_cast<double>(surface->center.z)));
+  if (!has_y) adjusted.set("y", Json(static_cast<double>(surface->center.y + bottom_offset_y)));
+  Json res = scenegraph_.spawn_3d_model(adjusted);
+  res.set("surface_id", Json(surface->id));
+  return res;
 }
 
 Json Scene::update_3d_model(const Json& params) {
@@ -1260,7 +1333,9 @@ void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controll
     body.position = model.position;
     body.velocity = model.velocity;
     body.rotation = model.rotation;
-    body.half_extents = model.scale * 0.5f;
+    body.half_extents = model.has_bounds ? model.half_extents : (model.scale * 0.5f);
+    body.bottom_offset_y = model.has_bounds ? model.bottom_offset_y : body.half_extents.y;
+    body.has_bottom_offset = true;
     body.mass = model.mass;
     body.restitution = model.restitution;
     body.friction = model.friction;

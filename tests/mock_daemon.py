@@ -272,32 +272,101 @@ class MockDaemon:
                 scale_v = [float(scale), float(scale), float(scale)]
             else:
                 scale_v = [float(v) for v in scale]
-            rotation = params.get("rotation") or [1.0, 0.0, 0.0, 0.0]
-            model = {
-                "id": model_id,
-                "source": params.get("source", "unit_cube"),
-                "x": float(params.get("x", 0.0)),
-                "y": float(params.get("y", 1.4)),
-                "z": float(params.get("z", -1.0)),
-                "scale": scale_v,
-                "rotation": list(rotation),
-                "solid": bool(params.get("solid", False)),
-                "opacity": float(params.get("opacity", 1.0)),
-                "wireframe": bool(params.get("wireframe", False)),
-            }
-            if params.get("color"):
-                model["color"] = params["color"]
-            model["physics"] = bool(params.get("physics", False))
-            model["grabbed_by"] = None
-            if model["physics"]:
-                model["mass"] = float(params.get("mass", 1.0))
-                model["restitution"] = float(params.get("restitution", 0.45))
-                model["friction"] = float(params.get("friction", 0.6))
-                vel = params.get("velocity") or [0.0, 0.0, 0.0]
-                model["velocity"] = [float(v) for v in vel]
-                model["sleeping"] = False
-            self.models[model_id] = model
-            result = {"ok": True, "id": model_id, "model": model, "published": True}
+            source = str(params.get("source", "unit_cube"))
+            half_extents = [abs(scale_v[0]) * 0.5, abs(scale_v[1]) * 0.5, abs(scale_v[2]) * 0.5]
+            bottom_offset_y = half_extents[1]
+            if source.lower().endswith(".obj") and Path(source).is_file():
+                xs: list[float] = []
+                ys: list[float] = []
+                zs: list[float] = []
+                for line in Path(source).read_text(encoding="utf-8", errors="ignore").splitlines():
+                    stripped = line.lstrip()
+                    if stripped.startswith(("v ", "v\t")):
+                        parts = stripped.split()
+                        if len(parts) >= 4:
+                            try:
+                                xs.append(float(parts[1]))
+                                ys.append(float(parts[2]))
+                                zs.append(float(parts[3]))
+                            except ValueError:
+                                pass
+                if xs:
+                    half_extents = [
+                        (max(xs) - min(xs)) * 0.5 * abs(scale_v[0]),
+                        (max(ys) - min(ys)) * 0.5 * abs(scale_v[1]),
+                        (max(zs) - min(zs)) * 0.5 * abs(scale_v[2]),
+                    ]
+                    bottom_offset_y = -min(ys) * scale_v[1] if scale_v[1] >= 0 else max(ys) * abs(scale_v[1])
+
+            resolved_surface_id: str | None = None
+            surface_error: str | None = None
+            x_val = float(params.get("x", 0.0))
+            y_val = float(params.get("y", 1.4))
+            z_val = float(params.get("z", -1.0))
+            req_surface_id = params.get("surface_id")
+            if req_surface_id:
+                req_sid = str(req_surface_id)
+                target_surface: dict[str, Any] | None = None
+                if req_sid == "nearest":
+                    if not self.surfaces:
+                        surface_error = "no surfaces available"
+                    else:
+                        ref_x = float(params["x"]) if "x" in params else 0.0
+                        ref_y = 1.6
+                        ref_z = float(params["z"]) if "z" in params else 0.0
+                        has_xz = "x" in params or "z" in params
+                        def _dist2(s: dict[str, Any]) -> float:
+                            dx = float(s["x"]) - ref_x
+                            dz = float(s["z"]) - ref_z
+                            dy = 0.0 if has_xz else float(s["y"]) - ref_y
+                            return dx * dx + dy * dy + dz * dz
+                        target_surface = min(self.surfaces.values(), key=_dist2)
+                else:
+                    target_surface = self.surfaces.get(req_sid)
+                    if target_surface is None:
+                        surface_error = f"unknown surface_id: {req_sid}"
+                if target_surface is not None:
+                    resolved_surface_id = str(target_surface["id"])
+                    if "x" not in params:
+                        x_val = float(target_surface["x"])
+                    if "z" not in params:
+                        z_val = float(target_surface["z"])
+                    if "y" not in params:
+                        y_val = float(target_surface["y"]) + bottom_offset_y
+
+            if surface_error is not None:
+                result = {"ok": False, "error": surface_error}
+            else:
+                rotation = params.get("rotation") or [1.0, 0.0, 0.0, 0.0]
+                model = {
+                    "id": model_id,
+                    "source": source,
+                    "x": x_val,
+                    "y": y_val,
+                    "z": z_val,
+                    "scale": scale_v,
+                    "rotation": list(rotation),
+                    "solid": bool(params.get("solid", False)),
+                    "opacity": float(params.get("opacity", 1.0)),
+                    "wireframe": bool(params.get("wireframe", False)),
+                    "half_extents": half_extents,
+                    "bottom_offset_y": bottom_offset_y,
+                }
+                if params.get("color"):
+                    model["color"] = params["color"]
+                model["physics"] = bool(params.get("physics", False))
+                model["grabbed_by"] = None
+                if model["physics"]:
+                    model["mass"] = float(params.get("mass", 1.0))
+                    model["restitution"] = float(params.get("restitution", 0.45))
+                    model["friction"] = float(params.get("friction", 0.6))
+                    vel = params.get("velocity") or [0.0, 0.0, 0.0]
+                    model["velocity"] = [float(v) for v in vel]
+                    model["sleeping"] = False
+                self.models[model_id] = model
+                result = {"ok": True, "id": model_id, "model": model, "published": True}
+                if resolved_surface_id is not None:
+                    result["surface_id"] = resolved_surface_id
         elif method == "update_3d_model":
             model_id = str(params.get("id") or "")
             model = self.models.get(model_id)

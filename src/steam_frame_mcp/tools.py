@@ -867,6 +867,7 @@ def spawn_3d_model(
     restitution: float = 0.45,
     friction: float = 0.6,
     velocity: list[float] | None = None,
+    surface_id: str | None = None,
 ) -> dict[str, Any]:
     resolved = resolve_model_source(source)
     if not resolved.get("ok"):
@@ -895,27 +896,42 @@ def spawn_3d_model(
         params["euler_deg"] = list(euler_deg)
 
     staged = False
-    explicit = x is not None and y is not None and z is not None
-    if explicit:
-        params.update({"x": x, "y": y, "z": z})
-    elif auto_stage:
-        state = _daemon_call("get_spatial_state")
-        if "error" not in state:
-            hmd, panels, chaperone, hmd_matrix = _spatial_from_state(state)
-            staged_pt = cursor_first_sequence(None, hmd, panels, chaperone, hmd_matrix)
-            params.update(staged_pt.point.as_dict())
-            staged = True
+    if surface_id:
+        params["surface_id"] = surface_id
+        if x is not None:
+            params["x"] = x
+        if y is not None:
+            params["y"] = y
+        if z is not None:
+            params["z"] = z
+    else:
+        explicit = x is not None and y is not None and z is not None
+        if explicit:
+            params.update({"x": x, "y": y, "z": z})
+        elif auto_stage:
+            state = _daemon_call("get_spatial_state")
+            if "error" not in state:
+                hmd, panels, chaperone, hmd_matrix = _spatial_from_state(state)
+                staged_pt = cursor_first_sequence(None, hmd, panels, chaperone, hmd_matrix)
+                params.update(staged_pt.point.as_dict())
+                staged = True
+            else:
+                params.update({"x": 0.0, "y": 1.4, "z": -1.0})
         else:
             params.update({"x": 0.0, "y": 1.4, "z": -1.0})
-    else:
-        params.update({"x": 0.0, "y": 1.4, "z": -1.0})
 
     avatar = None
-    if move_cursor:
+    has_all_coords = "x" in params and "y" in params and "z" in params
+    if move_cursor and has_all_coords:
         point = Vec3(float(params["x"]), float(params["y"]), float(params["z"]))
         avatar = _avatar_glide(CURSOR_STATUS["spawn"], move_cursor=True, point=point)
 
     result = _daemon_call("spawn_3d_model", params)
+    if move_cursor and not has_all_coords and result.get("ok") and isinstance(result.get("model"), dict):
+        m = result["model"]
+        if all(k in m for k in ("x", "y", "z")):
+            point = Vec3(float(m["x"]), float(m["y"]), float(m["z"]))
+            avatar = _avatar_glide(CURSOR_STATUS["spawn"], move_cursor=True, point=point)
     result.setdefault("sequence", ["cursor_glide", "spawn"] if move_cursor else ["spawn"])
     result["move_cursor"] = move_cursor
     result["converted"] = bool(resolved.get("converted"))
