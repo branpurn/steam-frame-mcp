@@ -8,6 +8,7 @@
 #include <openvr.h>
 
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,11 @@
 
 namespace sf {
 namespace {
+
+// `vrcmd --overlays` is a separate OpenVR client. Each launch creates
+// `/dev/shm/u*-Shm_*` IPC segments that vrserver does not free. Never spawn it
+// from the 16 ms tick loop; cache keys and reuse them for laser hit tests.
+constexpr float kVrcmdOverlayCacheS = 10.f;
 
 Mat34 from_hmd(const vr::HmdMatrix34_t& in) {
   Mat34 out;
@@ -280,13 +286,13 @@ class OpenVrBackend : public VrBackend {
     return out;
   }
 
-  std::vector<ControllerSample> controllers() override {
+  std::vector<ControllerSample> controllers(bool compute_overlay_hits) override {
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
     vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.f, poses,
                                                     vr::k_unMaxTrackedDeviceCount);
     return {
-        sample_hand("left", vr::TrackedControllerRole_LeftHand, poses),
-        sample_hand("right", vr::TrackedControllerRole_RightHand, poses),
+        sample_hand("left", vr::TrackedControllerRole_LeftHand, poses, compute_overlay_hits),
+        sample_hand("right", vr::TrackedControllerRole_RightHand, poses, compute_overlay_hits),
     };
   }
 
@@ -358,7 +364,7 @@ class OpenVrBackend : public VrBackend {
   }
 
   std::vector<OverlaySample> overlays() override {
-    const std::vector<std::string> keys = overlay_keys();
+    const std::vector<std::string> keys = overlay_keys(/*refresh_external=*/true);
 
     std::vector<OverlaySample> out;
     std::map<std::string, bool> seen;
@@ -532,7 +538,18 @@ class OpenVrBackend : public VrBackend {
   }
 
  private:
-  std::vector<std::string> overlay_keys() {
+  struct ControllerTipCache {
+    vr::TrackedDeviceIndex_t idx = vr::k_unTrackedDeviceIndexInvalid;
+    Mat34 tip_local{};
+    bool valid = false;
+  };
+
+  void refresh_vrcmd_overlay_keys(bool force) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!force && vrcmd_keys_ok_) {
+      const float age = std::chrono::duration<float>(now - vrcmd_keys_refreshed_).count();
+      if (age < kVrcmdOverlayCacheS) return;
+    }
     std::vector<std::string> keys;
     const std::string vrcmd = find_vrcmd();
     if (!vrcmd.empty()) {
@@ -541,16 +558,28 @@ class OpenVrBackend : public VrBackend {
       cmd += " --overlays 2>/dev/null";
       keys = parse_vrcmd_overlay_keys(run_capture(cmd));
     }
+    std::lock_guard<std::mutex> lock(mu_);
+    cached_vrcmd_keys_ = std::move(keys);
+    vrcmd_keys_ok_ = true;
+    vrcmd_keys_refreshed_ = now;
+  }
+
+  std::vector<std::string> overlay_keys(bool refresh_external) {
+    if (refresh_external) refresh_vrcmd_overlay_keys(false);
+    std::vector<std::string> keys;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      keys = cached_vrcmd_keys_;
+      for (const auto& kv : handles_) keys.push_back(kv.first);
+    }
     const char* well_known[] = {
         "valve.steam.gamepadui.main",
         "valve.steam.gamepadui.bar",
+        "system.HeadsetView",
+        "system.pointer",
     };
     for (const char* k : well_known) {
       keys.push_back(k);
-    }
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      for (const auto& kv : handles_) keys.push_back(kv.first);
     }
     return keys;
   }
@@ -567,7 +596,7 @@ class OpenVrBackend : public VrBackend {
     params.eOrigin = vr::TrackingUniverseStanding;
 
     std::map<std::string, bool> seen;
-    for (const auto& key : overlay_keys()) {
+    for (const auto& key : overlay_keys(/*refresh_external=*/false)) {
       if (seen[key] || is_helper_overlay_key(key)) continue;
       seen[key] = true;
       vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
@@ -594,13 +623,46 @@ class OpenVrBackend : public VrBackend {
     return best;
   }
 
+  ControllerTipCache& tip_cache_for_role(const char* role) {
+    return (role && std::strcmp(role, "left") == 0) ? tip_left_ : tip_right_;
+  }
+
+  LaserRay cached_tip_ray(const char* role, vr::TrackedDeviceIndex_t idx, const Mat34& world_pose,
+                          const vr::VRControllerState_t& st) {
+    LaserRay ray = laser_ray_from_world_pose(world_pose, false);
+    ControllerTipCache& cache = tip_cache_for_role(role);
+    if (cache.valid && cache.idx == idx) {
+      ray = controller_laser_from_tip(world_pose, cache.tip_local);
+      return ray;
+    }
+    cache = ControllerTipCache{};
+    cache.idx = idx;
+    vr::IVRRenderModels* models = vr::VRRenderModels();
+    if (!models) return ray;
+    char render_model[256] = {};
+    vr::ETrackedPropertyError perr = vr::TrackedProp_Success;
+    vr::VRSystem()->GetStringTrackedDeviceProperty(idx, vr::Prop_RenderModelName_String,
+                                                   render_model, sizeof(render_model), &perr);
+    if (perr != vr::TrackedProp_Success || render_model[0] == '\0') return ray;
+    vr::RenderModel_ControllerMode_State_t mode_state{};
+    vr::RenderModel_ComponentState_t component_state{};
+    if (!models->GetComponentState(render_model, kControllerTipComponent, &st, &mode_state,
+                                   &component_state)) {
+      return ray;
+    }
+    cache.tip_local = from_hmd(component_state.mTrackingToComponentLocal);
+    cache.valid = true;
+    return controller_laser_from_tip(world_pose, cache.tip_local);
+  }
+
   ControllerSample sample_hand(const char* role, vr::ETrackedControllerRole hand,
-                               const vr::TrackedDevicePose_t* poses) {
+                               const vr::TrackedDevicePose_t* poses, bool compute_overlay_hits) {
     ControllerSample c;
     c.role = role;
     const vr::TrackedDeviceIndex_t idx =
         vr::VRSystem()->GetTrackedDeviceIndexForControllerRole(hand);
     if (idx == vr::k_unTrackedDeviceIndexInvalid || idx >= vr::k_unMaxTrackedDeviceCount) {
+      tip_cache_for_role(role) = ControllerTipCache{};
       return c;
     }
     const auto& p = poses[idx];
@@ -617,28 +679,15 @@ class OpenVrBackend : public VrBackend {
         c.trigger_value = st.rAxis[1].x;
       }
     }
+    if (!c.connected) {
+      tip_cache_for_role(role) = ControllerTipCache{};
+    }
     if (c.connected && c.pose.valid) {
-      LaserRay ray = laser_ray_from_world_pose(c.pose.matrix, false);
-      vr::IVRRenderModels* models = vr::VRRenderModels();
-      if (models) {
-        char render_model[256] = {};
-        vr::ETrackedPropertyError perr = vr::TrackedProp_Success;
-        vr::VRSystem()->GetStringTrackedDeviceProperty(
-            idx, vr::Prop_RenderModelName_String, render_model, sizeof(render_model), &perr);
-        if (perr == vr::TrackedProp_Success && render_model[0] != '\0') {
-          vr::RenderModel_ControllerMode_State_t mode_state{};
-          vr::RenderModel_ComponentState_t component_state{};
-          if (models->GetComponentState(render_model, kControllerTipComponent, &st, &mode_state,
-                                        &component_state)) {
-            ray = controller_laser_from_tip(c.pose.matrix,
-                                            from_hmd(component_state.mTrackingToComponentLocal));
-          }
-        }
-      }
+      const LaserRay ray = cached_tip_ray(role, idx, c.pose.matrix, st);
       c.origin = ray.origin;
       c.direction = ray.direction;
       c.tip_calibrated = ray.tip_calibrated;
-      c.hit = closest_openvr_hit(c.origin, c.direction);
+      if (compute_overlay_hits) c.hit = closest_openvr_hit(c.origin, c.direction);
     }
     return c;
   }
@@ -674,6 +723,11 @@ class OpenVrBackend : public VrBackend {
   bool ready_ = false;
   std::mutex mu_;
   std::map<std::string, vr::VROverlayHandle_t> handles_;
+  std::vector<std::string> cached_vrcmd_keys_;
+  bool vrcmd_keys_ok_ = false;
+  std::chrono::steady_clock::time_point vrcmd_keys_refreshed_{};
+  ControllerTipCache tip_left_;
+  ControllerTipCache tip_right_;
 };
 
 }  // namespace

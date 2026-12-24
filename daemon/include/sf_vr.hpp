@@ -145,7 +145,9 @@ class VrBackend {
   virtual const char* name() const = 0;
 
   virtual PoseSample hmd_pose() = 0;
-  virtual std::vector<ControllerSample> controllers() = 0;
+  // Overlay ray-hits allocate OpenVR IPC (and used to spawn `vrcmd`). Idle ticks
+  // must pass false; spatial_state and other RPC readers pass true / default.
+  virtual std::vector<ControllerSample> controllers(bool compute_overlay_hits = true) = 0;
   virtual ChaperoneBounds chaperone(bool* used_file_fallback) = 0;
   virtual std::vector<OverlaySample> overlays() = 0;
   virtual HmdProjection hmd_projection() = 0;
@@ -193,6 +195,25 @@ bool mock_set_hmd(VrBackend* backend, const PoseSample& pose);
 int mock_haptic_count(VrBackend* backend);
 std::string mock_haptic_role(VrBackend* backend);
 unsigned short mock_haptic_duration_us(VrBackend* backend);
+
+// Call counters for idle-tick / dirty-flag tests. OpenVR backend returns false.
+struct MockVrStats {
+  int overlay_creates = 0;
+  int overlay_destroys = 0;
+  int overlay_texture_uploads = 0;
+  int overlay_transform_sets = 0;
+  int overlay_show_calls = 0;
+  int overlay_alpha_sets = 0;
+  int overlay_width_sets = 0;
+  int overlay_list_calls = 0;
+  int controller_calls = 0;
+  int controller_hit_scans = 0;
+  int chaperone_calls = 0;
+  int hmd_pose_calls = 0;
+};
+
+bool mock_vr_stats(VrBackend* backend, MockVrStats* out);
+bool mock_reset_vr_stats(VrBackend* backend);
 
 // Parse chaperone_info.vrchap JSON text into standing-space AABB.
 bool parse_vrchap(const std::string& text, ChaperoneBounds* out, std::string* error);
