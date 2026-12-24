@@ -1,4 +1,4 @@
-# Vanilla Steam Frame MCP v0.1.3
+# Vanilla Steam Frame MCP v0.1.4
 
 Lean, host-native MCP server plus a C++ OpenVR helper daemon for stock Valve Steam Frame
 (SteamOS ARM64, SteamVR, Gamescope `PerAppId`). No containers, Flatpak, Distrobox, Docker,
@@ -14,7 +14,7 @@ or root required.
      |-- health / windows / capture / launch     host tools: xprop, gamescopectl, xwd, vrcmd
      |-- input_action                            frame-ei-input  -->  $XDG_RUNTIME_DIR/gamescope-0-ei
      |                                           (connect, act, disconnect)
-     +-- spatial / cursor / drawings
+     +-- spatial / cursor / drawings / native 3D meshes
               |
               v  Unix JSON-RPC  $XDG_RUNTIME_DIR/steam-frame-mcp-vr.sock
         frame-vr-daemon  (C++)
@@ -22,6 +22,7 @@ or root required.
               +-- OpenVR overlay app on device
                     poses, chaperone (+ .vrchap fallback), overlay transforms
                     controller laser rays + overlay hits, 3D cursor, callouts
+                    IVRMailbox_002 SceneGraph meshes in vrcompositor (no virtual devices)
 ```
 
 Stock Gamescope already floats a standard top-level X11 window on `DISPLAY=:0` as
@@ -49,6 +50,15 @@ standing-universe laser ray (`origin`, `direction` along OpenVR local `-Z`) and 
 visible overlay hit from `IVROverlay::ComputeOverlayIntersection` (`overlay_key`, `name`,
 3D `point`, `distance_m`, surface `normal`, `(u, v)`). `hit` is `null` when the laser
 points into empty space; `aim_point` is the hit or a 1 m point along the ray.
+Spawned native meshes appear under `models`.
+
+`spawn_3d_model` publishes a hardware-verified `IVRMailbox_002` SceneGraph update to
+`vrcompositor_systemlayer`. The daemon owns overlay key `steam.frame.mcp.scenegraph`
+(identity standing transform, shown with no texture) so `vrcompositor` treats the
+graph as visible. Stock Valve render models (`unit_cube`, `unit_sphere`, …) pass
+through; `.glb` / `.gltf` files convert to `.obj` + `.mtl` + `.tga` under
+`~/.cache/steam-frame-mcp/models/` (Pillow is optional for JPEG textures). There are
+no virtual tracked devices and no per-frame CPU copies.
 
 ## MCP tools
 
@@ -62,19 +72,21 @@ points into empty space; `aim_point` is the hit or a 1 m point along the ray.
 | `capture_screen` | `gamescopectl screenshot` (polls for the async PNG), with `xwd` fallback |
 | `input_action` | On-demand libei `move`, `move_abs`, `click`, `scroll`, `key`, `type_text` |
 | `cursor_glide` / `cursor_hide` | Move or hide the free-floating 3D AI cursor |
-| `draw_callout` / `draw_3d_object` / `clear_drawings` | Spatial callouts and primitives |
+| `draw_callout` / `draw_3d_object` / `clear_drawings` | Spatial callouts and primitives (clears native 3D models by default) |
+| `spawn_3d_model` / `remove_3d_model` | Native `vrcompositor` SceneGraph meshes (stock names, `.obj`, or `.glb`/`.gltf`) |
 
 Callouts and objects use cursor-first staging by default: compute a nearby point in front of
 the HMD that avoids existing panels and stays inside chaperone bounds, glide the 3D cursor
 there, then spawn the overlay at the cursor.
 
 The OEM `Grok` cursor is the agent avatar. Mutating tools (`launch_floating_app`, `close_window`,
-`input_action`, `draw_callout`, `draw_3d_object`, `clear_drawings`) auto-glide it to the relevant
-window or 3D target and park beside the panel, with `move_cursor=false` as an opt-out. The Noto
-Sans subtitle pill can show a short micro-status (`Grok · launching`, `Grok · clicking`,
-`Grok · drawing`, …) and falls back to `Grok` after settling. After ~5 s of inactivity the
-cursor overlay fades out (`SF_CURSOR_IDLE_S`, `idle_timeout_s` on `cursor_glide`). Read-only
-tools never move or wake the cursor.
+`input_action`, `draw_callout`, `draw_3d_object`, `spawn_3d_model`, `remove_3d_model`,
+`clear_drawings`) auto-glide it to the relevant window or 3D target and park beside the panel,
+with `move_cursor=false` as an opt-out. The Noto Sans subtitle pill can show a short
+micro-status (`Grok · launching`, `Grok · clicking`, `Grok · drawing`, `Grok · spawning 3D`, …)
+and falls back to `Grok` after settling. After ~5 s of inactivity the cursor overlay fades out
+(`SF_CURSOR_IDLE_S`, `idle_timeout_s` on `cursor_glide`). Read-only tools never move or wake
+the cursor.
 
 ## Build and test (any Linux VM)
 
@@ -124,7 +136,8 @@ steam-frame-mcp --transport stdio
    `gamescope.gamescope-0.window.<id>` overlay appears **floated** in world space
    (`dock_location` defaults to `world`; `dashboard` leaves it docked).
 5. `cursor_glide` with `auto_stage=true`, then `draw_callout`.
-6. `input_action` with `dry_run=true`, then a real click; confirm no lingering virtual devices.
+6. `spawn_3d_model` with `unit_cube` (or a `.glb`) and confirm a native mesh in compositor space.
+7. `input_action` with `dry_run=true`, then a real click; confirm no lingering virtual devices.
 
 ## Layout
 

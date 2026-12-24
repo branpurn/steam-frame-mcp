@@ -2,6 +2,7 @@
 
 #include "sf_raster.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <sstream>
 
@@ -53,7 +54,7 @@ float env_float(const char* name, float fallback, float lo, float hi) {
 
 }  // namespace
 
-Scene::Scene(VrBackend* backend) : backend_(backend) {
+Scene::Scene(VrBackend* backend) : backend_(backend), scenegraph_(backend) {
   idle_timeout_s_ = env_float("SF_CURSOR_IDLE_S", kCursorIdleTimeoutS, 0.f, 60.f);
   fade_duration_s_ = env_float("SF_CURSOR_FADE_S", kCursorFadeDurationS, 0.f, 5.f);
   last_activity_ = std::chrono::steady_clock::now();
@@ -212,6 +213,7 @@ Json Scene::spatial_state() {
     drawings.push(std::move(d));
   }
   r.set("drawings", std::move(drawings));
+  r.set("models", scenegraph_.list_models());
   return r;
 }
 
@@ -287,6 +289,7 @@ StagingInput Scene::make_staging_input() {
   for (const auto& o : backend_->overlays()) {
     if (!o.visible) continue;
     if (o.key == kCursorKey) continue;
+    if (is_helper_overlay_key(o.key)) continue;
     if (o.key.find(".cursor.") != std::string::npos) continue;
     PanelPose p;
     p.key = o.key;
@@ -307,6 +310,13 @@ StagingInput Scene::make_staging_input() {
     p.key = kv.second.overlay_key;
     p.position = kv.second.position;
     p.width_m = kv.second.width_m;
+    in.panels.push_back(p);
+  }
+  for (const auto& model : scenegraph_.models()) {
+    PanelPose p;
+    p.key = "steam.frame.mcp.model." + model.id;
+    p.position = model.position;
+    p.width_m = std::max(model.scale.x, std::max(model.scale.y, model.scale.z));
     in.panels.push_back(p);
   }
   return in;
@@ -597,10 +607,58 @@ Json Scene::clear_drawings(const Json& params) {
     }
     drawings_.clear();
   }
+  const bool include_models = params.at("include_models").as_bool(true);
+  Json models_cleared = Json::array();
+  if (include_models && !(params.has("id") && params.at("id").is_string() &&
+                          !params.at("id").as_string().empty())) {
+    for (const auto& m : scenegraph_.models()) models_cleared.push(Json(m.id));
+    scenegraph_.clear_3d_models();
+  }
   Json r = Json::object();
   r.set("ok", Json(true));
   r.set("cleared", std::move(cleared));
+  r.set("cleared_models", std::move(models_cleared));
+  r.set("include_models", Json(include_models));
   return r;
+}
+
+Json Scene::spawn_3d_model(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  return scenegraph_.spawn_3d_model(params);
+}
+
+Json Scene::update_3d_model(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  return scenegraph_.update_3d_model(params);
+}
+
+Json Scene::remove_3d_model(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  return scenegraph_.remove_3d_model(params);
+}
+
+Json Scene::clear_3d_models(const Json& params) {
+  (void)params;
+  std::lock_guard<std::mutex> lock(mu_);
+  return scenegraph_.clear_3d_models();
+}
+
+Json Scene::list_3d_models() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  Json r = Json::object();
+  r.set("ok", Json(true));
+  r.set("models", scenegraph_.list_models());
+  return r;
+}
+
+void Scene::bind_scenegraph_mailbox(IVRMailbox* mailbox) {
+  std::lock_guard<std::mutex> lock(mu_);
+  scenegraph_.bind_mailbox(mailbox);
+}
+
+void Scene::shutdown_scenegraph() {
+  std::lock_guard<std::mutex> lock(mu_);
+  scenegraph_.shutdown();
 }
 
 void Scene::tick() {

@@ -136,13 +136,17 @@ bool is_cursor_overlay_key(const std::string& key) {
   return n >= m && key.compare(n - m, m, suffix) == 0;
 }
 
+bool is_helper_overlay_key(const std::string& key) {
+  return is_cursor_overlay_key(key) || key == "steam.frame.mcp.scenegraph";
+}
+
 float overlay_height_m(float width_m, float height_m) {
   if (height_m > 1e-4f) return height_m;
   return width_m * (kDefaultOverlayAspectH / kDefaultOverlayAspectW);
 }
 
 bool ray_hits_overlay(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, OverlayHit* out) {
-  if (!overlay.visible || is_cursor_overlay_key(overlay.key)) return false;
+  if (!overlay.visible || is_helper_overlay_key(overlay.key)) return false;
   const Vec3 dir = normalize(direction);
   const Vec3 center = mat_translation(overlay.pose);
   const Vec3 normal = overlay_front_normal(overlay.pose);

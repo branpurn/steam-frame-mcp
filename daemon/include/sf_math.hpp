@@ -173,4 +173,25 @@ inline Mat34 controller_aim_pose(Vec3 origin, Vec3 forward) {
   return billboard_facing_hmd(origin, origin - forward);
 }
 
+inline Quat quat_mul(Quat a, Quat b) {
+  Quat q;
+  q.w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z;
+  q.x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y;
+  q.y = a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x;
+  q.z = a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w;
+  return q;
+}
+
+// Intrinsic XYZ Euler degrees (roll, pitch, yaw) to quaternion [w, x, y, z].
+inline Quat quat_from_euler_deg(float rx, float ry, float rz) {
+  const float deg2rad = 0.017453292519943295f;
+  const float hx = rx * deg2rad * 0.5f;
+  const float hy = ry * deg2rad * 0.5f;
+  const float hz = rz * deg2rad * 0.5f;
+  const Quat qx{std::cos(hx), std::sin(hx), 0.f, 0.f};
+  const Quat qy{std::cos(hy), 0.f, std::sin(hy), 0.f};
+  const Quat qz{std::cos(hz), 0.f, 0.f, std::sin(hz)};
+  return quat_mul(quat_mul(qz, qy), qx);
+}
+
 }  // namespace sf

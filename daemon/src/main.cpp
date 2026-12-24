@@ -1,3 +1,4 @@
+#include "scenegraph.hpp"
 #include "sf_rpc.hpp"
 #include "sf_scene.hpp"
 #include "sf_type.hpp"
@@ -80,6 +81,12 @@ int main(int argc, char** argv) {
   }
 
   sf::Scene scene(backend.get());
+  // JSON-RPC: spawn_3d_model, update_3d_model, remove_3d_model, clear_3d_models,
+  // list_3d_models, plus models[] on get_spatial_state. IVRMailbox_002 is bound
+  // when the live compositor interface exists; mock OpenVR uses an in-memory mailbox.
+  if (sf::IVRMailbox* mailbox = sf::openvr_mailbox_interface()) {
+    scene.bind_scenegraph_mailbox(mailbox);
+  }
   sf::RpcServer server(&scene, socket_path);
   g_server = &server;
   std::signal(SIGINT, on_signal);
@@ -88,6 +95,7 @@ int main(int argc, char** argv) {
 
   if (!server.start(&error)) {
     std::fprintf(stderr, "RPC start failed: %s\n", error.c_str());
+    scene.shutdown_scenegraph();
     backend->shutdown();
     return 1;
   }
@@ -95,6 +103,7 @@ int main(int argc, char** argv) {
                socket_path.c_str());
   sf::log_ui_assets();
   server.serve_forever();
+  scene.shutdown_scenegraph();
   backend->shutdown();
   return 0;
 }

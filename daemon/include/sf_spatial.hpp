@@ -76,6 +76,7 @@ Vec3 clamp_to_chaperone(Vec3 point, const ChaperoneBounds& bounds, float inset_m
 StagingResult compute_staging_point(const StagingInput& in);
 
 bool is_cursor_overlay_key(const std::string& key);
+bool is_helper_overlay_key(const std::string& key);
 float overlay_height_m(float width_m, float height_m);
 bool ray_hits_overlay(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, OverlayHit* out);
 OverlayHit closest_overlay_hit(Vec3 origin, Vec3 direction, const std::vector<OverlayQuad>& overlays);

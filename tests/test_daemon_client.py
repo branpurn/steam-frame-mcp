@@ -48,6 +48,20 @@ def test_mock_daemon_cursor_first_callout(mock_socket: str) -> None:
     assert drawn["id"] in cleared["cleared"]
 
 
+def test_mock_daemon_spawn_3d_model(mock_socket: str) -> None:
+    client = DaemonClient(socket_path=mock_socket)
+    spawned = client.spawn_3d_model(
+        {"source": "unit_cube", "x": 0.1, "y": 1.2, "z": -0.8, "scale": 0.2}
+    )
+    assert spawned["ok"] is True
+    assert spawned["model"]["source"] == "unit_cube"
+    state = client.call("get_spatial_state")
+    assert state["models"][0]["id"] == spawned["id"]
+    removed = client.remove_3d_model(spawned["id"])
+    assert removed["ok"] is True
+    client.clear_3d_models()
+
+
 def test_missing_socket_raises(tmp_path: Path) -> None:
     client = DaemonClient(socket_path=str(tmp_path / "missing.sock"))
     with pytest.raises(DaemonError):

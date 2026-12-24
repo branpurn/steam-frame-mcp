@@ -68,3 +68,15 @@ class DaemonClient:
     def ping(self) -> dict[str, Any]:
         result = self.call("ping")
         return result if isinstance(result, dict) else {"ok": False}
+
+    def spawn_3d_model(self, params: dict[str, Any] | None = None) -> Any:
+        return self.call("spawn_3d_model", params)
+
+    def update_3d_model(self, params: dict[str, Any] | None = None) -> Any:
+        return self.call("update_3d_model", params)
+
+    def remove_3d_model(self, model_id: str) -> Any:
+        return self.call("remove_3d_model", {"id": model_id})
+
+    def clear_3d_models(self) -> Any:
+        return self.call("clear_3d_models")

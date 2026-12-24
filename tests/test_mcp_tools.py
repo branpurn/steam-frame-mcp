@@ -22,6 +22,8 @@ EXPECTED_TOOLS = {
     "draw_callout",
     "draw_3d_object",
     "clear_drawings",
+    "spawn_3d_model",
+    "remove_3d_model",
 }
 
 
@@ -119,6 +121,53 @@ def test_list_windows_handler() -> None:
     assert "windows" in result
 
 
+def test_spawn_and_remove_3d_model(mock_client: DaemonClient) -> None:
+    spawned = tools.spawn_3d_model("unit_cube", scale=0.2)
+    assert spawned["ok"] is True
+    assert spawned["converted"] is False
+    assert spawned["source"] == "unit_cube"
+    assert spawned["sequence"][0] == "cursor_glide"
+    assert spawned["id"]
+    state = tools.get_spatial_state()
+    assert any(item["id"] == spawned["id"] for item in state.get("models", []))
+    removed = tools.remove_3d_model(spawned["id"])
+    assert removed["ok"] is True
+    state = tools.get_spatial_state()
+    assert state.get("models") == []
+
+
+def test_spawn_3d_model_explicit_xyz(mock_client: DaemonClient) -> None:
+    spawned = tools.spawn_3d_model(
+        "unit_sphere",
+        x=0.2,
+        y=1.3,
+        z=-0.8,
+        rotation=[1.0, 0.0, 0.0, 0.0],
+        color="#38bdf8",
+        move_cursor=False,
+    )
+    assert spawned["ok"] is True
+    assert spawned["move_cursor"] is False
+    assert spawned["model"]["x"] == 0.2
+    assert spawned["model"]["source"] == "unit_sphere"
+
+
+def test_clear_drawings_also_clears_models(mock_client: DaemonClient) -> None:
+    tools.spawn_3d_model("arrow", x=0.0, y=1.2, z=-0.7, move_cursor=False)
+    tools.draw_callout("Title", move_cursor=False)
+    cleared = tools.clear_drawings()
+    assert cleared["ok"] is True
+    assert cleared["include_models"] is True
+    state = tools.get_spatial_state()
+    assert state.get("models") == []
+    assert state.get("drawings") == []
+    tools.spawn_3d_model("unit_disk", x=0.1, y=1.1, z=-0.6, move_cursor=False)
+    kept = tools.clear_drawings(include_models=False)
+    assert kept["include_models"] is False
+    state = tools.get_spatial_state()
+    assert len(state.get("models") or []) == 1
+
+
 def test_close_window_requires_target() -> None:
     result = tools.close_window()
     assert result["ok"] is False
@@ -142,6 +191,8 @@ def test_avatar_cursor_status_and_opt_out(tmp_path: Path) -> None:
         assert "Grok" in glide["label"]
 
         tools.draw_callout("Hi")
+        tools.spawn_3d_model("unit_cube")
+        assert any(item.get("status") == "spawning 3D" for item in daemon.glides)
         tools.clear_drawings()
         assert any(item.get("status") == "clearing" for item in daemon.glides)
 
