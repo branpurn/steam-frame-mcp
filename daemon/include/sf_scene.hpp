@@ -2,7 +2,9 @@
 
 #include "scenegraph.hpp"
 #include "sf_json.hpp"
+#include "sf_physics.hpp"
 #include "sf_spatial.hpp"
+#include "sf_surface.hpp"
 #include "sf_vr.hpp"
 
 #include <chrono>
@@ -33,6 +35,12 @@ class Scene {
   Json remove_3d_model(const Json& params);
   Json clear_3d_models(const Json& params);
   Json list_3d_models() const;
+  Json trigger_haptic(const Json& params);
+  Json mark_surface(const Json& params);
+  Json remove_surface(const Json& params);
+  Json list_surfaces() const;
+  Json apply_impulse(const Json& params);
+  Json set_object_physics(const Json& params);
 
   void bind_scenegraph_mailbox(IVRMailbox* mailbox);
   void shutdown_scenegraph();
@@ -40,6 +48,7 @@ class Scene {
   const SceneGraphManager& scenegraph() const { return scenegraph_; }
 
   void tick();
+  void tick(float dt);
 
  private:
   struct Drawing {
@@ -66,6 +75,15 @@ class Scene {
   Json chaperone_json(const ChaperoneBounds& b, bool fallback) const;
   Json controller_json(const ControllerSample& c) const;
   Json hit_json(const OverlayHit& hit) const;
+  void tick_locked(float dt, const std::chrono::steady_clock::time_point& now);
+  void tick_resting(float dt);
+  void tick_outline(float dt, const std::vector<ControllerSample>& controllers);
+  void tick_physics(float dt, const std::vector<ControllerSample>& controllers);
+  void show_surface_outline(const Surface& surface, float fade_after_s);
+  void hide_surface_outline();
+  void upsert_outline_models(const Surface& surface, float opacity);
+  ControllerSample pick_hand(const std::string& role) const;
+  void persist_surfaces();
 
   VrBackend* backend_;
   mutable std::mutex mu_;
@@ -86,6 +104,13 @@ class Scene {
   std::map<std::string, Drawing> drawings_;
   int next_id_ = 1;
   SceneGraphManager scenegraph_;
+  SurfaceRegistry surfaces_;
+  RestingHandState rest_left_;
+  RestingHandState rest_right_;
+  SurfaceVisualizer outline_;
+  std::chrono::steady_clock::time_point last_tick_{};
+  bool have_last_tick_ = false;
+  std::map<std::string, Vec3> prev_controller_pos_;
 };
 
 }  // namespace sf

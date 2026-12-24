@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <string>
+#include <vector>
 
 namespace sf {
 namespace {
@@ -38,6 +40,8 @@ OverlayQuad quad_from_sample(const OverlaySample& o) {
   return q;
 }
 
+}  // namespace
+
 class MockBackend : public VrBackend {
  public:
   bool init(std::string* error) override {
@@ -49,7 +53,11 @@ class MockBackend : public VrBackend {
   bool ready() const override { return ready_; }
   const char* name() const override { return "mock"; }
 
-  PoseSample hmd_pose() override { return make_pose({0.f, 1.6f, 0.f}); }
+  PoseSample hmd_pose() override {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (hmd_override_.valid) return hmd_override_;
+    return make_pose({0.f, 1.6f, 0.f});
+  }
 
   HmdProjection hmd_projection() override { return steam_frame_default_projection(); }
 
@@ -92,6 +100,10 @@ class MockBackend : public VrBackend {
   }
 
   std::vector<ControllerSample> controllers() override {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      if (controllers_override_) return controllers_custom_;
+    }
     std::vector<OverlayQuad> quads;
     for (const auto& o : overlays()) {
       quads.push_back(quad_from_sample(o));
@@ -239,6 +251,38 @@ class MockBackend : public VrBackend {
     return true;
   }
 
+  bool trigger_haptic_pulse(const std::string& role, unsigned short duration_us) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    haptic_role_ = role;
+    haptic_us_ = duration_us;
+    ++haptic_count_;
+    return true;
+  }
+
+  void set_controllers(std::vector<ControllerSample> controllers) {
+    std::lock_guard<std::mutex> lock(mu_);
+    controllers_custom_ = std::move(controllers);
+    controllers_override_ = true;
+  }
+
+  void set_hmd(PoseSample pose) {
+    std::lock_guard<std::mutex> lock(mu_);
+    hmd_override_ = pose;
+  }
+
+  int haptic_count() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return haptic_count_;
+  }
+  std::string haptic_role() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return haptic_role_;
+  }
+  unsigned short haptic_duration_us() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return haptic_us_;
+  }
+
  private:
   struct Overlay {
     std::string name;
@@ -254,12 +298,45 @@ class MockBackend : public VrBackend {
   };
 
   bool ready_ = false;
-  std::mutex mu_;
+  mutable std::mutex mu_;
   std::map<std::string, Overlay> overlays_;
+  bool controllers_override_ = false;
+  std::vector<ControllerSample> controllers_custom_;
+  PoseSample hmd_override_{};
+  int haptic_count_ = 0;
+  std::string haptic_role_;
+  unsigned short haptic_us_ = 0;
 };
 
-}  // namespace
-
 std::unique_ptr<VrBackend> make_mock_backend() { return std::make_unique<MockBackend>(); }
+
+bool mock_set_controllers(VrBackend* backend, const std::vector<ControllerSample>& controllers) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  if (!mock) return false;
+  mock->set_controllers(controllers);
+  return true;
+}
+
+bool mock_set_hmd(VrBackend* backend, const PoseSample& pose) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  if (!mock) return false;
+  mock->set_hmd(pose);
+  return true;
+}
+
+int mock_haptic_count(VrBackend* backend) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  return mock ? mock->haptic_count() : 0;
+}
+
+std::string mock_haptic_role(VrBackend* backend) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  return mock ? mock->haptic_role() : std::string();
+}
+
+unsigned short mock_haptic_duration_us(VrBackend* backend) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  return mock ? mock->haptic_duration_us() : 0;
+}
 
 }  // namespace sf

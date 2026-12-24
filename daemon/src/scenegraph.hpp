@@ -27,6 +27,13 @@ struct Model3D {
   bool solid = false;
   float opacity = 1.f;
   bool wireframe = false;
+  bool helper = false;
+  bool physics = false;
+  float mass = 1.f;
+  float restitution = 0.45f;
+  float friction = 0.6f;
+  Vec3 velocity{};
+  bool sleeping = false;
   int transform_sgid = 0;
   int rendermodel_sgid = 0;
 };
@@ -41,6 +48,12 @@ struct ModelSpawnSpec {
   bool solid = false;
   float opacity = 1.f;
   bool wireframe = false;
+  bool helper = false;
+  bool physics = false;
+  float mass = 1.f;
+  float restitution = 0.45f;
+  float friction = 0.6f;
+  Vec3 velocity{};
   bool has_position = false;
   bool has_scale = false;
   bool has_rotation = false;
@@ -49,6 +62,12 @@ struct ModelSpawnSpec {
   bool has_opacity = false;
   bool has_wireframe = false;
   bool has_source = false;
+  bool has_helper = false;
+  bool has_physics = false;
+  bool has_mass = false;
+  bool has_restitution = false;
+  bool has_friction = false;
+  bool has_velocity = false;
 };
 
 // In-memory IVRMailbox_002 stand-in used when SF_MOCK_OPENVR=ON or the live
@@ -103,6 +122,9 @@ class SceneGraphManager {
   Json model_json(const Model3D& model) const;
 
   const std::vector<Model3D>& models() const { return models_; }
+  std::vector<Model3D>& mutable_models() { return models_; }
+  bool publish_now(std::string* error = nullptr) { return publish(error); }
+  void remove_helpers_with_prefix(const std::string& prefix);
   const std::string& last_payload() const { return last_payload_; }
   const std::vector<int>& last_retired_sgids() const { return last_retired_; }
   bool mailbox_available() const { return mailbox_ok_; }

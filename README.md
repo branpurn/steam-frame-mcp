@@ -1,4 +1,4 @@
-# Vanilla Steam Frame MCP v0.1.7
+# Vanilla Steam Frame MCP v0.1.8
 
 Lean, host-native MCP server plus a C++ OpenVR helper daemon for stock Valve Steam Frame
 (SteamOS ARM64, SteamVR, Gamescope `PerAppId`). No containers, Flatpak, Distrobox, Docker,
@@ -24,6 +24,7 @@ or root required.
                     controller laser rays + overlay hits, 3D cursor, callouts
                     IVRMailbox_002 SceneGraph meshes in vrcompositor (no virtual devices)
                     IVRScreenshots::TakeStereoScreenshot mixed-reality FOV capture
+                    tabletop surfaces, SceneGraph wireframe handles, 60 Hz rigid-body physics
 ```
 
 Stock Gamescope already floats a standard top-level X11 window on `DISPLAY=:0` as
@@ -53,7 +54,8 @@ component `-Z`, matching SteamVR's native laser; falls back to the raw controlle
 and the closest visible overlay hit from `IVROverlay::ComputeOverlayIntersection`
 (`overlay_key`, `name`, 3D `point`, `distance_m`, surface `normal`, `(u, v)`). `hit` is
 `null` when the laser points into empty space; `aim_point` is the hit or a 1 m point
-along the ray. Spawned native meshes appear under `models`.
+along the ray. Spawned native meshes appear under `models`. Registered tabletops
+appear under `surfaces`.
 
 `spawn_3d_model` publishes a hardware-verified `IVRMailbox_002` SceneGraph update to
 `vrcompositor_systemlayer`. The daemon owns overlay key `steam.frame.mcp.scenegraph`
@@ -79,23 +81,39 @@ hidden overlay returns a stale cached frame). If both fail, it falls back to
 point along the ray when nothing virtual is hit — is projected into that frame using
 the matching frustum (`cropped_16_9=False` for `vr_screenshot`, `True` for
 HeadsetView / V4L2) and drawn as a cyan/gold crosshair with a dashed ray from the
-projected tip origin.
+projected tip origin. After a successful grab, `capture_fov` fires Valve's OEM
+Steam screenshot shutter (`pw-play` / `paplay` on `camera1.wav`) and a short
+controller haptic pulse. Both cues are on by default, never block capture, and
+no-op if the player, wav, or OpenVR device is missing. Mute with
+`set_capture_preferences`, `STEAM_FRAME_MCP_SHUTTER_SOUND`, or per-call
+`shutter_sound=false`.
+
+Resting a tracked controller on a tabletop (`y` 0.35–1.45 m, still ≥ 1.2 s)
+registers a horizontal surface at controller height minus 3.5 cm. `mark_surface`
+does the same on demand. New or edited surfaces show a SceneGraph wireframe
+rectangle with four corner handles that fade after ~3 s, or stay while a trigger
+drag resizes the rectangle. Opt-in rigid-body physics on `spawn_3d_model`
+(`physics=true`) ticks at ~60 Hz: gravity, floor `y=0`, tabletop OBB bounce,
+Chaperone play-area soft walls, and controller poke/toss.
 
 ## MCP tools
 
 | Tool | Purpose |
 | --- | --- |
 | `health_check` | Daemon socket, SteamVR, Gamescope `PerAppId` (overlays, cmdline, journal), `gamescope-0-ei`, `DISPLAY=:0` |
-| `get_spatial_state` | HMD, left/right controller laser rays and overlay hits, chaperone, overlays, Gamescope windows |
+| `get_spatial_state` | HMD, left/right controller laser rays and overlay hits, chaperone, overlays, Gamescope windows, surfaces |
 | `list_windows` | Read-only `GAMESCOPE_FOCUSABLE_WINDOWS` matched to live Gamescope overlay keys |
 | `launch_floating_app` | Start a GUI command on `DISPLAY=:0` (Flatpak-aware); float the new overlay via `vrcmd --dock-overlay` |
 | `close_window` | Close by tracked PID or X11 id (`WM_DELETE_WINDOW` / `SIGTERM`) |
 | `capture_screen` | `gamescopectl screenshot` (polls for the async PNG), with `xwd` fallback |
-| `capture_fov` | Mixed-reality FOV + laser (`IVRScreenshots` ~220 ms primary, visible HeadsetView, V4L2 fallback) |
+| `capture_fov` | Mixed-reality FOV + laser (`IVRScreenshots` ~220 ms primary, visible HeadsetView, V4L2 fallback); OEM shutter + haptic |
 | `input_action` | On-demand libei `move`, `move_abs`, `click`, `scroll`, `key`, `type_text` |
 | `cursor_glide` / `cursor_hide` | Move or hide the free-floating 3D AI cursor |
 | `draw_callout` / `draw_3d_object` / `clear_drawings` | Spatial callouts and primitives (clears native 3D models by default) |
-| `spawn_3d_model` / `remove_3d_model` | Native `vrcompositor` SceneGraph meshes (stock names, `.obj`, or `.glb`/`.gltf`) |
+| `set_capture_preferences` | Persist shutter sound / haptic (default on); override with `STEAM_FRAME_MCP_SHUTTER_SOUND` |
+| `spawn_3d_model` / `remove_3d_model` | Native `vrcompositor` SceneGraph meshes (stock names, `.obj`, or `.glb`/`.gltf`); optional `physics` |
+| `apply_impulse` / `set_object_physics` | Toss or enable rigid-body physics on a spawned mesh |
+| `mark_surface` / `list_surfaces` / `remove_surface` | Register, list, or delete tabletop surfaces |
 
 Callouts and objects use cursor-first staging by default: compute a nearby point in front of
 the HMD that avoids existing panels and stays inside chaperone bounds, glide the 3D cursor

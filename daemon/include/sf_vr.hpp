@@ -160,10 +160,24 @@ class VrBackend {
   virtual bool show_overlay(const std::string& key, bool visible, std::string* error) = 0;
   virtual bool set_overlay_alpha(const std::string& key, float alpha, std::string* error) = 0;
   virtual bool destroy_overlay(const std::string& key) = 0;
+
+  // IVRSystem::TriggerHapticPulse on the named hand ("left"/"right"). Mock is a recorded no-op.
+  virtual bool trigger_haptic_pulse(const std::string& role, unsigned short duration_us) {
+    (void)role;
+    (void)duration_us;
+    return false;
+  }
 };
 
 std::unique_ptr<VrBackend> make_mock_backend();
 std::unique_ptr<VrBackend> make_openvr_backend();
+
+// Test hooks for the mock backend (no-ops / false on the OpenVR backend).
+bool mock_set_controllers(VrBackend* backend, const std::vector<ControllerSample>& controllers);
+bool mock_set_hmd(VrBackend* backend, const PoseSample& pose);
+int mock_haptic_count(VrBackend* backend);
+std::string mock_haptic_role(VrBackend* backend);
+unsigned short mock_haptic_duration_us(VrBackend* backend);
 
 // Parse chaperone_info.vrchap JSON text into standing-space AABB.
 bool parse_vrchap(const std::string& text, ChaperoneBounds* out, std::string* error);
