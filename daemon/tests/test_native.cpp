@@ -10,11 +10,14 @@
 
 #include "ei_input.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -556,6 +559,24 @@ static void test_mock_scene() {
   }
   std::remove(png_path.c_str());
 
+  const std::string ss_path =
+      std::string("/tmp/sf-mcp-vr-screenshot-") + std::to_string(getpid()) + ".png";
+  sf::Json ss_params = sf::Json::object();
+  ss_params.set("output_path", sf::Json(ss_path));
+  sf::Json shot = scene.capture_vr_screenshot(ss_params);
+  CHECK(shot.at("ok").as_bool());
+  CHECK(shot.at("source").as_string() == "vr_screenshot");
+  CHECK(shot.at("width").as_int() == sf::kVrScreenshotPreviewWidth);
+  CHECK(shot.at("height").as_int() == sf::kVrScreenshotPreviewHeight);
+  CHECK(shot.at("path").as_string() == ss_path);
+  CHECK(shot.at("latency_ms").as_number() >= 0.0);
+  int ss_w = 0;
+  int ss_h = 0;
+  CHECK(sf::png_ihdr_size(ss_path, &ss_w, &ss_h));
+  CHECK(ss_w == sf::kVrScreenshotPreviewWidth);
+  CHECK(ss_h == sf::kVrScreenshotPreviewHeight);
+  std::remove(ss_path.c_str());
+
   backend->shutdown();
 }
 
@@ -796,6 +817,65 @@ static void test_png_crop_and_uniform() {
   std::remove(path.c_str());
 }
 
+static bool wait_until_gone(const std::string& path, int timeout_ms = 2000) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (std::chrono::steady_clock::now() < deadline) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  std::error_code ec;
+  return !std::filesystem::exists(path, ec);
+}
+
+static void test_vr_screenshot_helpers() {
+  CHECK(!sf::wait_for_stable_file("/tmp/sf-mcp-missing-file.png", 50, 10));
+
+  const std::string late =
+      std::string("/tmp/sf-mcp-late-") + std::to_string(getpid()) + ".png";
+  std::thread([late]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    uint8_t px[4] = {10, 20, 30, 255};
+    std::string err;
+    sf::write_png_rgba(late, 1, 1, px, &err);
+  }).detach();
+  CHECK(sf::wait_for_stable_file(late, 1000, 20));
+  int w = 0;
+  int h = 0;
+  CHECK(sf::png_ihdr_size(late, &w, &h));
+  CHECK(w == 1 && h == 1);
+  std::remove(late.c_str());
+
+  std::string dir;
+  std::string err;
+  CHECK(sf::make_screenshot_temp_dir(&dir, &err));
+  CHECK(dir.find("steam-frame-mcp-ss-") != std::string::npos);
+  const std::string preview_base = (std::filesystem::path(dir) / "preview").string();
+  const std::string vr_base = (std::filesystem::path(dir) / "stereo").string();
+  sf::RgbaImage img = sf::mock_vr_screenshot_pattern();
+  CHECK(img.width == sf::kVrScreenshotPreviewWidth);
+  CHECK(img.height == sf::kVrScreenshotPreviewHeight);
+  CHECK(!sf::rgba_is_uniform(img.rgba.data(), img.width, img.height));
+  CHECK(sf::write_png_rgba(preview_base + ".png", img.width, img.height, img.rgba.data(), &err));
+  std::thread([vr_base]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    uint8_t px[16] = {1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255};
+    sf::write_png_rgba(vr_base + ".png", 2, 2, px, nullptr);
+  }).detach();
+  const std::string dest =
+      std::string("/tmp/sf-mcp-ss-out-") + std::to_string(getpid()) + ".png";
+  int ow = 0;
+  int oh = 0;
+  CHECK(sf::settle_vr_screenshot(preview_base, vr_base, dir, dest, &ow, &oh, &err));
+  CHECK(ow == sf::kVrScreenshotPreviewWidth);
+  CHECK(oh == sf::kVrScreenshotPreviewHeight);
+  CHECK(std::filesystem::exists(dest));
+  CHECK(wait_until_gone(dir));
+  CHECK(wait_until_gone(vr_base + ".png"));
+  CHECK(wait_until_gone(preview_base + ".png"));
+  std::remove(dest.c_str());
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -820,6 +900,7 @@ int main() {
   test_scenegraph_manager();
   test_scenegraph_via_scene();
   test_png_crop_and_uniform();
+  test_vr_screenshot_helpers();
   test_ei_dry_run();
   if (g_fails) {
     std::fprintf(stderr, "%d checks failed\n", g_fails);

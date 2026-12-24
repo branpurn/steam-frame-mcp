@@ -1,4 +1,4 @@
-# Vanilla Steam Frame MCP v0.1.5
+# Vanilla Steam Frame MCP v0.1.6
 
 Lean, host-native MCP server plus a C++ OpenVR helper daemon for stock Valve Steam Frame
 (SteamOS ARM64, SteamVR, Gamescope `PerAppId`). No containers, Flatpak, Distrobox, Docker,
@@ -23,6 +23,7 @@ or root required.
                     poses, chaperone (+ .vrchap fallback), overlay transforms
                     controller laser rays + overlay hits, 3D cursor, callouts
                     IVRMailbox_002 SceneGraph meshes in vrcompositor (no virtual devices)
+                    IVRScreenshots::TakeStereoScreenshot mixed-reality FOV capture
 ```
 
 Stock Gamescope already floats a standard top-level X11 window on `DISPLAY=:0` as
@@ -65,13 +66,15 @@ bounds (`left`/`right`/`top`/`bottom`) plus `eye_to_head_x` (IPD offset) and scr
 FOV degrees. Mock mode uses live Steam Frame values (`left≈-1.670`, IPD `x≈±0.03478 m`,
 screenshot FOV `85°×85°`).
 
-`capture_fov` grabs a mixed-reality 1920×1080 HeadsetView frame (real-world passthrough,
-floating windows, SteamVR UI, and controller lasers) via `IVROverlay::GetOverlayImageData`
-on `system.HeadsetView`, crops black/navy letterbox, and falls back to `/dev/video99`
-(V4L2 loopback fed by `steamvr-v4l2cam`) when the overlay is hidden or a flat idle color.
-Opening the V4L2 device wakes HeadsetView. The controller laser hit — or a 1.2 m point along
-the ray when nothing virtual is hit — is projected into that frame and drawn as a cyan/gold
-crosshair.
+`capture_fov` grabs a mixed-reality compositor frame via OpenVR
+`IVRScreenshots::TakeStereoScreenshot` (primary path, ~220 ms, 960×1080 preview PNG,
+zero keep-warm and no `/dev/video99` contention). `system.HeadsetView` is a strictly
+**visible-only** fallback (`IVROverlay::GetOverlayImageData` when `visible == true` and
+non-blank — showing a hidden overlay returns a stale cached frame). If both fail, it
+falls back to `/dev/video99` (V4L2 loopback fed by `steamvr-v4l2cam`). Frames narrower
+than `max_width` (default 1280) are not upscaled. The controller laser hit — or a 1.2 m
+point along the ray when nothing virtual is hit — is projected into that frame and drawn
+as a cyan/gold crosshair.
 
 ## MCP tools
 
@@ -83,7 +86,7 @@ crosshair.
 | `launch_floating_app` | Start a GUI command on `DISPLAY=:0` (Flatpak-aware); float the new overlay via `vrcmd --dock-overlay` |
 | `close_window` | Close by tracked PID or X11 id (`WM_DELETE_WINDOW` / `SIGTERM`) |
 | `capture_screen` | `gamescopectl screenshot` (polls for the async PNG), with `xwd` fallback |
-| `capture_fov` | Mixed-reality HeadsetView + laser crosshair (`system.HeadsetView`, V4L2 fallback) |
+| `capture_fov` | Mixed-reality FOV + laser (`IVRScreenshots` ~220 ms primary, visible HeadsetView, V4L2 fallback) |
 | `input_action` | On-demand libei `move`, `move_abs`, `click`, `scroll`, `key`, `type_text` |
 | `cursor_glide` / `cursor_hide` | Move or hide the free-floating 3D AI cursor |
 | `draw_callout` / `draw_3d_object` / `clear_drawings` | Spatial callouts and primitives (clears native 3D models by default) |
@@ -152,7 +155,7 @@ steam-frame-mcp --transport stdio
 5. `cursor_glide` with `auto_stage=true`, then `draw_callout`.
 6. `spawn_3d_model` with `unit_cube` (or a `.glb`) and confirm a native mesh in compositor space.
 7. `input_action` with `dry_run=true`, then a real click; confirm no lingering virtual devices.
-8. `capture_fov` and confirm a 1920×1080 (or downscaled) mixed-reality PNG with a cyan/gold laser reticle. If `system.HeadsetView` was idle, the V4L2 fallback on `/dev/video99` should still return a live frame.
+8. `capture_fov` and confirm a 960×1080 (or downscaled, never upscaled) mixed-reality PNG with a cyan/gold laser reticle. Primary path is `IVRScreenshots` (~220 ms). If that fails, a **visible** `system.HeadsetView` or V4L2 `/dev/video99` still returns a live frame.
 
 ## Layout
 

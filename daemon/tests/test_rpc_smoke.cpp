@@ -152,6 +152,28 @@ int main(int argc, char** argv) {
   }
   unlink(png_path.c_str());
 
+  const std::string ss_path =
+      std::string("/tmp/sf-mcp-rpc-vr-ss-") + std::to_string(getpid()) + ".png";
+  const std::string ss_req =
+      std::string("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"capture_vr_screenshot\",\"params\":{"
+                  "\"output_path\":\"") +
+      ss_path + "\"}}";
+  reply = rpc(sock, ss_req);
+  sf::Json shot = sf::Json::parse(reply, &err);
+  if (!shot.at("result").at("ok").as_bool() ||
+      shot.at("result").at("source").as_string() != "vr_screenshot") {
+    unlink(ss_path.c_str());
+    stop();
+    return fail("capture_vr_screenshot");
+  }
+  if (shot.at("result").at("width").as_int() != 960 ||
+      shot.at("result").at("height").as_int() != 1080) {
+    unlink(ss_path.c_str());
+    stop();
+    return fail("capture_vr_screenshot size");
+  }
+  unlink(ss_path.c_str());
+
   const sf::Json& proj = state.at("result").at("hmd").at("projection");
   if (std::fabs(proj.at("screenshot_fov_h_deg").as_number() - 85.0) > 1e-3) {
     stop();

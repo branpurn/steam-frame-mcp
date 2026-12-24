@@ -242,7 +242,7 @@ Json Scene::spatial_state() {
 
 namespace {
 
-std::string default_headset_view_path() {
+std::string default_capture_png_path(const char* filename) {
   std::filesystem::path dir;
   if (const char* runtime = std::getenv("XDG_RUNTIME_DIR")) {
     dir = std::filesystem::path(runtime) / "steam-frame-mcp";
@@ -251,7 +251,16 @@ std::string default_headset_view_path() {
   }
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
-  return (dir / "headset_view.png").string();
+  return (dir / filename).string();
+}
+
+std::string screenshot_output_path(const Json& params, const std::string& fallback) {
+  std::string path = params.at("output_path").as_string("");
+  if (path.empty() && params.at("path").is_string()) {
+    path = params.at("path").as_string("");
+  }
+  if (path.empty()) path = fallback;
+  return path;
 }
 
 }  // namespace
@@ -259,11 +268,7 @@ std::string default_headset_view_path() {
 Json Scene::capture_headset_view(const Json& params) {
   const auto t0 = std::chrono::steady_clock::now();
   std::lock_guard<std::mutex> lock(mu_);
-  std::string path = params.at("output_path").as_string("");
-  if (path.empty() && params.at("path").is_string()) {
-    path = params.at("path").as_string("");
-  }
-  if (path.empty()) path = default_headset_view_path();
+  std::string path = screenshot_output_path(params, default_capture_png_path("headset_view.png"));
 
   HeadsetViewFrame frame = backend_->read_headset_view();
   int out_w = frame.width;
@@ -304,6 +309,24 @@ Json Scene::capture_headset_view(const Json& params) {
   r.set("latency_ms", Json(static_cast<double>(ms)));
   r.set("path", Json(path));
   if (!err.empty()) r.set("error", Json(err));
+  return r;
+}
+
+Json Scene::capture_vr_screenshot(const Json& params) {
+  const auto t0 = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(mu_);
+  std::string path = screenshot_output_path(params, default_capture_png_path("vr_screenshot.png"));
+  VrScreenshotFrame frame = backend_->capture_vr_screenshot(path);
+  const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0)
+                       .count();
+  Json r = Json::object();
+  r.set("ok", Json(frame.ok));
+  r.set("path", Json(frame.path.empty() ? path : frame.path));
+  r.set("width", Json(frame.width));
+  r.set("height", Json(frame.height));
+  r.set("latency_ms", Json(static_cast<double>(ms)));
+  r.set("source", Json("vr_screenshot"));
+  if (!frame.error.empty()) r.set("error", Json(frame.error));
   return r;
 }
 

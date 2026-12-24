@@ -1,4 +1,4 @@
-"""FastMCP server exposing the v0.1.5 Steam Frame tool surface."""
+"""FastMCP server exposing the v0.1.6 Steam Frame tool surface."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ mcp = FastMCP(
     "steam-frame-mcp",
     instructions=(
         "Host-native Steam Frame spatial tools. Reads SteamVR poses, controller lasers, "
-        "and overlays; captures mixed-reality HeadsetView (capture_fov); launches floating "
+        "and overlays; captures mixed-reality FOV via IVRScreenshots (capture_fov); launches floating "
         "X11 apps on DISPLAY=:0; drives on-demand Gamescope input; and spawns native 3D meshes via "
         "IVRMailbox_002 SceneGraph. The Grok cursor is the agent avatar on mutating actions."
     ),
@@ -77,7 +77,7 @@ async def capture_fov(
     path: str | None = None,
     include_base64: bool = False,
 ) -> dict[str, Any]:
-    """Capture mixed-reality HeadsetView (passthrough + floating windows) and project the controller laser."""
+    """Capture mixed-reality FOV (IVRScreenshots primary, visible HeadsetView, V4L2 fallback) and laser."""
     return await tools.capture_fov(
         controller=controller,
         annotate_laser=annotate_laser,

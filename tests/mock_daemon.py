@@ -21,7 +21,27 @@ class MockDaemon:
         self.glides: list[dict[str, Any]] = []
         self.headset_view_visible = True
         self.headset_view_blank = False
+        self.vr_screenshot_ok = True
+        self.vr_screenshot_blank = False
+        self.vr_screenshot_size = (960, 1080)
         self.captures: list[dict[str, Any]] = []
+        self.vr_captures: list[dict[str, Any]] = []
+
+    @staticmethod
+    def _pattern_rgba(width: int, height: int, blank: bool) -> bytes:
+        if blank:
+            return bytes([8, 16, 48, 255] * (width * height))
+        pixels = bytearray(width * height * 4)
+        for y in range(height):
+            row = y * width * 4
+            g = y * 255 // max(1, height - 1)
+            for x in range(width):
+                i = row + x * 4
+                pixels[i] = x * 255 // max(1, width - 1)
+                pixels[i + 1] = g
+                pixels[i + 2] = 96
+                pixels[i + 3] = 255
+        return bytes(pixels)
 
     def start(self) -> None:
         Path(self.socket_path).unlink(missing_ok=True)
@@ -295,20 +315,13 @@ class MockDaemon:
             output = str(params.get("output_path") or params.get("path") or "/tmp/headset_view.png")
             self.captures.append(dict(params))
             width, height = 160, 90
-            if self.headset_view_blank:
-                rgba = bytes([8, 16, 48, 255] * (width * height))
-            else:
-                pixels = bytearray(width * height * 4)
-                for y in range(height):
-                    for x in range(width):
-                        i = (y * width + x) * 4
-                        pixels[i] = x * 255 // max(1, width - 1)
-                        pixels[i + 1] = y * 255 // max(1, height - 1)
-                        pixels[i + 2] = 96
-                        pixels[i + 3] = 255
-                rgba = bytes(pixels)
             Path(output).parent.mkdir(parents=True, exist_ok=True)
-            write_png_rgba(Path(output), width, height, rgba)
+            write_png_rgba(
+                Path(output),
+                width,
+                height,
+                self._pattern_rgba(width, height, self.headset_view_blank),
+            )
             result = {
                 "ok": True,
                 "visible": self.headset_view_visible,
@@ -318,6 +331,38 @@ class MockDaemon:
                 "latency_ms": 4.0,
                 "path": output,
             }
+        elif method == "capture_vr_screenshot":
+            from steam_frame_mcp.capture import write_png_rgba
+
+            output = str(params.get("output_path") or params.get("path") or "/tmp/vr_screenshot.png")
+            self.vr_captures.append(dict(params))
+            if not self.vr_screenshot_ok:
+                result = {
+                    "ok": False,
+                    "path": output,
+                    "width": 0,
+                    "height": 0,
+                    "latency_ms": 1.0,
+                    "source": "vr_screenshot",
+                    "error": "vr_screenshot failed",
+                }
+            else:
+                width, height = self.vr_screenshot_size
+                Path(output).parent.mkdir(parents=True, exist_ok=True)
+                write_png_rgba(
+                    Path(output),
+                    width,
+                    height,
+                    self._pattern_rgba(width, height, self.vr_screenshot_blank),
+                )
+                result = {
+                    "ok": True,
+                    "path": output,
+                    "width": width,
+                    "height": height,
+                    "latency_ms": 12.0,
+                    "source": "vr_screenshot",
+                }
         elif method == "clear_drawings":
             drawing_id = params.get("id")
             include_models = params.get("include_models", True)

@@ -74,6 +74,22 @@ class DaemonClient:
         result = self.call("ping")
         return result if isinstance(result, dict) else {"ok": False}
 
+    def capture_headset_view(
+        self, output_path: str | None = None, timeout_s: float | None = None
+    ) -> Any:
+        params: dict[str, Any] = {}
+        if output_path:
+            params["output_path"] = output_path
+        return self.call("capture_headset_view", params, timeout_s=timeout_s)
+
+    def capture_vr_screenshot(
+        self, output_path: str | None = None, timeout_s: float | None = None
+    ) -> Any:
+        params: dict[str, Any] = {}
+        if output_path:
+            params["output_path"] = output_path
+        return self.call("capture_vr_screenshot", params, timeout_s=timeout_s)
+
     def spawn_3d_model(self, params: dict[str, Any] | None = None) -> Any:
         return self.call("spawn_3d_model", params)
 

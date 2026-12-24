@@ -20,6 +20,7 @@ class Scene {
   Json ping() const;
   Json spatial_state();
   Json capture_headset_view(const Json& params);
+  Json capture_vr_screenshot(const Json& params);
   Json cursor_state() const;
   Json cursor_glide(const Json& params);
   Json cursor_hide();
