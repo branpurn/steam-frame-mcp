@@ -1,13 +1,13 @@
 [Unit]
 Description=Steam Frame MCP server
-After=frame-vr-daemon.service
+After=network.target frame-vr-daemon.service
 Wants=frame-vr-daemon.service
 
 [Service]
 Type=simple
 ExecStart=%h/.local/share/steam-frame-mcp/venv/bin/steam-frame-mcp --transport streamable-http --host 127.0.0.1 --port 8770
 Restart=on-failure
-RestartSec=2
+RestartSec=3
 Environment=XDG_RUNTIME_DIR=%t
 Environment=DISPLAY=:0
 
