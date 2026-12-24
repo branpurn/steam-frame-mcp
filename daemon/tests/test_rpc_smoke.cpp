@@ -1,5 +1,6 @@
 #include "sf_json.hpp"
 
+#include <cmath>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -113,6 +114,34 @@ int main(int argc, char** argv) {
   }
 
   reply = rpc(sock, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"clear_drawings\",\"params\":{}}");
+
+  const std::string png_path =
+      std::string("/tmp/sf-mcp-rpc-headset-") + std::to_string(getpid()) + ".png";
+  const std::string cap_req =
+      std::string("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"capture_headset_view\",\"params\":{"
+                  "\"output_path\":\"") +
+      png_path + "\"}}";
+  reply = rpc(sock, cap_req);
+  sf::Json captured = sf::Json::parse(reply, &err);
+  if (!captured.at("result").at("ok").as_bool() || !captured.at("result").at("non_blank").as_bool()) {
+    unlink(png_path.c_str());
+    stop();
+    return fail("capture_headset_view");
+  }
+  if (captured.at("result").at("width").as_int() != 1920 ||
+      captured.at("result").at("height").as_int() != 1080) {
+    unlink(png_path.c_str());
+    stop();
+    return fail("capture_headset_view size");
+  }
+  unlink(png_path.c_str());
+
+  const sf::Json& proj = state.at("result").at("hmd").at("projection");
+  if (std::fabs(proj.at("screenshot_fov_h_deg").as_number() - 85.0) > 1e-3) {
+    stop();
+    return fail("hmd.projection");
+  }
+
   stop();
   std::printf("rpc smoke passed\n");
   return 0;

@@ -1,5 +1,7 @@
 #include "sf_vr.hpp"
 
+#include "sf_png.hpp"
+
 #include <map>
 #include <mutex>
 
@@ -47,6 +49,19 @@ class MockBackend : public VrBackend {
   const char* name() const override { return "mock"; }
 
   PoseSample hmd_pose() override { return make_pose({0.f, 1.6f, 0.f}); }
+
+  HmdProjection hmd_projection() override { return steam_frame_default_projection(); }
+
+  HeadsetViewFrame read_headset_view() override {
+    HeadsetViewFrame frame;
+    frame.found = true;
+    frame.visible = true;
+    RgbaImage img = mock_headset_view_pattern();
+    frame.width = img.width;
+    frame.height = img.height;
+    frame.rgba = std::move(img.rgba);
+    return frame;
+  }
 
   std::vector<ControllerSample> controllers() override {
     std::vector<OverlayQuad> quads;

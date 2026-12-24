@@ -38,6 +38,7 @@ set(SF_CORE_SOURCES
   src/sf_json.cpp
   src/sf_spatial.cpp
   src/sf_raster.cpp
+  src/sf_png.cpp
   src/sf_xcursor.cpp
   src/sf_type.cpp
   src/sf_vrchap.cpp
@@ -49,6 +50,9 @@ set(SF_CORE_SOURCES
 add_library(sf_core STATIC ${SF_CORE_SOURCES})
 target_include_directories(sf_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(sf_core PRIVATE -Wall -Wextra -Wpedantic)
+
+find_package(ZLIB REQUIRED)
+target_link_libraries(sf_core PUBLIC ZLIB::ZLIB)
 
 add_executable(frame-vr-daemon src/main.cpp)
 target_link_libraries(frame-vr-daemon PRIVATE sf_core)

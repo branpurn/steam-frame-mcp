@@ -156,6 +156,69 @@ class OpenVrBackend : public VrBackend {
     return pose_from_matrix(from_hmd(hmd.mDeviceToAbsoluteTracking), hmd.bPoseIsValid);
   }
 
+  HmdProjection hmd_projection() override {
+    HmdProjection p = steam_frame_default_projection();
+    if (!vr::VRSystem()) return p;
+    auto fill_eye = [&](vr::EVREye eye, HmdProjection::Eye* dst) {
+      float l = dst->left, r = dst->right, t = dst->top, b = dst->bottom;
+      vr::VRSystem()->GetProjectionRaw(eye, &l, &r, &t, &b);
+      dst->left = l;
+      dst->right = r;
+      dst->top = t;
+      dst->bottom = b;
+      const vr::HmdMatrix34_t e2h = vr::VRSystem()->GetEyeToHeadTransform(eye);
+      dst->eye_to_head_x = e2h.m[0][3];
+    };
+    fill_eye(vr::Eye_Left, &p.left_eye);
+    fill_eye(vr::Eye_Right, &p.right_eye);
+    vr::ETrackedPropertyError perr = vr::TrackedProp_Success;
+    const float fov_h = vr::VRSystem()->GetFloatTrackedDeviceProperty(
+        vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_ScreenshotHorizontalFieldOfViewDegrees_Float, &perr);
+    if (perr == vr::TrackedProp_Success && fov_h > 1.f) p.screenshot_fov_h_deg = fov_h;
+    perr = vr::TrackedProp_Success;
+    const float fov_v = vr::VRSystem()->GetFloatTrackedDeviceProperty(
+        vr::k_unTrackedDeviceIndex_Hmd, vr::Prop_ScreenshotVerticalFieldOfViewDegrees_Float, &perr);
+    if (perr == vr::TrackedProp_Success && fov_v > 1.f) p.screenshot_fov_v_deg = fov_v;
+    return p;
+  }
+
+  HeadsetViewFrame read_headset_view() override {
+    HeadsetViewFrame out;
+    if (!vr::VROverlay()) {
+      out.error = "overlay interface unavailable";
+      return out;
+    }
+    vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
+    auto err = vr::VROverlay()->FindOverlay(vr::k_pchHeadsetViewOverlayKey, &handle);
+    if (err != vr::VROverlayError_None) {
+      out.error = vr::VROverlay()->GetOverlayErrorNameFromEnum(err);
+      return out;
+    }
+    out.found = true;
+    out.visible = vr::VROverlay()->IsOverlayVisible(handle);
+
+    uint32_t w = 0;
+    uint32_t h = 0;
+    std::vector<uint8_t> buf(static_cast<size_t>(2048) * 1280u * 4u);
+    err = vr::VROverlay()->GetOverlayImageData(handle, buf.data(), static_cast<uint32_t>(buf.size()),
+                                               &w, &h);
+    if (err == vr::VROverlayError_ArrayTooSmall && w > 0 && h > 0) {
+      buf.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
+      err = vr::VROverlay()->GetOverlayImageData(handle, buf.data(), static_cast<uint32_t>(buf.size()),
+                                                 &w, &h);
+    }
+    if (err != vr::VROverlayError_None) {
+      out.error = vr::VROverlay()->GetOverlayErrorNameFromEnum(err);
+      return out;
+    }
+    out.width = static_cast<int>(w);
+    out.height = static_cast<int>(h);
+    const size_t nbytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+    if (buf.size() > nbytes) buf.resize(nbytes);
+    out.rgba = std::move(buf);
+    return out;
+  }
+
   std::vector<ControllerSample> controllers() override {
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
     vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.f, poses,

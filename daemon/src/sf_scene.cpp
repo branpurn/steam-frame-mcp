@@ -1,8 +1,11 @@
 #include "sf_scene.hpp"
 
+#include "sf_png.hpp"
 #include "sf_raster.hpp"
 
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <sstream>
 
 namespace sf {
@@ -111,6 +114,24 @@ Json Scene::controller_json(const ControllerSample& c) const {
   return item;
 }
 
+Json Scene::projection_json(const HmdProjection& p) const {
+  auto eye_json = [](const HmdProjection::Eye& e) {
+    Json o = Json::object();
+    o.set("left", Json(static_cast<double>(e.left)));
+    o.set("right", Json(static_cast<double>(e.right)));
+    o.set("top", Json(static_cast<double>(e.top)));
+    o.set("bottom", Json(static_cast<double>(e.bottom)));
+    o.set("eye_to_head_x", Json(static_cast<double>(e.eye_to_head_x)));
+    return o;
+  };
+  Json o = Json::object();
+  o.set("left_eye", eye_json(p.left_eye));
+  o.set("right_eye", eye_json(p.right_eye));
+  o.set("screenshot_fov_h_deg", Json(static_cast<double>(p.screenshot_fov_h_deg)));
+  o.set("screenshot_fov_v_deg", Json(static_cast<double>(p.screenshot_fov_v_deg)));
+  return o;
+}
+
 Json Scene::pose_json(const PoseSample& p) const {
   Json o = Json::object();
   o.set("valid", Json(p.valid));
@@ -159,7 +180,9 @@ Json Scene::spatial_state() {
   std::lock_guard<std::mutex> lock(mu_);
   Json r = Json::object();
   r.set("backend", Json(backend_->name()));
-  r.set("hmd", pose_json(backend_->hmd_pose()));
+  Json hmd = pose_json(backend_->hmd_pose());
+  hmd.set("projection", projection_json(backend_->hmd_projection()));
+  r.set("hmd", std::move(hmd));
   ControllerSample left;
   left.role = "left";
   ControllerSample right;
@@ -212,6 +235,73 @@ Json Scene::spatial_state() {
     drawings.push(std::move(d));
   }
   r.set("drawings", std::move(drawings));
+  return r;
+}
+
+namespace {
+
+std::string default_headset_view_path() {
+  std::filesystem::path dir;
+  if (const char* runtime = std::getenv("XDG_RUNTIME_DIR")) {
+    dir = std::filesystem::path(runtime) / "steam-frame-mcp";
+  } else {
+    dir = "/tmp/steam-frame-mcp";
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  return (dir / "headset_view.png").string();
+}
+
+}  // namespace
+
+Json Scene::capture_headset_view(const Json& params) {
+  const auto t0 = std::chrono::steady_clock::now();
+  std::lock_guard<std::mutex> lock(mu_);
+  std::string path = params.at("output_path").as_string("");
+  if (path.empty() && params.at("path").is_string()) {
+    path = params.at("path").as_string("");
+  }
+  if (path.empty()) path = default_headset_view_path();
+
+  HeadsetViewFrame frame = backend_->read_headset_view();
+  int out_w = frame.width;
+  int out_h = frame.height;
+  std::vector<uint8_t> pixels = frame.rgba;
+  bool non_blank = false;
+  if (out_w > 0 && out_h > 0 && !pixels.empty()) {
+    non_blank = !rgba_is_uniform(pixels.data(), out_w, out_h);
+    RgbaImage cropped = crop_letterbox(pixels.data(), out_w, out_h);
+    if (cropped.width > 0 && cropped.height > 0 && !cropped.rgba.empty()) {
+      pixels = std::move(cropped.rgba);
+      out_w = cropped.width;
+      out_h = cropped.height;
+      if (non_blank) {
+        non_blank = !rgba_is_uniform(pixels.data(), out_w, out_h);
+      }
+    }
+  }
+
+  std::string err = frame.error;
+  bool wrote = false;
+  if (!pixels.empty() && out_w > 0 && out_h > 0) {
+    std::string png_err;
+    wrote = write_png_rgba(path, out_w, out_h, pixels.data(), &png_err);
+    if (!wrote && err.empty()) err = png_err;
+  } else if (err.empty()) {
+    err = frame.found ? "empty headset view buffer" : "system.HeadsetView not found";
+  }
+
+  const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0)
+                       .count();
+  Json r = Json::object();
+  r.set("ok", Json(wrote));
+  r.set("visible", Json(frame.visible));
+  r.set("non_blank", Json(non_blank));
+  r.set("width", Json(out_w));
+  r.set("height", Json(out_h));
+  r.set("latency_ms", Json(static_cast<double>(ms)));
+  r.set("path", Json(path));
+  if (!err.empty()) r.set("error", Json(err));
   return r;
 }
 

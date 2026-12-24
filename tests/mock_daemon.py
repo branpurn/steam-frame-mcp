@@ -18,6 +18,9 @@ class MockDaemon:
         self.cursor = {"x": 0.0, "y": 1.4, "z": -1.0, "visible": False, "alpha": 0.0, "status": ""}
         self.drawings: dict[str, dict[str, Any]] = {}
         self.glides: list[dict[str, Any]] = []
+        self.headset_view_visible = True
+        self.headset_view_blank = False
+        self.captures: list[dict[str, Any]] = []
 
     def start(self) -> None:
         Path(self.socket_path).unlink(missing_ok=True)
@@ -86,6 +89,24 @@ class MockDaemon:
                         [0.0, 1.0, 0.0, 1.6],
                         [0.0, 0.0, 1.0, 0.0],
                     ],
+                    "projection": {
+                        "left_eye": {
+                            "left": -1.670,
+                            "right": 1.206,
+                            "top": -1.722,
+                            "bottom": 1.175,
+                            "eye_to_head_x": -0.03478,
+                        },
+                        "right_eye": {
+                            "left": -1.206,
+                            "right": 1.670,
+                            "top": -1.722,
+                            "bottom": 1.175,
+                            "eye_to_head_x": 0.03478,
+                        },
+                        "screenshot_fov_h_deg": 85.0,
+                        "screenshot_fov_v_deg": 85.0,
+                    },
                 },
                 "controllers": {
                     "left": {
@@ -215,6 +236,35 @@ class MockDaemon:
             kind = params.get("kind", "cube")
             self.drawings[drawing_id] = {"id": drawing_id, "kind": kind, "position": pos}
             result = {"ok": True, "id": drawing_id, "kind": kind, "position": pos}
+        elif method == "capture_headset_view":
+            from steam_frame_mcp.capture import write_png_rgba
+
+            output = str(params.get("output_path") or params.get("path") or "/tmp/headset_view.png")
+            self.captures.append(dict(params))
+            width, height = 160, 90
+            if self.headset_view_blank:
+                rgba = bytes([8, 16, 48, 255] * (width * height))
+            else:
+                pixels = bytearray(width * height * 4)
+                for y in range(height):
+                    for x in range(width):
+                        i = (y * width + x) * 4
+                        pixels[i] = x * 255 // max(1, width - 1)
+                        pixels[i + 1] = y * 255 // max(1, height - 1)
+                        pixels[i + 2] = 96
+                        pixels[i + 3] = 255
+                rgba = bytes(pixels)
+            Path(output).parent.mkdir(parents=True, exist_ok=True)
+            write_png_rgba(Path(output), width, height, rgba)
+            result = {
+                "ok": True,
+                "visible": self.headset_view_visible,
+                "non_blank": not self.headset_view_blank,
+                "width": width,
+                "height": height,
+                "latency_ms": 4.0,
+                "path": output,
+            }
         elif method == "clear_drawings":
             drawing_id = params.get("id")
             if drawing_id:

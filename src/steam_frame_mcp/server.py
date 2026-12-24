@@ -1,4 +1,4 @@
-"""FastMCP server exposing the v0.1.2 Steam Frame tool surface."""
+"""FastMCP server exposing the v0.1.5 Steam Frame tool surface."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ mcp = FastMCP(
     "steam-frame-mcp",
     instructions=(
         "Host-native Steam Frame spatial tools. Reads SteamVR poses, controller lasers, "
-        "and overlays; launches floating X11 apps on DISPLAY=:0; and drives on-demand "
-        "Gamescope input. The Grok cursor is the agent avatar on mutating actions."
+        "and overlays; captures mixed-reality HeadsetView (capture_fov); launches floating "
+        "X11 apps on DISPLAY=:0; and drives on-demand Gamescope input. The Grok cursor is "
+        "the agent avatar on mutating actions."
     ),
 )
 
@@ -62,6 +63,32 @@ def close_window(
 def capture_screen(path: str | None = None, include_base64: bool = False) -> dict[str, Any]:
     """Capture the Gamescope screen with gamescopectl screenshot, falling back to xwd."""
     return tools.capture_screen(path=path, include_base64=include_base64)
+
+
+@mcp.tool
+async def capture_fov(
+    controller: str = "auto",
+    annotate_laser: bool = True,
+    include_crop: bool = False,
+    default_ray_distance_m: float = 1.2,
+    prefer_v4l2: bool = False,
+    video_device: str = "/dev/video99",
+    max_width: int = 1280,
+    path: str | None = None,
+    include_base64: bool = False,
+) -> dict[str, Any]:
+    """Capture mixed-reality HeadsetView (passthrough + floating windows) and project the controller laser."""
+    return await tools.capture_fov(
+        controller=controller,
+        annotate_laser=annotate_laser,
+        include_crop=include_crop,
+        default_ray_distance_m=default_ray_distance_m,
+        prefer_v4l2=prefer_v4l2,
+        video_device=video_device,
+        max_width=max_width,
+        path=path,
+        include_base64=include_base64,
+    )
 
 
 @mcp.tool

@@ -78,6 +78,9 @@ def test_cpp_mock_daemon_integration(tmp_path: Path) -> None:
         assert ping["ok"] is True
         assert ping["backend"] == "mock"
         state = client.call("get_spatial_state")
+        proj = state["hmd"]["projection"]
+        assert abs(proj["left_eye"]["eye_to_head_x"] + 0.03478) < 1e-5
+        assert abs(proj["screenshot_fov_h_deg"] - 85.0) < 1e-6
         keys = [item["key"] for item in state["overlays"]]
         assert "valve.steam.gamepadui.main" in keys
         left = state["controllers"]["left"]
@@ -98,6 +101,14 @@ def test_cpp_mock_daemon_integration(tmp_path: Path) -> None:
         assert drawn["cursor_first"] is True
         client.call("clear_drawings")
         client.call("cursor_hide")
+        png = tmp_path / "headset.png"
+        captured = client.call("capture_headset_view", {"output_path": str(png)}, timeout_s=8.0)
+        assert captured["ok"] is True
+        assert captured["visible"] is True
+        assert captured["non_blank"] is True
+        assert captured["width"] == 1920
+        assert captured["height"] == 1080
+        assert png.exists() and png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     finally:
         proc.terminate()
         try:
