@@ -13,6 +13,7 @@ constexpr int kHeadsetViewBufferHeight = 1280;
 // Hardware-verified IVRScreenshots preview size on Steam Frame (SteamVR 2.19.7).
 constexpr int kVrScreenshotPreviewWidth = 960;
 constexpr int kVrScreenshotPreviewHeight = 1080;
+constexpr int kVrScreenshotStereoWidth = 1920;
 constexpr int kVrScreenshotWaitMs = 2000;
 constexpr int kVrScreenshotPollMs = 25;
 
@@ -38,6 +39,13 @@ RgbaImage mock_headset_view_pattern();
 
 // Deterministic 960x1080 non-blank RGB gradient used by the mock VR screenshot path.
 RgbaImage mock_vr_screenshot_pattern();
+
+// Side-by-side 1920x1080 stereo: left half is the preview pattern, right half is
+// the same pattern shifted 16 px left (positive disparity for tests).
+RgbaImage mock_vr_stereo_pattern();
+
+// `<stem>_stereo.png` next to a preview PNG path.
+std::string stereo_sidecar_path(const std::string& preview_path);
 
 bool write_png_rgba(const std::string& path, int width, int height, const uint8_t* rgba,
                     std::string* error);
@@ -67,6 +75,7 @@ void schedule_screenshot_cleanup(const std::string& dir, const std::string& prev
 // ~200 ms late VR image never blocks the preview return path.
 bool settle_vr_screenshot(const std::string& preview_base, const std::string& vr_base,
                           const std::string& dir, const std::string& output_path, int* width,
-                          int* height, std::string* error, bool defer_cleanup = true);
+                          int* height, std::string* error, bool defer_cleanup = true,
+                          bool keep_stereo = false, std::string* stereo_out = nullptr);
 
 }  // namespace sf

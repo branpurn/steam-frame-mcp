@@ -242,6 +242,12 @@ constexpr float kRadToDeg = 57.29577951308232f;
 
 inline Quat quat_conj(Quat q) { return {q.w, -q.x, -q.y, -q.z}; }
 
+inline Vec3 quat_rotate(Quat q, Vec3 v) {
+  const Quat p{0.f, v.x, v.y, v.z};
+  const Quat r = quat_mul(quat_mul(q, p), quat_conj(q));
+  return {r.x, r.y, r.z};
+}
+
 inline Quat quat_normalize(Quat q) {
   const float n = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
   if (n < 1e-8f) return {1.f, 0.f, 0.f, 0.f};

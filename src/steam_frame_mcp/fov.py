@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -97,6 +98,53 @@ def cropped_16_9_for_source(source: str | None) -> bool:
     return str(source or "") in ("headset_view", "v4l2")
 
 
+def uses_screenshot_fov(source: str | None, projection: Mapping[str, Any] | None = None) -> bool:
+    """True for IVRScreenshots (symmetric screenshot FOV) rather than raw eye frustums."""
+    src = str(source or "")
+    if src == "vr_screenshot":
+        return True
+    if src in ("headset_view", "v4l2"):
+        return False
+    if not isinstance(projection, Mapping):
+        return False
+    return "screenshot_fov_h_deg" in projection or "screenshot_fov_v_deg" in projection
+
+
+def screenshot_pinhole_bounds(
+    projection: Mapping[str, Any] | None,
+    width: int,
+    height: int,
+    eye: str = "left",
+) -> dict[str, float]:
+    """Centered symmetric pinhole tangents from screenshot FOV, square pixels.
+
+    ``v_fov`` is ``screenshot_fov_v_deg``. Horizontal half-angle is ``v_half * (width/height)``
+    so pixels stay square. When the frame itself is square, ``screenshot_fov_h_deg`` is used
+    directly. Camera origin is the HMD pose (no IPD offset): a point straight ahead of the
+    headset projects to image center.
+    """
+    src = projection if isinstance(projection, Mapping) else STEAM_FRAME_DEFAULT_PROJECTION
+    v_fov = float(src.get("screenshot_fov_v_deg", STEAM_FRAME_DEFAULT_PROJECTION["screenshot_fov_v_deg"]))
+    h_fov = float(src.get("screenshot_fov_h_deg", STEAM_FRAME_DEFAULT_PROJECTION["screenshot_fov_h_deg"]))
+    v_half = math.tan(math.radians(max(1e-3, v_fov)) * 0.5)
+    w = max(1, int(width))
+    h = max(1, int(height))
+    aspect = w / h
+    if abs(aspect - 1.0) < 1e-6:
+        h_half = math.tan(math.radians(max(1e-3, h_fov)) * 0.5)
+    else:
+        h_half = v_half * aspect
+    # Screenshot pinhole sits on the HMD pose; GetProjectionRaw IPD stays on eye-frustum sources.
+    _ = eye
+    return {
+        "left": -h_half,
+        "right": h_half,
+        "top": -v_half,
+        "bottom": v_half,
+        "eye_to_head_x": 0.0,
+    }
+
+
 def _crop_uv_16_9(u: float, v: float, tan_w: float, tan_h: float) -> tuple[float, float]:
     if tan_h <= 1e-8 or tan_w <= 1e-8:
         return u, v
@@ -121,6 +169,7 @@ def project_world_point_to_fov(
     height: int,
     eye: str = "left",
     cropped_16_9: bool = True,
+    use_screenshot_fov: bool = False,
 ) -> dict[str, Any]:
     """Project a standing-space point into mixed-reality pixel space.
 
@@ -130,8 +179,16 @@ def project_world_point_to_fov(
     of the image (v=0) and ``bottom`` to v=1. A point above the HMD
     (y_eye > 0, in front) therefore lands in the upper half (v < 0.5).
     Points with eye-space z >= 0 are behind the camera.
+
+    When ``use_screenshot_fov`` is true (IVRScreenshots ``vr_screenshot``), the
+    camera is a centered symmetric pinhole from ``screenshot_fov_*_deg`` instead
+    of the asymmetric eye frustum. 3D tip pose composition is unchanged.
     """
-    bounds = _eye_bounds(projection, eye)
+    if use_screenshot_fov:
+        bounds = screenshot_pinhole_bounds(projection, width, height, eye)
+        cropped_16_9 = False
+    else:
+        bounds = _eye_bounds(projection, eye)
     left = float(bounds["left"])
     right = float(bounds["right"])
     top = float(bounds["top"])

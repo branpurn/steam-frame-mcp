@@ -280,6 +280,10 @@ Json SceneGraphManager::model_json(const Model3D& model) const {
     o.set("velocity", vec3_array(model.velocity));
     o.set("sleeping", Json(model.sleeping));
   }
+  if (model.grabbed_by.empty())
+    o.set("grabbed_by", Json(nullptr));
+  else
+    o.set("grabbed_by", Json(model.grabbed_by));
   o.set("transform_sgid", Json(model.transform_sgid));
   o.set("rendermodel_sgid", Json(model.rendermodel_sgid));
   if (!model.color.empty()) o.set("color", Json(model.color));
@@ -302,7 +306,10 @@ Json SceneGraphManager::rendermodel_node(const Model3D& model) const {
   props.set("solid", Json(model.solid));
   props.set("opacity", jnum(model.opacity));
   props.set("wireframe", Json(model.wireframe));
-  if (!model.color.empty()) props.set("color", Json(model.color));
+  if (!model.color.empty()) {
+    props.set("color", Json(model.color));
+    props.set("tint", Json(model.color));
+  }
   Json node = Json::object();
   node.set("type", Json("rendermodel"));
   node.set("properties", std::move(props));

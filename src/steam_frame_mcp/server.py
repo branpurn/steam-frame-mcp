@@ -1,4 +1,4 @@
-"""FastMCP server exposing the v0.1.8 Steam Frame tool surface."""
+"""FastMCP server exposing the v0.1.9 Steam Frame tool surface."""
 
 from __future__ import annotations
 
@@ -77,6 +77,7 @@ async def capture_fov(
     path: str | None = None,
     include_base64: bool = False,
     shutter_sound: bool | None = None,
+    measure_depth: bool | None = None,
 ) -> dict[str, Any]:
     """Capture mixed-reality FOV (IVRScreenshots primary, visible HeadsetView, V4L2 fallback) and laser."""
     return await tools.capture_fov(
@@ -90,6 +91,7 @@ async def capture_fov(
         path=path,
         include_base64=include_base64,
         shutter_sound=shutter_sound,
+        measure_depth=measure_depth,
     )
 
 

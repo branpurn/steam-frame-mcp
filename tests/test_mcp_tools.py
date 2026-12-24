@@ -31,6 +31,7 @@ EXPECTED_TOOLS = {
     "mark_surface",
     "remove_surface",
     "list_surfaces",
+    "show_surface_outline",
 }
 
 

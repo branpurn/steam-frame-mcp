@@ -63,6 +63,7 @@ Scene::Scene(VrBackend* backend) : backend_(backend), scenegraph_(backend) {
   fade_duration_s_ = env_float("SF_CURSOR_FADE_S", kCursorFadeDurationS, 0.f, 5.f);
   last_activity_ = std::chrono::steady_clock::now();
   surfaces_.load_default();
+  cached_chaperone(nullptr, true);
 }
 
 Json Scene::vec_json(Vec3 v) const {
@@ -208,7 +209,7 @@ Json Scene::spatial_state() {
   controllers.set("right", controller_json(right));
   r.set("controllers", std::move(controllers));
   bool fallback = false;
-  r.set("chaperone", chaperone_json(backend_->chaperone(&fallback), fallback));
+  r.set("chaperone", chaperone_json(cached_chaperone(&fallback), fallback));
   Json overlays = Json::array();
   for (const auto& o : backend_->overlays()) {
     Json item = Json::object();
@@ -328,7 +329,8 @@ Json Scene::capture_vr_screenshot(const Json& params) {
   const auto t0 = std::chrono::steady_clock::now();
   std::lock_guard<std::mutex> lock(mu_);
   std::string path = screenshot_output_path(params, default_capture_png_path("vr_screenshot.png"));
-  VrScreenshotFrame frame = backend_->capture_vr_screenshot(path);
+  const bool keep_stereo = params.at("keep_stereo").as_bool(false);
+  VrScreenshotFrame frame = backend_->capture_vr_screenshot(path, keep_stereo);
   const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0)
                        .count();
   Json r = Json::object();
@@ -338,6 +340,7 @@ Json Scene::capture_vr_screenshot(const Json& params) {
   r.set("height", Json(frame.height));
   r.set("latency_ms", Json(static_cast<double>(ms)));
   r.set("source", Json("vr_screenshot"));
+  if (!frame.stereo_path.empty()) r.set("stereo_path", Json(frame.stereo_path));
   if (!frame.error.empty()) r.set("error", Json(frame.error));
   return r;
 }
@@ -410,7 +413,7 @@ StagingInput Scene::make_staging_input() {
   in.hmd_position = hmd.position;
   in.hmd_pose = hmd.matrix;
   bool fallback = false;
-  in.chaperone = backend_->chaperone(&fallback);
+  in.chaperone = cached_chaperone(&fallback);
   for (const auto& o : backend_->overlays()) {
     if (!o.visible) continue;
     if (o.key == kCursorKey) continue;
@@ -1054,6 +1057,7 @@ Json Scene::set_object_physics(const Json& params) {
   }
   if (params.has("physics")) model->physics = params.at("physics").as_bool(true);
   else model->physics = true;
+  if (!model->physics) model->grabbed_by.clear();
   if (params.has("mass"))
     model->mass = std::max(0.001f, static_cast<float>(params.at("mass").as_number(model->mass)));
   if (params.has("restitution"))
@@ -1117,8 +1121,25 @@ void Scene::tick_resting(float dt) {
   }
 }
 
+ChaperoneBounds Scene::cached_chaperone(bool* fallback, bool force) {
+  const auto now = std::chrono::steady_clock::now();
+  bool stale = !chaperone_cache_ok_;
+  if (!stale && !force) {
+    const float age = std::chrono::duration<float>(now - chaperone_refreshed_).count();
+    stale = age >= kChaperoneCacheRefreshS;
+  }
+  if (force || stale) {
+    chaperone_cache_ = backend_->chaperone(&chaperone_cache_fallback_);
+    chaperone_cache_ok_ = true;
+    chaperone_refreshed_ = now;
+  }
+  if (fallback) *fallback = chaperone_cache_fallback_;
+  return chaperone_cache_;
+}
+
 void Scene::poll_playspace_reset() {
   if (!backend_->poll_playspace_reset()) return;
+  cached_chaperone(nullptr, true);
   const auto removed = surfaces_.clear_passive();
   for (const auto& id : removed) {
     if (outline_.surface_id == id) hide_surface_outline();
@@ -1205,45 +1226,92 @@ void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controll
   PhysicsWorld world;
   world.floor_y = 0.f;
   bool fallback = false;
-  world.chaperone = backend_->chaperone(&fallback);
+  world.chaperone = cached_chaperone(&fallback);
   world.surfaces = surfaces_.surfaces();
 
   std::vector<ControllerKinematic> kin;
   for (const auto& c : controllers) {
     ControllerKinematic k;
     k.connected = c.connected && c.pose.valid;
-    k.position = c.origin;
+    k.role = c.role;
+    k.position = c.pose.valid ? c.pose.position : c.origin;
     k.direction = c.direction;
+    k.orientation = c.pose.orientation;
+    k.grip = c.grip;
+    k.trigger_value = c.trigger_value;
+    k.outline_dragging = outline_.dragging && outline_.drag_hand == c.role;
     auto it = prev_controller_pos_.find(c.role);
     if (it != prev_controller_pos_.end() && dt > 1e-5f) {
-      k.velocity = (c.origin - it->second) * (1.f / dt);
+      k.velocity = (k.position - it->second) * (1.f / dt);
     }
     kin.push_back(k);
-    if (c.connected) prev_controller_pos_[c.role] = c.origin;
+    if (c.connected) prev_controller_pos_[c.role] = k.position;
   }
 
-  bool moved = false;
+  std::vector<std::string> claimed;
+  for (const auto& m : scenegraph_.models()) {
+    if (m.physics && !m.helper && !m.grabbed_by.empty()) claimed.push_back(m.grabbed_by);
+  }
+
+  bool pose_changed = false;
   for (auto& model : scenegraph_.mutable_models()) {
     if (!model.physics || model.helper) continue;
     PhysicsBody body;
     body.position = model.position;
     body.velocity = model.velocity;
+    body.rotation = model.rotation;
     body.half_extents = model.scale * 0.5f;
     body.mass = model.mass;
     body.restitution = model.restitution;
     body.friction = model.friction;
     body.enabled = true;
     body.sleeping = model.sleeping;
-    const Vec3 before = body.position;
-    physics_step(&body, dt, world, kin);
+    body.grabbed_by = model.grabbed_by;
+    body.grab_local_pos = model.grab_local_pos;
+    body.grab_local_rot = model.grab_local_rot;
+    body.grab_vel_smooth = model.grab_vel_smooth;
+    const std::string was_grabbed = model.grabbed_by;
+    physics_step(&body, dt, world, kin, &claimed);
     model.position = body.position;
     model.velocity = body.velocity;
+    model.rotation = body.rotation;
     model.sleeping = body.sleeping;
-    if (length(model.position - before) > 1e-6f || !model.sleeping) moved = true;
+    model.grabbed_by = body.grabbed_by;
+    model.grab_local_pos = body.grab_local_pos;
+    model.grab_local_rot = body.grab_local_rot;
+    model.grab_vel_smooth = body.grab_vel_smooth;
+    if (was_grabbed.empty() && !body.grabbed_by.empty()) {
+      backend_->trigger_haptic_pulse(body.grabbed_by, kHapticGrabDurationUs);
+      pose_changed = true;
+    } else if (!was_grabbed.empty() && body.grabbed_by.empty()) {
+      backend_->trigger_haptic_pulse(was_grabbed, kHapticReleaseDurationUs);
+      pose_changed = true;
+    }
+    if (!model.published_pose_valid) {
+      pose_changed = true;
+    } else {
+      const float dp = length(model.position - model.published_position);
+      const float da = quat_angle_between(model.rotation, model.published_rotation);
+      if (dp > kPhysicsPublishPosEpsM || da > kPhysicsPublishAngEpsRad) pose_changed = true;
+    }
   }
-  if (moved) {
-    std::string err;
-    scenegraph_.publish_now(&err);
+
+  if (!pose_changed) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (have_physics_publish_) {
+    const float since = std::chrono::duration<float>(now - last_physics_publish_).count();
+    if (since < kPhysicsPublishMinDt) return;
+  }
+  std::string err;
+  if (scenegraph_.publish_now(&err)) {
+    last_physics_publish_ = now;
+    have_physics_publish_ = true;
+    for (auto& model : scenegraph_.mutable_models()) {
+      if (!model.physics || model.helper) continue;
+      model.published_position = model.position;
+      model.published_rotation = model.rotation;
+      model.published_pose_valid = true;
+    }
   }
 }
 

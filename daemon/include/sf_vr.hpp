@@ -130,6 +130,7 @@ struct VrScreenshotFrame {
   int width = 0;
   int height = 0;
   std::string path;
+  std::string stereo_path;
   std::string error;
 };
 
@@ -149,7 +150,8 @@ class VrBackend {
   virtual std::vector<OverlaySample> overlays() = 0;
   virtual HmdProjection hmd_projection() = 0;
   virtual HeadsetViewFrame read_headset_view() = 0;
-  virtual VrScreenshotFrame capture_vr_screenshot(const std::string& output_path) = 0;
+  virtual VrScreenshotFrame capture_vr_screenshot(const std::string& output_path,
+                                                  bool keep_stereo = false) = 0;
 
   virtual bool create_overlay(const std::string& key, const std::string& name, float width_m,
                               std::string* error) = 0;

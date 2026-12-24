@@ -83,9 +83,12 @@ class DaemonClient:
         return self.call("capture_headset_view", params, timeout_s=timeout_s)
 
     def capture_vr_screenshot(
-        self, output_path: str | None = None, timeout_s: float | None = None
+        self,
+        output_path: str | None = None,
+        timeout_s: float | None = None,
+        keep_stereo: bool = False,
     ) -> Any:
-        params: dict[str, Any] = {}
+        params: dict[str, Any] = {"keep_stereo": bool(keep_stereo)}
         if output_path:
             params["output_path"] = output_path
         return self.call("capture_vr_screenshot", params, timeout_s=timeout_s)

@@ -87,6 +87,7 @@ class Scene {
   void upsert_outline_models(const Surface& surface, float opacity);
   ControllerSample pick_hand(const std::string& role) const;
   void persist_surfaces();
+  ChaperoneBounds cached_chaperone(bool* fallback, bool force = false);
 
   VrBackend* backend_;
   mutable std::mutex mu_;
@@ -114,6 +115,12 @@ class Scene {
   std::chrono::steady_clock::time_point last_tick_{};
   bool have_last_tick_ = false;
   std::map<std::string, Vec3> prev_controller_pos_;
+  ChaperoneBounds chaperone_cache_{};
+  bool chaperone_cache_ok_ = false;
+  bool chaperone_cache_fallback_ = false;
+  std::chrono::steady_clock::time_point chaperone_refreshed_{};
+  std::chrono::steady_clock::time_point last_physics_publish_{};
+  bool have_physics_publish_ = false;
 };
 
 }  // namespace sf
