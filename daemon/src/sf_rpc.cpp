@@ -103,6 +103,21 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "clear_drawings") {
     return json_rpc_result(id, scene_->clear_drawings(params));
   }
+  if (method == "spawn_3d_model") {
+    return json_rpc_result(id, scene_->spawn_3d_model(params));
+  }
+  if (method == "update_3d_model") {
+    return json_rpc_result(id, scene_->update_3d_model(params));
+  }
+  if (method == "remove_3d_model") {
+    return json_rpc_result(id, scene_->remove_3d_model(params));
+  }
+  if (method == "clear_3d_models") {
+    return json_rpc_result(id, scene_->clear_3d_models(params));
+  }
+  if (method == "list_3d_models") {
+    return json_rpc_result(id, scene_->list_3d_models());
+  }
   return json_rpc_error(id, -32601, "method not found: " + method);
 }
 

@@ -1,3 +1,4 @@
+#include "scenegraph.hpp"
 #include "sf_json.hpp"
 #include "sf_math.hpp"
 #include "sf_raster.hpp"
@@ -517,6 +518,201 @@ static void test_mock_scene() {
   backend->shutdown();
 }
 
+static const sf::Json& sg_child(const sf::Json& payload, size_t index) {
+  return payload.at("scene_graph").at("children").items().at(index);
+}
+
+static void test_scenegraph_manager() {
+  sf::SceneGraphManager sg;
+  sf::Json spawn = sf::Json::object();
+  spawn.set("source", sf::Json("unit_cube"));
+  spawn.set("x", sf::Json(0.1));
+  spawn.set("y", sf::Json(1.2));
+  spawn.set("z", sf::Json(-0.8));
+  spawn.set("scale", sf::Json(0.25));
+  spawn.set("id", sf::Json("cube-a"));
+  sf::Json spawned = sg.spawn_3d_model(spawn);
+  CHECK(spawned.at("ok").as_bool());
+  CHECK(spawned.at("id").as_string() == "cube-a");
+  CHECK(!sg.last_payload().empty());
+
+  std::string err;
+  sf::Json payload = sf::Json::parse(sg.last_payload(), &err);
+  CHECK(err.empty());
+  CHECK(payload.at("type").as_string() == "update_scene_graph");
+  CHECK(payload.at("owning_overlay_key").as_string() == "steam.frame.mcp.scenegraph");
+  CHECK(payload.at("scene_graph").at("type").as_string() == "group");
+  CHECK(payload.at("scene_graph").at("properties").at("sgid").as_int() == 910001);
+  CHECK(payload.at("retired_sgids").items().empty());
+  CHECK(payload.at("scene_graph").at("children").items().size() == 1);
+
+  const sf::Json& xf = sg_child(payload, 0);
+  CHECK(xf.at("type").as_string() == "transform");
+  CHECK(xf.at("properties").at("parent-origin").as_string() == "Standing");
+  CHECK(xf.at("properties").at("sgid").as_int() == 910002);
+  CHECK(xf.at("properties").at("translation").items().size() == 3);
+  CHECK(std::fabs(xf.at("properties").at("translation").items()[0].as_number() - 0.1) < 1e-5);
+  CHECK(xf.at("properties").at("rotation").items().size() == 4);
+  CHECK(std::fabs(xf.at("properties").at("rotation").items()[0].as_number() - 1.0) < 1e-5);
+  CHECK(std::fabs(xf.at("properties").at("rotation").items()[1].as_number()) < 1e-5);
+  CHECK(xf.at("properties").at("scale").items().size() == 3);
+  CHECK(std::fabs(xf.at("properties").at("scale").items()[0].as_number() - 0.25) < 1e-5);
+  CHECK(xf.at("children").items().size() == 1);
+  const sf::Json& rm = xf.at("children").items()[0];
+  CHECK(rm.at("type").as_string() == "rendermodel");
+  CHECK(rm.at("properties").at("sgid").as_int() == 910003);
+  CHECK(rm.at("properties").at("source").as_string() == "unit_cube");
+  CHECK(rm.at("properties").at("solid").as_bool() == false);
+  CHECK(rm.at("properties").at("wireframe").as_bool() == false);
+  CHECK(std::fabs(rm.at("properties").at("opacity").as_number() - 1.0) < 1e-5);
+
+  CHECK(sg.mock_mailbox().send_count() >= 1);
+  CHECK(sg.mock_mailbox().last_dest() == "vrcompositor_systemlayer");
+  CHECK(sg.mock_mailbox().last_payload() == sg.last_payload());
+
+  sf::Json spawn2 = sf::Json::object();
+  spawn2.set("source", sf::Json("unit_sphere"));
+  spawn2.set("x", sf::Json(-0.2));
+  spawn2.set("y", sf::Json(1.4));
+  spawn2.set("z", sf::Json(-1.0));
+  sf::Json rot = sf::Json::array();
+  rot.push(sf::Json(0.707106781));
+  rot.push(sf::Json(0.0));
+  rot.push(sf::Json(0.707106781));
+  rot.push(sf::Json(0.0));
+  spawn2.set("rotation", std::move(rot));
+  spawn2.set("color", sf::Json("#38BDF8"));
+  spawn2.set("solid", sf::Json(true));
+  sf::Json second = sg.spawn_3d_model(spawn2);
+  CHECK(second.at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  CHECK(payload.at("scene_graph").at("children").items().size() == 2);
+  CHECK(payload.at("retired_sgids").items().empty());
+  const sf::Json& xf2 = sg_child(payload, 1);
+  CHECK(xf2.at("properties").at("rotation").items().size() == 4);
+  CHECK(std::fabs(xf2.at("properties").at("rotation").items()[0].as_number() - 0.707106781) < 1e-5);
+  CHECK(xf2.at("children").items()[0].at("properties").at("color").as_string() == "#38bdf8");
+  CHECK(xf2.at("children").items()[0].at("properties").at("solid").as_bool());
+
+  sf::Json upd = sf::Json::object();
+  upd.set("id", sf::Json("cube-a"));
+  upd.set("x", sf::Json(0.5));
+  upd.set("y", sf::Json(1.1));
+  upd.set("z", sf::Json(-0.4));
+  sf::Json euler = sf::Json::array();
+  euler.push(sf::Json(0.0));
+  euler.push(sf::Json(90.0));
+  euler.push(sf::Json(0.0));
+  upd.set("euler_deg", std::move(euler));
+  sf::Json updated = sg.update_3d_model(upd);
+  CHECK(updated.at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  CHECK(payload.at("scene_graph").at("children").items().size() == 2);
+  const sf::Json& xf_up = sg_child(payload, 0);
+  CHECK(xf_up.at("properties").at("sgid").as_int() == 910002);  // in-place, same sgid
+  CHECK(std::fabs(xf_up.at("properties").at("translation").items()[0].as_number() - 0.5) < 1e-5);
+  CHECK(xf_up.at("properties").at("rotation").items().size() == 4);
+  CHECK(std::fabs(xf_up.at("properties").at("rotation").items()[1].as_number()) < 1e-3);
+  CHECK(std::fabs(xf_up.at("properties").at("rotation").items()[2].as_number() - 0.7071) < 1e-3);
+
+  const int sphere_xf = sg_child(payload, 1).at("properties").at("sgid").as_int();
+  const int sphere_rm = sg_child(payload, 1).at("children").items()[0].at("properties").at("sgid").as_int();
+  sf::Json removed = sg.remove_3d_model(second.at("id").as_string());
+  CHECK(removed.at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  CHECK(payload.at("scene_graph").at("children").items().size() == 1);
+  CHECK(payload.at("retired_sgids").items().size() == 2);
+  CHECK(payload.at("retired_sgids").items()[0].as_int() == sphere_xf);
+  CHECK(payload.at("retired_sgids").items()[1].as_int() == sphere_rm);
+
+  sf::Json spawn3 = sf::Json::object();
+  spawn3.set("source", sf::Json("arrow"));
+  spawn3.set("x", sf::Json(0.0));
+  spawn3.set("y", sf::Json(1.0));
+  spawn3.set("z", sf::Json(-1.0));
+  CHECK(sg.spawn_3d_model(spawn3).at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  CHECK(payload.at("retired_sgids").items().empty());  // consumed on previous push
+  CHECK(payload.at("scene_graph").at("children").items().size() == 2);
+
+  sf::Json escaped = sf::Json::object();
+  escaped.set("id", sf::Json("quoted"));
+  escaped.set("source", sf::Json("/tmp/models/foo\"bar\\baz.obj"));
+  escaped.set("x", sf::Json(0.0));
+  escaped.set("y", sf::Json(1.0));
+  escaped.set("z", sf::Json(-1.0));
+  CHECK(sg.spawn_3d_model(escaped).at("ok").as_bool());
+  CHECK(sg.last_payload().find("foo\\\"bar\\\\baz.obj") != std::string::npos);
+
+  sf::Json listed = sg.list_models();
+  CHECK(listed.items().size() == 3);
+
+  sf::Json cleared = sg.clear_3d_models();
+  CHECK(cleared.at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  CHECK(payload.at("scene_graph").at("type").as_string() == "group");
+  CHECK(payload.at("scene_graph").at("children").items().empty());
+  CHECK(payload.at("retired_sgids").items().size() >= 6);
+  CHECK(sg.models().empty());
+
+  // Fallback: manager still tracks models when no compositor mailbox is bound.
+  sf::SceneGraphManager fallback;
+  fallback.bind_mailbox(nullptr);
+  sf::Json fb = sf::Json::object();
+  fb.set("source", sf::Json("unit_disk"));
+  CHECK(fallback.spawn_3d_model(fb).at("ok").as_bool());
+  CHECK(!fallback.last_payload().empty());
+}
+
+static void test_scenegraph_via_scene() {
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::Json spawn = sf::Json::object();
+  spawn.set("source", sf::Json("unit_cube"));
+  spawn.set("x", sf::Json(0.0));
+  spawn.set("y", sf::Json(1.3));
+  spawn.set("z", sf::Json(-0.9));
+  sf::Json scale = sf::Json::array();
+  scale.push(sf::Json(0.2));
+  scale.push(sf::Json(0.3));
+  scale.push(sf::Json(0.4));
+  spawn.set("scale", std::move(scale));
+  sf::Json spawned = scene.spawn_3d_model(spawn);
+  CHECK(spawned.at("ok").as_bool());
+  sf::Json state = scene.spatial_state();
+  CHECK(state.at("models").items().size() == 1);
+  CHECK(state.at("models").items()[0].at("source").as_string() == "unit_cube");
+  bool saw_owning = false;
+  for (const auto& o : state.at("overlays").items()) {
+    if (o.at("key").as_string() == "steam.frame.mcp.scenegraph") {
+      saw_owning = true;
+      CHECK(o.at("visible").as_bool());
+    }
+  }
+  CHECK(saw_owning);
+  CHECK(sf::is_helper_overlay_key("steam.frame.mcp.scenegraph"));
+
+  sf::Json upd = sf::Json::object();
+  upd.set("id", spawned.at("id"));
+  upd.set("wireframe", sf::Json(true));
+  CHECK(scene.update_3d_model(upd).at("ok").as_bool());
+
+  sf::Json rem = sf::Json::object();
+  rem.set("id", spawned.at("id"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+  CHECK(scene.spatial_state().at("models").items().empty());
+
+  scene.spawn_3d_model(spawn);
+  sf::Json clear_params = sf::Json::object();
+  clear_params.set("include_models", sf::Json(true));
+  sf::Json cleared = scene.clear_drawings(clear_params);
+  CHECK(cleared.at("ok").as_bool());
+  CHECK(scene.spatial_state().at("models").items().empty());
+  backend->shutdown();
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -538,6 +734,8 @@ int main() {
   test_vrchap();
   test_raster();
   test_mock_scene();
+  test_scenegraph_manager();
+  test_scenegraph_via_scene();
   test_ei_dry_run();
   if (g_fails) {
     std::fprintf(stderr, "%d checks failed\n", g_fails);

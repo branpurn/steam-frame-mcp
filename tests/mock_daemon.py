@@ -17,6 +17,7 @@ class MockDaemon:
         self._thread: threading.Thread | None = None
         self.cursor = {"x": 0.0, "y": 1.4, "z": -1.0, "visible": False, "alpha": 0.0, "status": ""}
         self.drawings: dict[str, dict[str, Any]] = {}
+        self.models: dict[str, dict[str, Any]] = {}
         self.glides: list[dict[str, Any]] = []
 
     def start(self) -> None:
@@ -160,6 +161,7 @@ class MockDaemon:
                 ],
                 "cursor": dict(self.cursor),
                 "drawings": list(self.drawings.values()),
+                "models": list(self.models.values()),
             }
         elif method == "cursor_glide":
             status = str(params.get("status") or params.get("label") or "")
@@ -215,15 +217,76 @@ class MockDaemon:
             kind = params.get("kind", "cube")
             self.drawings[drawing_id] = {"id": drawing_id, "kind": kind, "position": pos}
             result = {"ok": True, "id": drawing_id, "kind": kind, "position": pos}
+        elif method == "spawn_3d_model":
+            model_id = str(params.get("id") or f"model-{len(self.models) + 1}")
+            scale = params.get("scale", 0.2)
+            if isinstance(scale, (int, float)):
+                scale_v = [float(scale), float(scale), float(scale)]
+            else:
+                scale_v = [float(v) for v in scale]
+            rotation = params.get("rotation") or [1.0, 0.0, 0.0, 0.0]
+            model = {
+                "id": model_id,
+                "source": params.get("source", "unit_cube"),
+                "x": float(params.get("x", 0.0)),
+                "y": float(params.get("y", 1.4)),
+                "z": float(params.get("z", -1.0)),
+                "scale": scale_v,
+                "rotation": list(rotation),
+                "solid": bool(params.get("solid", False)),
+                "opacity": float(params.get("opacity", 1.0)),
+                "wireframe": bool(params.get("wireframe", False)),
+            }
+            if params.get("color"):
+                model["color"] = params["color"]
+            self.models[model_id] = model
+            result = {"ok": True, "id": model_id, "model": model, "published": True}
+        elif method == "update_3d_model":
+            model_id = str(params.get("id") or "")
+            model = self.models.get(model_id)
+            if not model:
+                result = {"ok": False, "error": "unknown model id"}
+            else:
+                for key in ("x", "y", "z", "source", "solid", "opacity", "wireframe", "color"):
+                    if key in params:
+                        model[key] = params[key]
+                if "scale" in params:
+                    scale = params["scale"]
+                    model["scale"] = (
+                        [float(scale)] * 3
+                        if isinstance(scale, (int, float))
+                        else [float(v) for v in scale]
+                    )
+                if "rotation" in params:
+                    model["rotation"] = list(params["rotation"])
+                result = {"ok": True, "id": model_id, "model": model}
+        elif method == "remove_3d_model":
+            model_id = str(params.get("id") or "")
+            existed = model_id in self.models
+            self.models.pop(model_id, None)
+            result = {"ok": existed, "id": model_id, "removed": existed}
+        elif method == "clear_3d_models":
+            self.models.clear()
+            result = {"ok": True, "cleared": True}
         elif method == "clear_drawings":
             drawing_id = params.get("id")
+            include_models = params.get("include_models", True)
             if drawing_id:
                 self.drawings.pop(drawing_id, None)
                 cleared = [drawing_id]
+                models_cleared: list[str] = []
             else:
                 cleared = list(self.drawings)
                 self.drawings.clear()
-            result = {"ok": True, "cleared": cleared}
+                models_cleared = list(self.models) if include_models else []
+                if include_models:
+                    self.models.clear()
+            result = {
+                "ok": True,
+                "cleared": cleared,
+                "cleared_models": models_cleared,
+                "include_models": include_models,
+            }
         else:
             return {
                 "jsonrpc": "2.0",

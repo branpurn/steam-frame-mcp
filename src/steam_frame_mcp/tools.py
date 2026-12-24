@@ -9,6 +9,7 @@ from steam_frame_mcp.capture import capture_screen as capture_screen_impl
 from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
 from steam_frame_mcp.health import health_check as health_check_impl
 from steam_frame_mcp.input_ei import input_action as input_action_impl
+from steam_frame_mcp.model_convert import resolve_model_source
 from steam_frame_mcp.parsers import parse_vrcmd_overlays
 from steam_frame_mcp.runtime import run_cmd, vrcmd_path
 from steam_frame_mcp.spatial import (
@@ -52,6 +53,10 @@ def _is_cursor_overlay(key: str) -> bool:
     return key == "steam.frame.mcp.cursor" or ".cursor." in key or key.endswith(".cursor")
 
 
+def _is_helper_overlay(key: str) -> bool:
+    return _is_cursor_overlay(key) or key == "steam.frame.mcp.scenegraph"
+
+
 def _spatial_from_state(
     state: dict[str, Any],
 ) -> tuple[Vec3, list[Panel], Chaperone, list | None]:
@@ -65,7 +70,7 @@ def _spatial_from_state(
         if not overlay.get("visible", True):
             continue
         key = str(overlay.get("key", ""))
-        if _is_cursor_overlay(key):
+        if _is_helper_overlay(key):
             continue
         pose = (overlay.get("pose") or {}).get("position") or {}
         default_width = 0.45 if "callout" in key else 0.28 if "object" in key else 1.0
@@ -84,7 +89,7 @@ def _spatial_from_state(
     for drawing in state.get("drawings") or []:
         drawing_id = str(drawing.get("id") or "")
         key = str(drawing.get("overlay_key") or (f"steam.frame.mcp.{drawing_id}" if drawing_id else ""))
-        if not key or key in seen or _is_cursor_overlay(key):
+        if not key or key in seen or _is_helper_overlay(key):
             continue
         pose = drawing.get("position") or {}
         kind = str(drawing.get("kind") or "callout")
@@ -98,6 +103,28 @@ def _spatial_from_state(
                     float(pose.get("z", 0)),
                 ),
                 width_m=float(drawing.get("width_m") or default_width),
+            )
+        )
+        seen.add(key)
+    for model in state.get("models") or []:
+        model_id = str(model.get("id") or "")
+        key = f"steam.frame.mcp.model.{model_id}" if model_id else ""
+        if not key or key in seen:
+            continue
+        scale = model.get("scale")
+        if isinstance(scale, (list, tuple)) and scale:
+            width = max(float(v) for v in scale)
+        else:
+            width = float(scale or 0.2)
+        panels.append(
+            Panel(
+                key=key,
+                position=Vec3(
+                    float(model.get("x", 0)),
+                    float(model.get("y", 0)),
+                    float(model.get("z", 0)),
+                ),
+                width_m=width,
             )
         )
         seen.add(key)
@@ -412,14 +439,96 @@ def draw_3d_object(
     return result
 
 
-def clear_drawings(drawing_id: str | None = None, move_cursor: bool = True) -> dict[str, Any]:
+def spawn_3d_model(
+    source: str,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    scale: float | list[float] = 0.2,
+    rotation: list[float] | None = None,
+    euler_deg: list[float] | None = None,
+    color: str | None = None,
+    solid: bool = False,
+    opacity: float = 1.0,
+    wireframe: bool = False,
+    model_id: str | None = None,
+    auto_stage: bool = True,
+    move_cursor: bool = True,
+) -> dict[str, Any]:
+    resolved = resolve_model_source(source)
+    if not resolved.get("ok"):
+        return {"ok": False, "error": resolved.get("error", "invalid source"), "source": source}
+
+    params: dict[str, Any] = {
+        "source": resolved["source"],
+        "scale": scale,
+        "solid": solid,
+        "opacity": opacity,
+        "wireframe": wireframe,
+    }
+    if model_id:
+        params["id"] = model_id
+    if color:
+        params["color"] = color
+    if rotation is not None:
+        params["rotation"] = list(rotation)
+    if euler_deg is not None:
+        params["euler_deg"] = list(euler_deg)
+
+    staged = False
+    explicit = x is not None and y is not None and z is not None
+    if explicit:
+        params.update({"x": x, "y": y, "z": z})
+    elif auto_stage:
+        state = _daemon_call("get_spatial_state")
+        if "error" not in state:
+            hmd, panels, chaperone, hmd_matrix = _spatial_from_state(state)
+            staged_pt = cursor_first_sequence(None, hmd, panels, chaperone, hmd_matrix)
+            params.update(staged_pt.point.as_dict())
+            staged = True
+        else:
+            params.update({"x": 0.0, "y": 1.4, "z": -1.0})
+    else:
+        params.update({"x": 0.0, "y": 1.4, "z": -1.0})
+
+    avatar = None
+    if move_cursor:
+        point = Vec3(float(params["x"]), float(params["y"]), float(params["z"]))
+        avatar = _avatar_glide(CURSOR_STATUS["spawn"], move_cursor=True, point=point)
+
+    result = _daemon_call("spawn_3d_model", params)
+    result.setdefault("sequence", ["cursor_glide", "spawn"] if move_cursor else ["spawn"])
+    result["move_cursor"] = move_cursor
+    result["converted"] = bool(resolved.get("converted"))
+    result["source"] = resolved["source"]
+    result["staged"] = staged
+    if avatar:
+        result["cursor"] = avatar
+    return result
+
+
+def remove_3d_model(model_id: str, move_cursor: bool = True) -> dict[str, Any]:
+    avatar = _avatar_glide(CURSOR_STATUS["clear"], move_cursor=move_cursor)
+    result = _daemon_call("remove_3d_model", {"id": model_id})
+    result["move_cursor"] = move_cursor
+    if avatar:
+        result["cursor"] = avatar
+    return result
+
+
+def clear_drawings(
+    drawing_id: str | None = None,
+    move_cursor: bool = True,
+    include_models: bool = True,
+) -> dict[str, Any]:
     overlay_key = f"steam.frame.mcp.{drawing_id}" if drawing_id else None
     avatar = _avatar_glide(CURSOR_STATUS["clear"], move_cursor=move_cursor, overlay_key=overlay_key)
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = {"include_models": bool(include_models and not drawing_id)}
     if drawing_id:
         params["id"] = drawing_id
     result = _daemon_call("clear_drawings", params)
     result["move_cursor"] = move_cursor
+    result["include_models"] = params["include_models"]
     if avatar:
         result["cursor"] = avatar
     return result

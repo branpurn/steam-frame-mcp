@@ -112,7 +112,23 @@ int main(int argc, char** argv) {
     return fail("draw_callout");
   }
 
-  reply = rpc(sock, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"clear_drawings\",\"params\":{}}");
+  reply = rpc(sock,
+              "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"spawn_3d_model\",\"params\":{"
+              "\"source\":\"unit_cube\",\"x\":0.1,\"y\":1.2,\"z\":-0.8,\"scale\":0.2}}");
+  sf::Json spawned = sf::Json::parse(reply, &err);
+  if (!spawned.at("result").at("ok").as_bool()) {
+    stop();
+    return fail("spawn_3d_model");
+  }
+
+  reply = rpc(sock, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"get_spatial_state\",\"params\":{}}");
+  sf::Json with_model = sf::Json::parse(reply, &err);
+  if (with_model.at("result").at("models").items().empty()) {
+    stop();
+    return fail("expected models in spatial state");
+  }
+
+  reply = rpc(sock, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"clear_drawings\",\"params\":{}}");
   stop();
   std::printf("rpc smoke passed\n");
   return 0;

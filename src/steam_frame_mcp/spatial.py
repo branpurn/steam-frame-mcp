@@ -256,6 +256,7 @@ CURSOR_STATUS = {
     "key": "typing",
     "type_text": "typing",
     "draw": "drawing",
+    "spawn": "spawning 3D",
     "clear": "clearing",
 }
 

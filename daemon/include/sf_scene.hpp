@@ -1,5 +1,6 @@
 #pragma once
 
+#include "scenegraph.hpp"
 #include "sf_json.hpp"
 #include "sf_spatial.hpp"
 #include "sf_vr.hpp"
@@ -25,6 +26,16 @@ class Scene {
   Json draw_3d_object(const Json& params);
   Json clear_drawings(const Json& params);
   Json stage_point(const Json& params);
+  Json spawn_3d_model(const Json& params);
+  Json update_3d_model(const Json& params);
+  Json remove_3d_model(const Json& params);
+  Json clear_3d_models(const Json& params);
+  Json list_3d_models() const;
+
+  void bind_scenegraph_mailbox(IVRMailbox* mailbox);
+  void shutdown_scenegraph();
+  SceneGraphManager& scenegraph() { return scenegraph_; }
+  const SceneGraphManager& scenegraph() const { return scenegraph_; }
 
   void tick();
 
@@ -71,6 +82,7 @@ class Scene {
   std::chrono::steady_clock::time_point last_activity_{};
   std::map<std::string, Drawing> drawings_;
   int next_id_ = 1;
+  SceneGraphManager scenegraph_;
 };
 
 }  // namespace sf

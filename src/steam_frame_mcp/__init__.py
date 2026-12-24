@@ -1,3 +1,3 @@
 """Vanilla Steam Frame MCP: host-native spatial tools for stock Steam Frame."""
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"

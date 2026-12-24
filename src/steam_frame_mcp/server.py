@@ -1,4 +1,4 @@
-"""FastMCP server exposing the v0.1.2 Steam Frame tool surface."""
+"""FastMCP server exposing the v0.1.4 Steam Frame tool surface."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ mcp = FastMCP(
     "steam-frame-mcp",
     instructions=(
         "Host-native Steam Frame spatial tools. Reads SteamVR poses, controller lasers, "
-        "and overlays; launches floating X11 apps on DISPLAY=:0; and drives on-demand "
-        "Gamescope input. The Grok cursor is the agent avatar on mutating actions."
+        "and overlays; launches floating X11 apps on DISPLAY=:0; drives on-demand "
+        "Gamescope input; and spawns native 3D meshes via IVRMailbox_002 SceneGraph. "
+        "The Grok cursor is the agent avatar on mutating actions."
     ),
 )
 
@@ -171,9 +172,57 @@ def draw_3d_object(
 
 
 @mcp.tool
-def clear_drawings(drawing_id: str | None = None, move_cursor: bool = True) -> dict[str, Any]:
-    """Clear one drawing by id, or all MCP drawings when id is omitted."""
-    return tools.clear_drawings(drawing_id=drawing_id, move_cursor=move_cursor)
+def spawn_3d_model(
+    source: str,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    scale: float | list[float] = 0.2,
+    rotation: list[float] | None = None,
+    euler_deg: list[float] | None = None,
+    color: str | None = None,
+    solid: bool = False,
+    opacity: float = 1.0,
+    wireframe: bool = False,
+    model_id: str | None = None,
+    auto_stage: bool = True,
+    move_cursor: bool = True,
+) -> dict[str, Any]:
+    """Spawn a native SteamVR SceneGraph mesh (stock name, .obj path, or .glb/.gltf)."""
+    return tools.spawn_3d_model(
+        source,
+        x=x,
+        y=y,
+        z=z,
+        scale=scale,
+        rotation=rotation,
+        euler_deg=euler_deg,
+        color=color,
+        solid=solid,
+        opacity=opacity,
+        wireframe=wireframe,
+        model_id=model_id,
+        auto_stage=auto_stage,
+        move_cursor=move_cursor,
+    )
+
+
+@mcp.tool
+def remove_3d_model(model_id: str, move_cursor: bool = True) -> dict[str, Any]:
+    """Remove a spawned native 3D model by id."""
+    return tools.remove_3d_model(model_id, move_cursor=move_cursor)
+
+
+@mcp.tool
+def clear_drawings(
+    drawing_id: str | None = None,
+    move_cursor: bool = True,
+    include_models: bool = True,
+) -> dict[str, Any]:
+    """Clear one drawing by id, or all MCP drawings and native 3D models when id is omitted."""
+    return tools.clear_drawings(
+        drawing_id=drawing_id, move_cursor=move_cursor, include_models=include_models
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:

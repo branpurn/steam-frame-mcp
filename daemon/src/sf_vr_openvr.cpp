@@ -1,6 +1,7 @@
 #include "sf_vr.hpp"
 
 #include "sf_json.hpp"
+#include "scenegraph.hpp"
 
 #include <openvr.h>
 
@@ -419,7 +420,7 @@ class OpenVrBackend : public VrBackend {
 
     std::map<std::string, bool> seen;
     for (const auto& key : overlay_keys()) {
-      if (seen[key] || is_cursor_overlay_key(key)) continue;
+      if (seen[key] || is_helper_overlay_key(key)) continue;
       seen[key] = true;
       vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
       if (vr::VROverlay()->FindOverlay(key.c_str(), &handle) != vr::VROverlayError_None) {
@@ -483,5 +484,12 @@ class OpenVrBackend : public VrBackend {
 }  // namespace
 
 std::unique_ptr<VrBackend> make_openvr_backend() { return std::make_unique<OpenVrBackend>(); }
+
+IVRMailbox* openvr_mailbox_interface() {
+  vr::EVRInitError err = vr::VRInitError_None;
+  void* iface = vr::VR_GetGenericInterface(kIVRMailboxVersion, &err);
+  if (!iface || err != vr::VRInitError_None) return nullptr;
+  return reinterpret_cast<IVRMailbox*>(iface);
+}
 
 }  // namespace sf

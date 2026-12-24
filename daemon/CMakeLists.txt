@@ -44,14 +44,18 @@ set(SF_CORE_SOURCES
   src/sf_vr_mock.cpp
   src/sf_scene.cpp
   src/sf_rpc.cpp
+  src/scenegraph.cpp
 )
 
 add_library(sf_core STATIC ${SF_CORE_SOURCES})
-target_include_directories(sf_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(sf_core PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(sf_core PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(frame-vr-daemon src/main.cpp)
 target_link_libraries(frame-vr-daemon PRIVATE sf_core)
+target_include_directories(frame-vr-daemon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(frame-vr-daemon PRIVATE -Wall -Wextra -Wpedantic)
 
 if(SF_MOCK_OPENVR)
@@ -76,6 +80,7 @@ if(OPENVR_INCLUDE_DIR)
   add_library(sf_openvr_compile_check OBJECT src/sf_vr_openvr.cpp)
   target_include_directories(sf_openvr_compile_check PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${OPENVR_INCLUDE_DIR})
   target_compile_options(sf_openvr_compile_check PRIVATE -Wall -Wextra -Wpedantic)
 endif()
