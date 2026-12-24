@@ -27,6 +27,7 @@ class MockDaemon:
         self.captures: list[dict[str, Any]] = []
         self.vr_captures: list[dict[str, Any]] = []
         self.surfaces: dict[str, dict[str, Any]] = {}
+        self.outline_surface_id = ""
         self.haptics: list[dict[str, Any]] = []
         self.impulses: list[dict[str, Any]] = []
 
@@ -404,19 +405,46 @@ class MockDaemon:
                 "source": "manual",
             }
             self.surfaces[surface_id] = surface
+            if bool(params.get("show_outline", True)):
+                self.outline_surface_id = surface_id
             result = {
                 "ok": True,
                 "id": surface_id,
                 "surface": surface,
                 "hand": params.get("hand", "auto"),
+                "outline_visible": self.outline_surface_id == surface_id,
             }
         elif method == "remove_surface":
             surface_id = str(params.get("surface_id") or params.get("id") or "")
             existed = surface_id in self.surfaces
             self.surfaces.pop(surface_id, None)
+            if self.outline_surface_id == surface_id:
+                self.outline_surface_id = ""
             result = {"ok": existed, "id": surface_id, "removed": existed}
         elif method == "list_surfaces":
-            result = {"ok": True, "surfaces": list(self.surfaces.values())}
+            result = {
+                "ok": True,
+                "surfaces": list(self.surfaces.values()),
+                "outline_visible": bool(self.outline_surface_id),
+                "outline_surface_id": self.outline_surface_id,
+            }
+        elif method == "show_surface_outline":
+            surface_id = str(params.get("surface_id") or params.get("id") or "")
+            if not surface_id and self.surfaces:
+                surface_id = list(self.surfaces)[-1]
+            if surface_id not in self.surfaces:
+                result = {"ok": False, "id": surface_id, "error": "unknown surface id"}
+            else:
+                if bool(params.get("visible", True)):
+                    self.outline_surface_id = surface_id
+                elif self.outline_surface_id == surface_id:
+                    self.outline_surface_id = ""
+                result = {
+                    "ok": True,
+                    "id": surface_id,
+                    "outline_visible": self.outline_surface_id == surface_id,
+                    "outline_surface_id": self.outline_surface_id,
+                }
         elif method == "apply_impulse":
             object_id = str(params.get("object_id") or params.get("id") or "")
             self.impulses.append(dict(params))

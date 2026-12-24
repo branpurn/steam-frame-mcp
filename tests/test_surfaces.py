@@ -68,3 +68,85 @@ def test_mark_list_remove_surfaces(tmp_path: Path) -> None:
     finally:
         tools.set_client(None)
         daemon.stop()
+
+
+def test_mark_surface_outline_default_and_opt_out(tmp_path: Path) -> None:
+    sock = str(tmp_path / "outline.sock")
+    daemon = MockDaemon(sock)
+    daemon.start()
+    tools.set_client(DaemonClient(socket_path=sock))
+    try:
+        marked = tools.mark_surface("desk", hand="right")
+        assert marked["ok"] is True
+        assert marked["outline_visible"] is True
+        assert tools.list_surfaces()["outline_surface_id"] == marked["id"]
+
+        quiet = tools.mark_surface("quiet", hand="right", show_outline=False)
+        assert quiet["ok"] is True
+        assert quiet["outline_visible"] is False
+
+        shown = tools.show_surface_outline(quiet["id"])
+        assert shown["ok"] is True
+        assert shown["outline_visible"] is True
+        hidden = tools.show_surface_outline(quiet["id"], visible=False)
+        assert hidden["ok"] is True
+        assert hidden["outline_visible"] is False
+        assert tools.show_surface_outline("missing")["ok"] is False
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_native_passive_detection_is_silent(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import time
+
+    daemon_bin = Path(__file__).resolve().parents[1] / "daemon" / "build" / "frame-vr-daemon"
+    if not daemon_bin.exists():
+        import pytest
+
+        pytest.skip("native daemon not built")
+    sock = str(tmp_path / "resting.sock")
+    env = dict(os.environ)
+    env["SF_MOCK_RESTING_RIGHT"] = "1"
+    env["STEAM_FRAME_MCP_CONFIG_DIR"] = str(tmp_path / "cfg")
+    proc = subprocess.Popen(
+        [str(daemon_bin), "--mock", "--socket", sock],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    client = DaemonClient(socket_path=sock, timeout_s=2.0)
+    try:
+        deadline = time.time() + 3.0
+        while True:
+            try:
+                client.ping()
+                break
+            except Exception:
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.05)
+        listed: dict = {}
+        deadline = time.time() + 6.0
+        while time.time() < deadline:
+            listed = client.call("list_surfaces")
+            if listed.get("surfaces"):
+                break
+            time.sleep(0.1)
+        assert len(listed["surfaces"]) == 1
+        assert listed["surfaces"][0]["source"] == "resting"
+        assert listed["outline_visible"] is False
+        state = client.call("get_spatial_state")
+        assert state["surface_outline_visible"] is False
+
+        shown = client.call(
+            "show_surface_outline", {"surface_id": listed["surfaces"][0]["id"]}
+        )
+        assert shown["ok"] is True
+        assert shown["outline_visible"] is True
+        assert client.call("get_spatial_state")["surface_outline_visible"] is True
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)

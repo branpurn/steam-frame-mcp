@@ -136,6 +136,9 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "list_surfaces") {
     return json_rpc_result(id, scene_->list_surfaces());
   }
+  if (method == "show_surface_outline") {
+    return json_rpc_result(id, scene_->show_surface_outline_for(params));
+  }
   if (method == "apply_impulse") {
     return json_rpc_result(id, scene_->apply_impulse(params));
   }

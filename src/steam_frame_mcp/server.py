@@ -287,11 +287,30 @@ def mark_surface(
     width_m: float = 0.8,
     depth_m: float = 0.5,
     y_offset_m: float = 0.035,
+    show_outline: bool = True,
 ) -> dict[str, Any]:
-    """Register a horizontal tabletop surface at the pointing controller."""
+    """Register a horizontal tabletop surface at the pointing controller.
+
+    Shows the wireframe outline and 4 draggable corner handles unless
+    show_outline is false. Surfaces found by passive resting-controller
+    detection are registered silently without any outline.
+    """
     return tools.mark_surface(
-        name, hand=hand, width_m=width_m, depth_m=depth_m, y_offset_m=y_offset_m
+        name,
+        hand=hand,
+        width_m=width_m,
+        depth_m=depth_m,
+        y_offset_m=y_offset_m,
+        show_outline=show_outline,
     )
+
+
+@mcp.tool
+def show_surface_outline(surface_id: str = "", visible: bool = True) -> dict[str, Any]:
+    """Show (or hide with visible=false) the wireframe outline and 4 draggable corner
+    handles for a registered surface, e.g. one found silently by resting detection.
+    Defaults to the most recently registered surface when surface_id is empty."""
+    return tools.show_surface_outline(surface_id, visible=visible)
 
 
 @mcp.tool

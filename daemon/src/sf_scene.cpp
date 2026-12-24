@@ -247,6 +247,8 @@ Json Scene::spatial_state() {
   r.set("drawings", std::move(drawings));
   r.set("models", scenegraph_.list_models());
   r.set("surfaces", surfaces_.to_json());
+  r.set("surface_outline_visible", Json(outline_.visible));
+  r.set("surface_outline_id", Json(outline_.surface_id));
   return r;
 }
 
@@ -797,6 +799,13 @@ ControllerSample Scene::pick_hand(const std::string& role) const {
 
 void Scene::persist_surfaces() { surfaces_.save_default(); }
 
+// Explicit corner-handle edit promotes a passive session-only surface to persisted.
+void Scene::promote_surface(Surface* surface) {
+  if (!surface || !surface_is_passive(*surface)) return;
+  surface->persistent = true;
+  surface->source = "manual";
+}
+
 void Scene::show_surface_outline(const Surface& surface, float fade_after_s) {
   outline_.surface_id = surface.id;
   outline_.visible = true;
@@ -880,6 +889,34 @@ Json Scene::list_surfaces() const {
   Json r = Json::object();
   r.set("ok", Json(true));
   r.set("surfaces", surfaces_.to_json());
+  r.set("outline_visible", Json(outline_.visible));
+  r.set("outline_surface_id", Json(outline_.surface_id));
+  return r;
+}
+
+Json Scene::show_surface_outline_for(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  std::string id = params.at("surface_id").as_string(params.at("id").as_string());
+  const bool visible = params.at("visible").as_bool(true);
+  Json r = Json::object();
+  if (id.empty() && !surfaces_.surfaces().empty()) id = surfaces_.surfaces().back().id;
+  Surface* surface = id.empty() ? nullptr : surfaces_.find(id);
+  if (!surface) {
+    r.set("ok", Json(false));
+    r.set("id", Json(id));
+    r.set("error", Json(id.empty() ? "no surfaces registered" : "unknown surface id"));
+    r.set("outline_visible", Json(outline_.visible));
+    return r;
+  }
+  if (visible) {
+    show_surface_outline(*surface, kOutlineFadeUntouchedS);
+  } else if (outline_.surface_id == id) {
+    hide_surface_outline();
+  }
+  r.set("ok", Json(true));
+  r.set("id", Json(id));
+  r.set("outline_visible", Json(outline_.visible && outline_.surface_id == id));
+  r.set("outline_surface_id", Json(outline_.surface_id));
   return r;
 }
 
@@ -926,10 +963,12 @@ Json Scene::mark_surface(const Json& params) {
   if (params.has("yaw_rad")) s.yaw_rad = static_cast<float>(params.at("yaw_rad").as_number(s.yaw_rad));
   Surface added = surfaces_.add(s);
   persist_surfaces();
-  show_surface_outline(added, kOutlineFadeUntouchedS);
+  const bool show_outline = params.at("show_outline").as_bool(true);
+  if (show_outline) show_surface_outline(added, kOutlineFadeUntouchedS);
   Json r = Json::object();
   r.set("ok", Json(true));
   r.set("surface", surface_json(added));
+  r.set("outline_visible", Json(outline_.visible && outline_.surface_id == added.id));
   r.set("id", Json(added.id));
   r.set("hand", Json(c.role));
   return r;
@@ -1068,9 +1107,21 @@ void Scene::tick_resting(float dt) {
     s.depth_m = kDefaultSurfaceDepthM;
     s.yaw_rad = surface_yaw_from_sample(sample);
     s.source = "resting";
-    Surface added = surfaces_.add(s);
-    persist_surfaces();
-    show_surface_outline(added, kOutlineFadeUntouchedS);
+    s.persistent = false;
+    // Passive resting detection stays silent and session-only: register in memory,
+    // no outline, never written to surfaces.json. Capped at kMaxPassiveSurfaces.
+    surfaces_.add(s);
+    for (const auto& evicted : surfaces_.cap_passive(kMaxPassiveSurfaces)) {
+      if (outline_.surface_id == evicted) hide_surface_outline();
+    }
+  }
+}
+
+void Scene::poll_playspace_reset() {
+  if (!backend_->poll_playspace_reset()) return;
+  const auto removed = surfaces_.clear_passive();
+  for (const auto& id : removed) {
+    if (outline_.surface_id == id) hide_surface_outline();
   }
 }
 
@@ -1094,6 +1145,7 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
         plane.y = surface->center.y;
       }
       *surface = resize_surface_corner(*surface, outline_.drag_corner, plane);
+      promote_surface(surface);
       persist_surfaces();
       outline_.age_s = 0.f;
       outline_.opacity = 1.f;
@@ -1113,6 +1165,7 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
         plane.y = surface->center.y;
       }
       *surface = resize_surface_corner(*surface, hit, plane);
+      promote_surface(surface);
       persist_surfaces();
       upsert_outline_models(*surface, outline_.opacity);
     }
@@ -1216,6 +1269,7 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
     backend_->set_overlay_transform(kv.second.overlay_key, m, &err);
   }
   const auto controllers = backend_->controllers();
+  poll_playspace_reset();
   tick_resting(dt);
   tick_outline(dt, controllers);
   tick_physics(dt, controllers);

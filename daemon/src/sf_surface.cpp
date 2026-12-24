@@ -145,6 +145,7 @@ Json surface_json(const Surface& s) {
   o.set("depth_m", jnum(s.depth_m));
   o.set("yaw_rad", jnum(s.yaw_rad));
   o.set("source", Json(s.source));
+  o.set("persistent", Json(!surface_is_passive(s)));
   return o;
 }
 
@@ -166,6 +167,7 @@ bool parse_surface(const Json& j, Surface* out) {
   s.depth_m = static_cast<float>(j.at("depth_m").as_number(kDefaultSurfaceDepthM));
   s.yaw_rad = static_cast<float>(j.at("yaw_rad").as_number(0.0));
   s.source = j.at("source").as_string("manual");
+  s.persistent = j.at("persistent").as_bool(true);
   if (s.width_m < kMinSurfaceSizeM) s.width_m = kMinSurfaceSizeM;
   if (s.depth_m < kMinSurfaceSizeM) s.depth_m = kMinSurfaceSizeM;
   *out = s;
@@ -235,6 +237,37 @@ Json SurfaceRegistry::to_json() const {
   return arr;
 }
 
+int SurfaceRegistry::passive_count() const {
+  int n = 0;
+  for (const auto& s : surfaces_) {
+    if (surface_is_passive(s)) ++n;
+  }
+  return n;
+}
+
+std::vector<std::string> SurfaceRegistry::cap_passive(int max_passive) {
+  std::vector<std::string> evicted;
+  while (passive_count() > max_passive) {
+    auto it = std::find_if(surfaces_.begin(), surfaces_.end(),
+                           [](const Surface& s) { return surface_is_passive(s); });
+    if (it == surfaces_.end()) break;
+    evicted.push_back(it->id);
+    surfaces_.erase(it);
+  }
+  return evicted;
+}
+
+std::vector<std::string> SurfaceRegistry::clear_passive() {
+  std::vector<std::string> removed;
+  for (const auto& s : surfaces_) {
+    if (surface_is_passive(s)) removed.push_back(s.id);
+  }
+  surfaces_.erase(std::remove_if(surfaces_.begin(), surfaces_.end(),
+                                 [](const Surface& s) { return surface_is_passive(s); }),
+                  surfaces_.end());
+  return removed;
+}
+
 bool SurfaceRegistry::load(const std::string& path, std::string* error) {
   std::ifstream in(path);
   if (!in) {
@@ -258,7 +291,10 @@ bool SurfaceRegistry::load(const std::string& path, std::string* error) {
   next_id_ = 1;
   for (const auto& item : arr.items()) {
     Surface s;
-    if (parse_surface(item, &s)) add(s);
+    if (!parse_surface(item, &s)) continue;
+    // Passive resting surfaces are session-only; ignore any left on disk by older builds.
+    if (surface_is_passive(s)) continue;
+    add(s);
   }
   return true;
 }
@@ -268,7 +304,12 @@ bool SurfaceRegistry::save(const std::string& path, std::string* error) const {
   std::error_code ec;
   if (!p.parent_path().empty()) std::filesystem::create_directories(p.parent_path(), ec);
   Json root = Json::object();
-  root.set("surfaces", to_json());
+  Json persisted = Json::array();
+  for (const auto& s : surfaces_) {
+    if (surface_is_passive(s)) continue;  // session-only
+    persisted.push(surface_json(s));
+  }
+  root.set("surfaces", std::move(persisted));
   const std::string tmp = path + ".tmp";
   {
     std::ofstream out(tmp);

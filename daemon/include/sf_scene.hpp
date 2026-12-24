@@ -39,6 +39,7 @@ class Scene {
   Json mark_surface(const Json& params);
   Json remove_surface(const Json& params);
   Json list_surfaces() const;
+  Json show_surface_outline_for(const Json& params);
   Json apply_impulse(const Json& params);
   Json set_object_physics(const Json& params);
 
@@ -77,6 +78,8 @@ class Scene {
   Json hit_json(const OverlayHit& hit) const;
   void tick_locked(float dt, const std::chrono::steady_clock::time_point& now);
   void tick_resting(float dt);
+  void poll_playspace_reset();
+  void promote_surface(Surface* surface);
   void tick_outline(float dt, const std::vector<ControllerSample>& controllers);
   void tick_physics(float dt, const std::vector<ControllerSample>& controllers);
   void show_surface_outline(const Surface& surface, float fade_after_s);

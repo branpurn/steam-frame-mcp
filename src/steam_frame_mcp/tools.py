@@ -612,6 +612,7 @@ def mark_surface(
     width_m: float = 0.8,
     depth_m: float = 0.5,
     y_offset_m: float = 0.035,
+    show_outline: bool = True,
 ) -> dict[str, Any]:
     return _daemon_call(
         "mark_surface",
@@ -621,7 +622,14 @@ def mark_surface(
             "width_m": width_m,
             "depth_m": depth_m,
             "y_offset_m": y_offset_m,
+            "show_outline": show_outline,
         },
+    )
+
+
+def show_surface_outline(surface_id: str = "", visible: bool = True) -> dict[str, Any]:
+    return _daemon_call(
+        "show_surface_outline", {"surface_id": surface_id, "visible": visible}
     )
 
 

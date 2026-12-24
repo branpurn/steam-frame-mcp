@@ -639,6 +639,22 @@ class OpenVrBackend : public VrBackend {
     return true;
   }
 
+  bool poll_playspace_reset() override {
+    if (!vr::VRSystem()) return false;
+    bool reset = false;
+    vr::VREvent_t ev{};
+    // Note: the daemon owns this OpenVR client connection, so consuming its event
+    // queue here does not affect SteamVR or other clients.
+    for (int i = 0; i < 64 && vr::VRSystem()->PollNextEvent(&ev, sizeof(ev)); ++i) {
+      if (ev.eventType == vr::VREvent_SeatedZeroPoseReset ||
+          ev.eventType == vr::VREvent_ChaperoneUniverseHasChanged ||
+          ev.eventType == vr::VREvent_ChaperoneDataHasChanged) {
+        reset = true;
+      }
+    }
+    return reset;
+  }
+
   bool ready_ = false;
   std::mutex mu_;
   std::map<std::string, vr::VROverlayHandle_t> handles_;

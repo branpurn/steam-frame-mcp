@@ -34,7 +34,15 @@ struct Surface {
   float depth_m = kDefaultSurfaceDepthM;
   float yaw_rad = 0.f;
   std::string source = "manual";  // resting | manual
+  // Passive resting surfaces are session-only (never written to surfaces.json).
+  bool persistent = true;
 };
+
+constexpr int kMaxPassiveSurfaces = 4;
+
+inline bool surface_is_passive(const Surface& s) {
+  return !s.persistent || s.source == "resting" || s.source == "passive";
+}
 
 struct RestingSample {
   std::string role;
@@ -96,6 +104,11 @@ class SurfaceRegistry {
   Surface add(Surface s);
   bool remove(const std::string& id);
   Json to_json() const;
+  int passive_count() const;
+  // Evict oldest passive surfaces until at most max_passive remain. Returns evicted ids.
+  std::vector<std::string> cap_passive(int max_passive = kMaxPassiveSurfaces);
+  // Drop all passive (session-only) surfaces. Returns removed ids.
+  std::vector<std::string> clear_passive();
 
  private:
   std::string next_id();

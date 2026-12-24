@@ -2,6 +2,7 @@
 
 #include "sf_png.hpp"
 
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -44,8 +45,38 @@ OverlayQuad quad_from_sample(const OverlaySample& o) {
 
 class MockBackend : public VrBackend {
  public:
+  bool poll_playspace_reset() override {
+    const bool v = playspace_reset_;
+    playspace_reset_ = false;
+    return v;
+  }
+  void queue_playspace_reset() { playspace_reset_ = true; }
+
   bool init(std::string* error) override {
     (void)error;
+    // Test hook (mock backend only): place the right controller resting on a
+    // tabletop so passive surface detection can be exercised over RPC.
+    if (const char* env = std::getenv("SF_MOCK_RESTING_RIGHT")) {
+      if (env[0] == '1') {
+        ControllerSample left;
+        left.role = "left";
+        left.connected = true;
+        left.pose = make_pose({-0.1f, 1.4f, -0.2f});
+        left.origin = left.pose.position;
+        left.direction = controller_forward(left.pose.matrix);
+        left.trigger = true;
+        left.trigger_value = 1.f;
+        ControllerSample right;
+        right.role = "right";
+        right.connected = true;
+        right.pose = make_pose({0.6f, 0.85f, -0.7f});
+        right.origin = right.pose.position;
+        right.direction = controller_forward(right.pose.matrix);
+        right.trigger = false;
+        right.trigger_value = 0.f;
+        set_controllers({left, right});
+      }
+    }
     ready_ = true;
     return true;
   }
@@ -300,6 +331,7 @@ class MockBackend : public VrBackend {
   bool ready_ = false;
   mutable std::mutex mu_;
   std::map<std::string, Overlay> overlays_;
+  bool playspace_reset_ = false;
   bool controllers_override_ = false;
   std::vector<ControllerSample> controllers_custom_;
   PoseSample hmd_override_{};
@@ -339,4 +371,13 @@ unsigned short mock_haptic_duration_us(VrBackend* backend) {
   return mock ? mock->haptic_duration_us() : 0;
 }
 
+}  // namespace sf
+
+namespace sf {
+bool mock_queue_playspace_reset(VrBackend* backend) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  if (!mock) return false;
+  mock->queue_playspace_reset();
+  return true;
+}
 }  // namespace sf

@@ -1,3 +1,5 @@
+#include <fstream>
+#include <sstream>
 #include "scenegraph.hpp"
 #include "sf_json.hpp"
 #include "sf_math.hpp"
@@ -999,9 +1001,179 @@ static void test_resting_surface_detection() {
   CHECK(scene.list_surfaces().at("surfaces").items().size() == 1);
   sf::Json spatial = scene.spatial_state();
   CHECK(spatial.at("surfaces").items().size() == 1);
+  // Passive resting detection must stay silent: no outline / corner handles.
+  CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
+  CHECK(scene.list_surfaces().at("outline_surface_id").as_string("x").empty());
+  CHECK(!spatial.at("surface_outline_visible").as_bool(true));
+  // Explicit request shows the outline for the silently detected surface.
+  const std::string resting_id = listed.at("surfaces").items()[0].at("id").as_string();
+  sf::Json show = sf::Json::object();
+  show.set("surface_id", sf::Json(resting_id));
+  sf::Json shown = scene.show_surface_outline_for(show);
+  CHECK(shown.at("ok").as_bool());
+  CHECK(shown.at("outline_visible").as_bool());
+  CHECK(scene.spatial_state().at("surface_outline_visible").as_bool());
+  CHECK(scene.spatial_state().at("surface_outline_id").as_string() == resting_id);
+  sf::Json hide = sf::Json::object();
+  hide.set("surface_id", sf::Json(resting_id));
+  hide.set("visible", sf::Json(false));
+  sf::Json hidden = scene.show_surface_outline_for(hide);
+  CHECK(hidden.at("ok").as_bool());
+  CHECK(!hidden.at("outline_visible").as_bool(true));
+  CHECK(!scene.list_surfaces().at("outline_visible").as_bool(true));
+  sf::Json missing = sf::Json::object();
+  missing.set("surface_id", sf::Json("nope"));
+  CHECK(!scene.show_surface_outline_for(missing).at("ok").as_bool(true));
   backend->shutdown();
   std::error_code ec;
   std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_mark_surface_outline_flag() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-outline-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::Json mark = sf::Json::object();
+  mark.set("name", sf::Json("desk"));
+  mark.set("x", sf::Json(0.0));
+  mark.set("y", sf::Json(0.835));
+  mark.set("z", sf::Json(0.0));
+  sf::Json made = scene.mark_surface(mark);
+  CHECK(made.at("ok").as_bool());
+  CHECK(made.at("outline_visible").as_bool());
+  CHECK(scene.list_surfaces().at("outline_surface_id").as_string() == made.at("id").as_string());
+
+  sf::Json quiet = sf::Json::object();
+  quiet.set("name", sf::Json("quiet"));
+  quiet.set("x", sf::Json(1.2));
+  quiet.set("y", sf::Json(0.835));
+  quiet.set("z", sf::Json(0.0));
+  quiet.set("show_outline", sf::Json(false));
+  sf::Json made_quiet = scene.mark_surface(quiet);
+  CHECK(made_quiet.at("ok").as_bool());
+  CHECK(!made_quiet.at("outline_visible").as_bool(true));
+  CHECK(scene.list_surfaces().at("surfaces").items().size() == 2);
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static std::string read_file_text(const std::string& path) {
+  std::ifstream in(path);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+static void test_passive_surfaces_session_only_and_capped() {
+  // Registry level: save excludes passive surfaces; load ignores legacy passive entries.
+  const std::string dir = std::string("/tmp/sf-mcp-native-passive-") + std::to_string(getpid());
+  std::filesystem::create_directories(dir);
+  const std::string path = dir + "/surfaces.json";
+  {
+    sf::SurfaceRegistry reg;
+    sf::Surface manual;
+    manual.name = "desk";
+    manual.source = "manual";
+    reg.add(manual);
+    for (int i = 0; i < 6; ++i) {
+      sf::Surface p;
+      p.name = "resting-" + std::to_string(i);
+      p.source = "resting";
+      p.persistent = false;
+      p.center = {static_cast<float>(i) * 2.f, 0.8f, 3.f};
+      reg.add(p);
+      reg.cap_passive(sf::kMaxPassiveSurfaces);
+      CHECK(reg.passive_count() <= sf::kMaxPassiveSurfaces);
+    }
+    CHECK(reg.passive_count() == sf::kMaxPassiveSurfaces);
+    CHECK(reg.surfaces().size() == 5);
+    // Oldest passive surfaces (resting-0, resting-1) were evicted; newest kept.
+    bool has_old = false;
+    bool has_new = false;
+    for (const auto& s : reg.surfaces()) {
+      if (s.name == "resting-0" || s.name == "resting-1") has_old = true;
+      if (s.name == "resting-5") has_new = true;
+    }
+    CHECK(!has_old);
+    CHECK(has_new);
+    std::string err;
+    CHECK(reg.save(path, &err));
+    const std::string text = read_file_text(path);
+    CHECK(text.find("\"desk\"") != std::string::npos);
+    CHECK(text.find("resting-") == std::string::npos);
+    sf::SurfaceRegistry loaded;
+    CHECK(loaded.load(path, &err));
+    CHECK(loaded.surfaces().size() == 1);
+    CHECK(loaded.surfaces()[0].name == "desk");
+    CHECK(reg.clear_passive().size() == 4);
+    CHECK(reg.surfaces().size() == 1);
+  }
+  {
+    // Legacy file containing a resting surface: skipped on load.
+    std::ofstream out(path);
+    out << "{\"surfaces\":[{\"id\":\"surface-1\",\"name\":\"desk\",\"source\":\"manual\"},"
+           "{\"id\":\"surface-2\",\"name\":\"resting-right\",\"source\":\"resting\"}]}\n";
+  }
+  {
+    sf::SurfaceRegistry loaded;
+    std::string err;
+    CHECK(loaded.load(path, &err));
+    CHECK(loaded.surfaces().size() == 1);
+    CHECK(loaded.surfaces()[0].source == "manual");
+  }
+
+  // Scene level: passive detection writes nothing to surfaces.json, explicit mark does.
+  const std::string cfg = dir + "/cfg";
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  left.trigger_value = 1.f;
+  left.trigger = true;
+  sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.6f, 0.85f, -0.7f})});
+  {
+    sf::Scene scene(backend.get());
+    for (int i = 0; i < 16; ++i) scene.tick(0.1f);
+    sf::Json listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == 1);
+    CHECK(listed.at("surfaces").items()[0].at("source").as_string() == "resting");
+    CHECK(!listed.at("surfaces").items()[0].at("persistent").as_bool(true));
+    CHECK(!listed.at("outline_visible").as_bool(true));
+    const std::string on_disk = read_file_text(cfg + "/surfaces.json");
+    CHECK(on_disk.find("resting") == std::string::npos);
+
+    // Play-space reset clears passive surfaces.
+    CHECK(sf::mock_queue_playspace_reset(backend.get()));
+    scene.tick(0.016f);
+    CHECK(scene.list_surfaces().at("surfaces").items().size() == 0);
+  }
+  {
+    // Restart: nothing passive comes back.
+    sf::Scene scene(backend.get());
+    CHECK(scene.list_surfaces().at("surfaces").items().size() == 0);
+    sf::Json mark = sf::Json::object();
+    mark.set("name", sf::Json("desk"));
+    mark.set("x", sf::Json(0.0));
+    mark.set("y", sf::Json(0.835));
+    mark.set("z", sf::Json(0.0));
+    sf::Json made = scene.mark_surface(mark);
+    CHECK(made.at("ok").as_bool());
+    CHECK(made.at("surface").at("persistent").as_bool());
+  }
+  {
+    sf::Scene scene(backend.get());
+    sf::Json listed = scene.list_surfaces();
+    CHECK(listed.at("surfaces").items().size() == 1);
+    CHECK(listed.at("surfaces").items()[0].at("name").as_string() == "desk");
+  }
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
 }
 
 static void test_corner_handle_resize() {
@@ -1190,6 +1362,8 @@ int main() {
   test_vr_screenshot_helpers();
   test_ei_dry_run();
   test_resting_surface_detection();
+  test_mark_surface_outline_flag();
+  test_passive_surfaces_session_only_and_capped();
   test_corner_handle_resize();
   test_physics_floor_surface_impulse_sleep();
   std::error_code ec;

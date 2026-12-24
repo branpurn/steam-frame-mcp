@@ -167,7 +167,14 @@ class VrBackend {
     (void)duration_us;
     return false;
   }
+
+  // True if a play-space reset happened since the last call (VREvent_SeatedZeroPoseReset,
+  // VREvent_ChaperoneUniverseHasChanged, VREvent_ChaperoneDataHasChanged). Consumes the flag.
+  virtual bool poll_playspace_reset() { return false; }
 };
+
+// Test hook for the mock backend (no-op / false on the OpenVR backend).
+bool mock_queue_playspace_reset(VrBackend* backend);
 
 std::unique_ptr<VrBackend> make_mock_backend();
 std::unique_ptr<VrBackend> make_openvr_backend();
