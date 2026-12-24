@@ -1,0 +1,99 @@
+"""Persistent capture preferences under the steam-frame-mcp config dir."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+def config_dir() -> Path:
+    env = os.environ.get("STEAM_FRAME_MCP_CONFIG_DIR")
+    if env:
+        return Path(env)
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg) / "steam-frame-mcp"
+    return Path.home() / ".config" / "steam-frame-mcp"
+
+
+def settings_path() -> Path:
+    return config_dir() / "settings.json"
+
+
+def _parse_bool(value: Any, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+@dataclass
+class CapturePreferences:
+    shutter_sound: bool = True
+    shutter_haptic: bool = True
+
+
+def load_settings() -> dict[str, Any]:
+    path = settings_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_settings(data: dict[str, Any]) -> Path:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return path
+
+
+def set_capture_preferences(
+    shutter_sound: bool | None = None,
+    shutter_haptic: bool | None = None,
+) -> CapturePreferences:
+    data = load_settings()
+    if shutter_sound is not None:
+        data["shutter_sound"] = bool(shutter_sound)
+    if shutter_haptic is not None:
+        data["shutter_haptic"] = bool(shutter_haptic)
+    save_settings(data)
+    return stored_capture_preferences()
+
+
+def stored_capture_preferences() -> CapturePreferences:
+    data = load_settings()
+    return CapturePreferences(
+        shutter_sound=_parse_bool(data.get("shutter_sound"), True),
+        shutter_haptic=_parse_bool(data.get("shutter_haptic"), True),
+    )
+
+
+def resolve_capture_preferences(
+    shutter_sound: bool | None = None,
+) -> CapturePreferences:
+    """Per-call arg > STEAM_FRAME_MCP_SHUTTER_SOUND env > settings.json > default true."""
+    stored = stored_capture_preferences()
+    env = os.environ.get("STEAM_FRAME_MCP_SHUTTER_SOUND")
+    sound = stored.shutter_sound
+    if env is not None and env != "":
+        sound = _parse_bool(env, sound)
+    if shutter_sound is not None:
+        sound = bool(shutter_sound)
+    return CapturePreferences(shutter_sound=sound, shutter_haptic=stored.shutter_haptic)

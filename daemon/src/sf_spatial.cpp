@@ -16,6 +16,11 @@ ChaperoneBounds chaperone_from_play_area(float width, float depth) {
   b.max_z = depth * 0.5f;
   b.floor_y = 0.f;
   b.valid = width > 0.05f && depth > 0.05f;
+  b.play_rect[0] = {b.max_x, 0.f, b.max_z};
+  b.play_rect[1] = {b.min_x, 0.f, b.max_z};
+  b.play_rect[2] = {b.min_x, 0.f, b.min_z};
+  b.play_rect[3] = {b.max_x, 0.f, b.min_z};
+  b.has_play_rect = b.valid;
   return b;
 }
 

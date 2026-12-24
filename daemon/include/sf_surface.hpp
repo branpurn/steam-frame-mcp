@@ -1,0 +1,108 @@
+#pragma once
+
+#include "sf_json.hpp"
+#include "sf_math.hpp"
+#include "sf_vr.hpp"
+
+#include <string>
+#include <vector>
+
+namespace sf {
+
+constexpr float kRestingLinearSpeedMps = 0.015f;
+constexpr float kRestingAngularSpeedRad = 5.f * kDegToRad;
+constexpr float kRestingHoldS = 1.2f;
+constexpr float kRestingMinY = 0.35f;
+constexpr float kRestingMaxY = 1.45f;
+constexpr float kRestingMinHmdXZ = 0.35f;
+constexpr float kRestingTriggerMax = 0.25f;
+constexpr float kControllerShellOffsetM = 0.035f;
+constexpr float kDefaultSurfaceWidthM = 0.80f;
+constexpr float kDefaultSurfaceDepthM = 0.50f;
+constexpr float kSurfaceHeightTolM = 0.08f;
+constexpr float kCornerHandleRadiusM = 0.045f;
+constexpr float kCornerProximityM = 0.07f;
+constexpr float kOutlineFadeUntouchedS = 3.0f;
+constexpr float kOutlineFadeAfterDragS = 2.0f;
+constexpr float kMinSurfaceSizeM = 0.08f;
+
+struct Surface {
+  std::string id;
+  std::string name;
+  Vec3 center{0.f, 0.8f, 0.f};
+  float width_m = kDefaultSurfaceWidthM;
+  float depth_m = kDefaultSurfaceDepthM;
+  float yaw_rad = 0.f;
+  std::string source = "manual";  // resting | manual
+};
+
+struct RestingSample {
+  std::string role;
+  bool connected = false;
+  bool valid = false;
+  Vec3 position;
+  Quat orientation{};
+  Vec3 direction{0.f, 0.f, -1.f};
+  float trigger_value = 0.f;
+};
+
+struct RestingHandState {
+  bool has_pose = false;
+  Vec3 position;
+  Quat orientation{};
+  float still_s = 0.f;
+  bool fired = false;
+};
+
+struct SurfaceVisualizer {
+  std::string surface_id;
+  bool visible = false;
+  bool dragging = false;
+  int drag_corner = -1;
+  std::string drag_hand;
+  float age_s = 0.f;
+  float fade_after_s = kOutlineFadeUntouchedS;
+  float opacity = 0.55f;
+};
+
+bool resting_candidate(const RestingSample& hand, Vec3 hmd_pos);
+void resting_update(RestingHandState* state, const RestingSample& hand, Vec3 hmd_pos, float dt,
+                    bool* should_register);
+
+Vec3 surface_center_from_controller(Vec3 controller_pos, float y_offset_m = kControllerShellOffsetM);
+float surface_yaw_from_sample(const RestingSample& hand);
+bool surface_contains_xz(const Surface& s, Vec3 p, float height_tol_m = kSurfaceHeightTolM);
+void surface_corners(const Surface& s, Vec3 out[4]);
+Vec3 surface_local_xz(const Surface& s, Vec3 world);
+int pick_corner_hit(const Surface& s, Vec3 ray_origin, Vec3 ray_dir, Vec3 controller_pos);
+Surface resize_surface_corner(const Surface& s, int corner, Vec3 world_point);
+Json surface_json(const Surface& s);
+bool parse_surface(const Json& j, Surface* out);
+
+std::string default_config_dir();
+std::string surfaces_json_path();
+
+class SurfaceRegistry {
+ public:
+  bool load(const std::string& path, std::string* error = nullptr);
+  bool save(const std::string& path, std::string* error = nullptr) const;
+  bool load_default();
+  bool save_default() const;
+
+  const std::vector<Surface>& surfaces() const { return surfaces_; }
+  Surface* find(const std::string& id);
+  const Surface* find(const std::string& id) const;
+  bool contains_controller(Vec3 p) const;
+  Surface add(Surface s);
+  bool remove(const std::string& id);
+  Json to_json() const;
+
+ private:
+  std::string next_id();
+  std::vector<Surface> surfaces_;
+  int next_id_ = 1;
+};
+
+RestingSample sample_from_controller(const ControllerSample& c);
+
+}  // namespace sf

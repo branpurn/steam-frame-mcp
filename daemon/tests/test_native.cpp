@@ -1,10 +1,12 @@
 #include "scenegraph.hpp"
 #include "sf_json.hpp"
 #include "sf_math.hpp"
+#include "sf_physics.hpp"
 #include "sf_png.hpp"
 #include "sf_raster.hpp"
 #include "sf_scene.hpp"
 #include "sf_spatial.hpp"
+#include "sf_surface.hpp"
 #include "sf_vr.hpp"
 #include "sf_xcursor.hpp"
 
@@ -918,6 +920,246 @@ static void test_vr_screenshot_helpers() {
   std::remove(dest.c_str());
 }
 
+static sf::ControllerSample resting_hand(const char* role, sf::Vec3 pos) {
+  sf::ControllerSample c;
+  c.role = role;
+  c.connected = true;
+  c.pose.valid = true;
+  c.pose.position = pos;
+  c.pose.matrix = sf::identity_at(pos);
+  c.pose.orientation = sf::mat_to_quat(c.pose.matrix);
+  c.origin = pos;
+  c.direction = {0.f, 0.f, -1.f};
+  c.trigger = false;
+  c.trigger_value = 0.f;
+  return c;
+}
+
+static void test_resting_surface_detection() {
+  sf::Vec3 hmd{0.f, 1.6f, 0.f};
+  sf::RestingSample hand;
+  hand.role = "right";
+  hand.connected = true;
+  hand.valid = true;
+  hand.position = {0.6f, 0.85f, -0.7f};
+  hand.orientation = {1.f, 0.f, 0.f, 0.f};
+  hand.direction = {0.f, 0.f, -1.f};
+  hand.trigger_value = 0.f;
+  CHECK(sf::resting_candidate(hand, hmd));
+
+  sf::RestingSample near_hmd = hand;
+  near_hmd.position = {0.05f, 0.9f, -0.05f};
+  CHECK(!sf::resting_candidate(near_hmd, hmd));
+
+  sf::RestingSample squeezed = hand;
+  squeezed.trigger_value = 1.f;
+  CHECK(!sf::resting_candidate(squeezed, hmd));
+
+  sf::RestingHandState state;
+  bool should = false;
+  sf::resting_update(&state, hand, hmd, 0.2f, &should);
+  CHECK(!should);
+  for (int i = 0; i < 5; ++i) {
+    sf::resting_update(&state, hand, hmd, 0.2f, &should);
+    CHECK(!should);
+  }
+  sf::resting_update(&state, hand, hmd, 0.2f, &should);
+  CHECK(should);
+  CHECK(state.fired);
+  should = false;
+  sf::resting_update(&state, hand, hmd, 0.2f, &should);
+  CHECK(!should);
+
+  sf::Surface table;
+  table.center = sf::surface_center_from_controller(hand.position);
+  table.width_m = 0.8f;
+  table.depth_m = 0.5f;
+  CHECK(std::fabs(table.center.y - (0.85f - 0.035f)) < 1e-5f);
+  CHECK(sf::surface_contains_xz(table, table.center));
+  CHECK(!sf::surface_contains_xz(table, {2.f, table.center.y, 0.f}));
+
+  const std::string cfg = std::string("/tmp/sf-mcp-native-surfaces-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  left.trigger_value = 1.f;
+  left.trigger = true;
+  sf::mock_set_controllers(backend.get(), {left, resting_hand("right", {0.6f, 0.85f, -0.7f})});
+  sf::Scene scene(backend.get());
+  for (int i = 0; i < 14; ++i) scene.tick(0.1f);
+  sf::Json listed = scene.list_surfaces();
+  CHECK(listed.at("ok").as_bool());
+  CHECK(listed.at("surfaces").items().size() == 1);
+  CHECK(listed.at("surfaces").items()[0].at("source").as_string() == "resting");
+  const float sy = static_cast<float>(listed.at("surfaces").items()[0].at("y").as_number());
+  CHECK(std::fabs(sy - (0.85f - 0.035f)) < 1e-4f);
+  for (int i = 0; i < 10; ++i) scene.tick(0.1f);
+  CHECK(scene.list_surfaces().at("surfaces").items().size() == 1);
+  sf::Json spatial = scene.spatial_state();
+  CHECK(spatial.at("surfaces").items().size() == 1);
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_corner_handle_resize() {
+  sf::Surface s;
+  s.center = {0.f, 0.8f, 0.f};
+  s.width_m = 0.8f;
+  s.depth_m = 0.5f;
+  s.yaw_rad = 0.f;
+  sf::Vec3 corners[4];
+  sf::surface_corners(s, corners);
+  CHECK(std::fabs(corners[0].x - 0.4f) < 1e-5f);
+  CHECK(std::fabs(corners[0].z - 0.25f) < 1e-5f);
+  CHECK(std::fabs(corners[2].x + 0.4f) < 1e-5f);
+
+  const int hit = sf::pick_corner_hit(s, {0.4f, 1.2f, 0.25f}, {0.f, -1.f, 0.f}, {0.4f, 0.8f, 0.25f});
+  CHECK(hit == 0);
+
+  sf::Surface resized = sf::resize_surface_corner(s, 0, {0.6f, 0.8f, 0.4f});
+  CHECK(std::fabs(resized.width_m - 1.0f) < 1e-4f);
+  CHECK(std::fabs(resized.depth_m - 0.65f) < 1e-4f);
+  CHECK(std::fabs(resized.center.x - 0.1f) < 1e-4f);
+  CHECK(std::fabs(resized.center.z - 0.075f) < 1e-4f);
+
+  const std::string cfg = std::string("/tmp/sf-mcp-native-resize-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::Json mark = sf::Json::object();
+  mark.set("name", sf::Json("desk"));
+  mark.set("x", sf::Json(0.0));
+  mark.set("y", sf::Json(0.835));
+  mark.set("z", sf::Json(0.0));
+  mark.set("width_m", sf::Json(0.8));
+  mark.set("depth_m", sf::Json(0.5));
+  mark.set("yaw_rad", sf::Json(0.0));
+  sf::Json made = scene.mark_surface(mark);
+  CHECK(made.at("ok").as_bool());
+  const std::string sid = made.at("id").as_string();
+
+  sf::ControllerSample drag = resting_hand("right", {0.4f, 0.85f, 0.25f});
+  drag.trigger_value = 1.f;
+  drag.trigger = true;
+  drag.origin = {0.4f, 1.2f, 0.25f};
+  drag.direction = {0.f, -1.f, 0.f};
+  sf::mock_set_controllers(backend.get(), {drag});
+  for (int i = 0; i < 4; ++i) scene.tick(0.016f);
+  sf::Json after = scene.list_surfaces();
+  CHECK(after.at("surfaces").items().size() == 1);
+  CHECK(after.at("surfaces").items()[0].at("id").as_string() == sid);
+  drag.trigger_value = 0.f;
+  drag.trigger = false;
+  sf::mock_set_controllers(backend.get(), {drag});
+  scene.tick(0.016f);
+  scene.tick(2.1f);
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_physics_floor_surface_impulse_sleep() {
+  sf::PhysicsWorld world;
+  world.floor_y = 0.f;
+  world.chaperone = sf::chaperone_from_play_area(2.f, 2.f);
+
+  sf::PhysicsBody falling;
+  falling.enabled = true;
+  falling.position = {0.f, 1.0f, 0.f};
+  falling.half_extents = {0.1f, 0.1f, 0.1f};
+  falling.mass = 1.f;
+  falling.restitution = 0.45f;
+  falling.friction = 0.6f;
+  const float dt = 1.f / 60.f;
+  for (int i = 0; i < 240; ++i) sf::physics_step(&falling, dt, world, {});
+  CHECK(falling.sleeping);
+  CHECK(std::fabs(falling.position.y - 0.1f) < 0.02f);
+  CHECK(std::fabs(falling.position.y) > 0.05f);
+
+  sf::Surface table;
+  table.center = {0.f, 0.8f, 0.f};
+  table.width_m = 1.0f;
+  table.depth_m = 1.0f;
+  world.surfaces = {table};
+  sf::PhysicsBody onto_table;
+  onto_table.enabled = true;
+  onto_table.position = {0.f, 1.2f, 0.f};
+  onto_table.half_extents = {0.1f, 0.1f, 0.1f};
+  onto_table.restitution = 0.45f;
+  onto_table.friction = 0.6f;
+  for (int i = 0; i < 240; ++i) sf::physics_step(&onto_table, dt, world, {});
+  CHECK(onto_table.sleeping);
+  CHECK(std::fabs(onto_table.position.y - 0.9f) < 0.03f);
+
+  sf::apply_impulse(&onto_table, {0.f, 4.f, 0.f});
+  CHECK(!onto_table.sleeping);
+  CHECK(onto_table.velocity.y > 3.f);
+  sf::physics_step(&onto_table, dt, world, {});
+  CHECK(onto_table.position.y > 0.9f);
+
+  sf::PhysicsBody wall;
+  wall.enabled = true;
+  wall.position = {1.3f, 0.3f, 0.f};
+  wall.velocity = {1.5f, 0.f, 0.f};
+  wall.half_extents = {0.1f, 0.1f, 0.1f};
+  wall.restitution = 0.45f;
+  for (int i = 0; i < 30; ++i) sf::physics_step(&wall, dt, world, {});
+  CHECK(wall.position.x + wall.half_extents.x <= world.chaperone.max_x + 0.02f);
+  CHECK(wall.velocity.x <= 0.f);
+
+  const std::string cfg = std::string("/tmp/sf-mcp-native-phys-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::Json spawn = sf::Json::object();
+  spawn.set("source", sf::Json("unit_cube"));
+  spawn.set("x", sf::Json(0.0));
+  spawn.set("y", sf::Json(1.0));
+  spawn.set("z", sf::Json(0.0));
+  spawn.set("scale", sf::Json(0.2));
+  spawn.set("physics", sf::Json(true));
+  spawn.set("id", sf::Json("phys-cube"));
+  CHECK(scene.spawn_3d_model(spawn).at("ok").as_bool());
+  for (int i = 0; i < 240; ++i) scene.tick(dt);
+  sf::Json listed = scene.list_3d_models();
+  CHECK(listed.at("models").items().size() == 1);
+  CHECK(listed.at("models").items()[0].at("physics").as_bool());
+  CHECK(listed.at("models").items()[0].at("sleeping").as_bool());
+  CHECK(std::fabs(listed.at("models").items()[0].at("y").as_number() - 0.1) < 0.05);
+
+  sf::Json impulse = sf::Json::object();
+  impulse.set("object_id", sf::Json("phys-cube"));
+  sf::Json imp = sf::Json::array();
+  imp.push(sf::Json(0.0));
+  imp.push(sf::Json(3.0));
+  imp.push(sf::Json(0.0));
+  impulse.set("impulse", std::move(imp));
+  sf::Json tossed = scene.apply_impulse(impulse);
+  CHECK(tossed.at("ok").as_bool());
+  CHECK(tossed.at("sleeping").as_bool() == false);
+  CHECK(tossed.at("velocity").at("y").as_number() > 2.0);
+
+  sf::Json haptic = sf::Json::object();
+  haptic.set("hand", sf::Json("right"));
+  haptic.set("duration_us", sf::Json(2500));
+  sf::Json pulse = scene.trigger_haptic(haptic);
+  CHECK(pulse.at("ok").as_bool());
+  CHECK(pulse.at("mock").as_bool());
+  CHECK(pulse.at("fired").as_bool());
+  CHECK(sf::mock_haptic_count(backend.get()) >= 1);
+  CHECK(sf::mock_haptic_duration_us(backend.get()) == 2500);
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -932,6 +1174,8 @@ static void test_ei_dry_run() {
 }
 
 int main() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
   test_json();
   test_spatial();
   test_controller_rays_and_overlay_hits();
@@ -945,6 +1189,11 @@ int main() {
   test_png_crop_and_uniform();
   test_vr_screenshot_helpers();
   test_ei_dry_run();
+  test_resting_surface_detection();
+  test_corner_handle_resize();
+  test_physics_floor_surface_impulse_sleep();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
   if (g_fails) {
     std::fprintf(stderr, "%d checks failed\n", g_fails);
     return 1;

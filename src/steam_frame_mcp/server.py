@@ -1,4 +1,4 @@
-"""FastMCP server exposing the v0.1.7 Steam Frame tool surface."""
+"""FastMCP server exposing the v0.1.8 Steam Frame tool surface."""
 
 from __future__ import annotations
 
@@ -76,6 +76,7 @@ async def capture_fov(
     max_width: int = 1280,
     path: str | None = None,
     include_base64: bool = False,
+    shutter_sound: bool | None = None,
 ) -> dict[str, Any]:
     """Capture mixed-reality FOV (IVRScreenshots primary, visible HeadsetView, V4L2 fallback) and laser."""
     return await tools.capture_fov(
@@ -88,7 +89,17 @@ async def capture_fov(
         max_width=max_width,
         path=path,
         include_base64=include_base64,
+        shutter_sound=shutter_sound,
     )
+
+
+@mcp.tool
+def set_capture_preferences(
+    shutter_sound: bool | None = None,
+    shutter_haptic: bool | None = None,
+) -> dict[str, Any]:
+    """Persist capture shutter sound and haptic preferences (enabled by default)."""
+    return tools.set_capture_preferences(shutter_sound=shutter_sound, shutter_haptic=shutter_haptic)
 
 
 @mcp.tool
@@ -213,6 +224,11 @@ def spawn_3d_model(
     model_id: str | None = None,
     auto_stage: bool = True,
     move_cursor: bool = True,
+    physics: bool = False,
+    mass: float = 1.0,
+    restitution: float = 0.45,
+    friction: float = 0.6,
+    velocity: list[float] | None = None,
 ) -> dict[str, Any]:
     """Spawn a native SteamVR SceneGraph mesh (stock name, .obj path, or .glb/.gltf)."""
     return tools.spawn_3d_model(
@@ -230,7 +246,64 @@ def spawn_3d_model(
         model_id=model_id,
         auto_stage=auto_stage,
         move_cursor=move_cursor,
+        physics=physics,
+        mass=mass,
+        restitution=restitution,
+        friction=friction,
+        velocity=velocity,
     )
+
+
+@mcp.tool
+def apply_impulse(object_id: str, impulse: list[float]) -> dict[str, Any]:
+    """Apply a world-space linear impulse to a physics-enabled SceneGraph object."""
+    return tools.apply_impulse(object_id, impulse)
+
+
+@mcp.tool
+def set_object_physics(
+    object_id: str,
+    physics: bool = True,
+    mass: float | None = None,
+    restitution: float | None = None,
+    friction: float | None = None,
+    velocity: list[float] | None = None,
+) -> dict[str, Any]:
+    """Enable or update rigid-body physics on a spawned native 3D object."""
+    return tools.set_object_physics(
+        object_id,
+        physics=physics,
+        mass=mass,
+        restitution=restitution,
+        friction=friction,
+        velocity=velocity,
+    )
+
+
+@mcp.tool
+def mark_surface(
+    name: str,
+    hand: str = "auto",
+    width_m: float = 0.8,
+    depth_m: float = 0.5,
+    y_offset_m: float = 0.035,
+) -> dict[str, Any]:
+    """Register a horizontal tabletop surface at the pointing controller."""
+    return tools.mark_surface(
+        name, hand=hand, width_m=width_m, depth_m=depth_m, y_offset_m=y_offset_m
+    )
+
+
+@mcp.tool
+def remove_surface(surface_id: str) -> dict[str, Any]:
+    """Remove a registered surface by id."""
+    return tools.remove_surface(surface_id)
+
+
+@mcp.tool
+def list_surfaces() -> dict[str, Any]:
+    """List registered tabletop surfaces."""
+    return tools.list_surfaces()
 
 
 @mcp.tool

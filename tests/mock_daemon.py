@@ -26,6 +26,9 @@ class MockDaemon:
         self.vr_screenshot_size = (960, 1080)
         self.captures: list[dict[str, Any]] = []
         self.vr_captures: list[dict[str, Any]] = []
+        self.surfaces: dict[str, dict[str, Any]] = {}
+        self.haptics: list[dict[str, Any]] = []
+        self.impulses: list[dict[str, Any]] = []
 
     @staticmethod
     def _pattern_rgba(width: int, height: int, blank: bool) -> bytes:
@@ -205,6 +208,7 @@ class MockDaemon:
                 "cursor": dict(self.cursor),
                 "drawings": list(self.drawings.values()),
                 "models": list(self.models.values()),
+                "surfaces": list(self.surfaces.values()),
             }
         elif method == "cursor_glide":
             status = str(params.get("status") or params.get("label") or "")
@@ -282,6 +286,14 @@ class MockDaemon:
             }
             if params.get("color"):
                 model["color"] = params["color"]
+            model["physics"] = bool(params.get("physics", False))
+            if model["physics"]:
+                model["mass"] = float(params.get("mass", 1.0))
+                model["restitution"] = float(params.get("restitution", 0.45))
+                model["friction"] = float(params.get("friction", 0.6))
+                vel = params.get("velocity") or [0.0, 0.0, 0.0]
+                model["velocity"] = [float(v) for v in vel]
+                model["sleeping"] = False
             self.models[model_id] = model
             result = {"ok": True, "id": model_id, "model": model, "published": True}
         elif method == "update_3d_model":
@@ -365,6 +377,83 @@ class MockDaemon:
                     "latency_ms": 12.0,
                     "source": "vr_screenshot",
                 }
+        elif method == "trigger_haptic":
+            pulse = {
+                "hand": params.get("hand", "auto"),
+                "duration_us": int(params.get("duration_us", 2500)),
+            }
+            self.haptics.append(pulse)
+            result = {
+                "ok": True,
+                "fired": True,
+                "hand": pulse["hand"],
+                "duration_us": pulse["duration_us"],
+                "mock": True,
+            }
+        elif method == "mark_surface":
+            surface_id = str(params.get("id") or f"surface-{len(self.surfaces) + 1}")
+            surface = {
+                "id": surface_id,
+                "name": params.get("name", "table"),
+                "x": float(params.get("x", 0.5)),
+                "y": float(params.get("y", 0.765)),
+                "z": float(params.get("z", -0.6)),
+                "width_m": float(params.get("width_m", 0.8)),
+                "depth_m": float(params.get("depth_m", 0.5)),
+                "yaw_rad": float(params.get("yaw_rad", 0.0)),
+                "source": "manual",
+            }
+            self.surfaces[surface_id] = surface
+            result = {
+                "ok": True,
+                "id": surface_id,
+                "surface": surface,
+                "hand": params.get("hand", "auto"),
+            }
+        elif method == "remove_surface":
+            surface_id = str(params.get("surface_id") or params.get("id") or "")
+            existed = surface_id in self.surfaces
+            self.surfaces.pop(surface_id, None)
+            result = {"ok": existed, "id": surface_id, "removed": existed}
+        elif method == "list_surfaces":
+            result = {"ok": True, "surfaces": list(self.surfaces.values())}
+        elif method == "apply_impulse":
+            object_id = str(params.get("object_id") or params.get("id") or "")
+            self.impulses.append(dict(params))
+            model = self.models.get(object_id)
+            if not model:
+                result = {"ok": False, "error": "unknown model id"}
+            else:
+                model["physics"] = True
+                model["sleeping"] = False
+                impulse = params.get("impulse") or [0.0, 0.0, 0.0]
+                mass = float(model.get("mass") or 1.0)
+                vel = model.get("velocity") or [0.0, 0.0, 0.0]
+                model["velocity"] = [
+                    float(vel[0]) + float(impulse[0]) / mass,
+                    float(vel[1]) + float(impulse[1]) / mass,
+                    float(vel[2]) + float(impulse[2]) / mass,
+                ]
+                result = {
+                    "ok": True,
+                    "id": object_id,
+                    "velocity": model["velocity"],
+                    "sleeping": False,
+                }
+        elif method == "set_object_physics":
+            object_id = str(params.get("object_id") or params.get("id") or "")
+            model = self.models.get(object_id)
+            if not model:
+                result = {"ok": False, "error": "unknown model id"}
+            else:
+                model["physics"] = bool(params.get("physics", True))
+                for key in ("mass", "restitution", "friction"):
+                    if key in params:
+                        model[key] = float(params[key])
+                if params.get("velocity") is not None:
+                    model["velocity"] = [float(v) for v in params["velocity"]]
+                    model["sleeping"] = False
+                result = {"ok": True, "id": object_id, "model": model}
         elif method == "clear_drawings":
             drawing_id = params.get("id")
             include_models = params.get("include_models", True)

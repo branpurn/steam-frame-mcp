@@ -109,7 +109,7 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "clear_drawings") {
     return json_rpc_result(id, scene_->clear_drawings(params));
   }
-  if (method == "spawn_3d_model") {
+  if (method == "spawn_3d_model" || method == "spawn_3d_object") {
     return json_rpc_result(id, scene_->spawn_3d_model(params));
   }
   if (method == "update_3d_model") {
@@ -123,6 +123,24 @@ Json RpcServer::dispatch(const Json& request) {
   }
   if (method == "list_3d_models") {
     return json_rpc_result(id, scene_->list_3d_models());
+  }
+  if (method == "trigger_haptic") {
+    return json_rpc_result(id, scene_->trigger_haptic(params));
+  }
+  if (method == "mark_surface") {
+    return json_rpc_result(id, scene_->mark_surface(params));
+  }
+  if (method == "remove_surface") {
+    return json_rpc_result(id, scene_->remove_surface(params));
+  }
+  if (method == "list_surfaces") {
+    return json_rpc_result(id, scene_->list_surfaces());
+  }
+  if (method == "apply_impulse") {
+    return json_rpc_result(id, scene_->apply_impulse(params));
+  }
+  if (method == "set_object_physics") {
+    return json_rpc_result(id, scene_->set_object_physics(params));
   }
   return json_rpc_error(id, -32601, "method not found: " + method);
 }

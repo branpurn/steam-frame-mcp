@@ -237,4 +237,56 @@ inline Mat34 mat_mul(const Mat34& a, const Mat34& b) {
   return c;
 }
 
+constexpr float kDegToRad = 0.017453292519943295f;
+constexpr float kRadToDeg = 57.29577951308232f;
+
+inline Quat quat_conj(Quat q) { return {q.w, -q.x, -q.y, -q.z}; }
+
+inline Quat quat_normalize(Quat q) {
+  const float n = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+  if (n < 1e-8f) return {1.f, 0.f, 0.f, 0.f};
+  const float inv = 1.f / n;
+  return {q.w * inv, q.x * inv, q.y * inv, q.z * inv};
+}
+
+inline float quat_angle_between(Quat a, Quat b) {
+  const Quat d = quat_mul(quat_normalize(b), quat_conj(quat_normalize(a)));
+  const float w = clampf(std::fabs(d.w), 0.f, 1.f);
+  return 2.f * std::acos(w);
+}
+
+// Rotate `v` around +Y by `yaw` radians: x' = x cos - z sin, z' = x sin + z cos.
+inline Vec3 rotate_yaw(Vec3 v, float yaw) {
+  const float c = std::cos(yaw);
+  const float s = std::sin(yaw);
+  return {v.x * c - v.z * s, v.y, v.x * s + v.z * c};
+}
+
+// Yaw of an OpenVR forward vector (local -Z): 0 when looking down world -Z.
+inline float yaw_from_forward(Vec3 f) { return std::atan2(f.x, -f.z); }
+
+inline bool ray_hits_sphere(Vec3 origin, Vec3 dir, Vec3 center, float radius, float* t_hit) {
+  const Vec3 oc = origin - center;
+  const float a = dot(dir, dir);
+  if (a < 1e-12f) return false;
+  const float b = 2.f * dot(oc, dir);
+  const float c = dot(oc, oc) - radius * radius;
+  const float disc = b * b - 4.f * a * c;
+  if (disc < 0.f) return false;
+  const float sqrt_d = std::sqrt(disc);
+  float t = (-b - sqrt_d) / (2.f * a);
+  if (t < 0.f) t = (-b + sqrt_d) / (2.f * a);
+  if (t < 0.f) return false;
+  if (t_hit) *t_hit = t;
+  return true;
+}
+
+inline bool ray_hit_plane_y(Vec3 origin, Vec3 dir, float y, Vec3* hit) {
+  if (std::fabs(dir.y) < 1e-6f) return false;
+  const float t = (y - origin.y) / dir.y;
+  if (t < 0.f) return false;
+  if (hit) *hit = origin + dir * t;
+  return true;
+}
+
 }  // namespace sf

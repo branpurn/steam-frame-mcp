@@ -227,6 +227,34 @@ ModelSpawnSpec SceneGraphManager::parse_spawn(const Json& params, bool for_updat
     spec.wireframe = params.at("wireframe").as_bool(false);
     spec.has_wireframe = true;
   }
+  if (params.has("helper")) {
+    spec.helper = params.at("helper").as_bool(false);
+    spec.has_helper = true;
+  }
+  if (params.has("physics")) {
+    spec.physics = params.at("physics").as_bool(false);
+    spec.has_physics = true;
+  }
+  if (params.has("mass")) {
+    spec.mass = std::max(0.001f, static_cast<float>(params.at("mass").as_number(1.0)));
+    spec.has_mass = true;
+  }
+  if (params.has("restitution")) {
+    spec.restitution =
+        clampf(static_cast<float>(params.at("restitution").as_number(0.45)), 0.f, 1.f);
+    spec.has_restitution = true;
+  }
+  if (params.has("friction")) {
+    spec.friction = clampf(static_cast<float>(params.at("friction").as_number(0.6)), 0.f, 2.f);
+    spec.has_friction = true;
+  }
+  if (params.at("velocity").is_array() && params.at("velocity").items().size() >= 3) {
+    const auto& v = params.at("velocity").items();
+    spec.velocity.x = static_cast<float>(v[0].as_number());
+    spec.velocity.y = static_cast<float>(v[1].as_number());
+    spec.velocity.z = static_cast<float>(v[2].as_number());
+    spec.has_velocity = true;
+  }
   (void)for_update;
   return spec;
 }
@@ -243,6 +271,15 @@ Json SceneGraphManager::model_json(const Model3D& model) const {
   o.set("solid", Json(model.solid));
   o.set("opacity", jnum(model.opacity));
   o.set("wireframe", Json(model.wireframe));
+  o.set("helper", Json(model.helper));
+  o.set("physics", Json(model.physics));
+  if (model.physics) {
+    o.set("mass", jnum(model.mass));
+    o.set("restitution", jnum(model.restitution));
+    o.set("friction", jnum(model.friction));
+    o.set("velocity", vec3_array(model.velocity));
+    o.set("sleeping", Json(model.sleeping));
+  }
   o.set("transform_sgid", Json(model.transform_sgid));
   o.set("rendermodel_sgid", Json(model.rendermodel_sgid));
   if (!model.color.empty()) o.set("color", Json(model.color));
@@ -251,7 +288,10 @@ Json SceneGraphManager::model_json(const Model3D& model) const {
 
 Json SceneGraphManager::list_models() const {
   Json arr = Json::array();
-  for (const auto& m : models_) arr.push(model_json(m));
+  for (const auto& m : models_) {
+    if (m.helper) continue;
+    arr.push(model_json(m));
+  }
   return arr;
 }
 
@@ -400,6 +440,17 @@ Json SceneGraphManager::spawn_3d_model(const ModelSpawnSpec& spec) {
   if (spec.has_solid || !existing) model.solid = spec.solid;
   if (spec.has_opacity || !existing) model.opacity = spec.opacity;
   if (spec.has_wireframe || !existing) model.wireframe = spec.wireframe;
+  if (spec.has_helper || !existing) model.helper = spec.helper;
+  if (spec.has_physics || !existing) model.physics = spec.physics;
+  if (spec.has_mass || !existing) model.mass = spec.mass;
+  if (spec.has_restitution || !existing) model.restitution = spec.restitution;
+  if (spec.has_friction || !existing) model.friction = spec.friction;
+  if (spec.has_velocity) {
+    model.velocity = spec.velocity;
+    if (length(spec.velocity) > 1e-5f) model.sleeping = false;
+  } else if (!existing) {
+    model.velocity = spec.velocity;
+  }
   if (model.source.empty()) {
     r.set("ok", Json(false));
     r.set("error", Json("source is required"));
@@ -458,6 +509,17 @@ Json SceneGraphManager::update_3d_model(const Json& params) {
   if (!spec.has_solid) spec.solid = existing->solid;
   if (!spec.has_opacity) spec.opacity = existing->opacity;
   if (!spec.has_wireframe) spec.wireframe = existing->wireframe;
+  if (!spec.has_helper) spec.helper = existing->helper;
+  if (!spec.has_physics) spec.physics = existing->physics;
+  if (!spec.has_mass) spec.mass = existing->mass;
+  if (!spec.has_restitution) spec.restitution = existing->restitution;
+  if (!spec.has_friction) spec.friction = existing->friction;
+  if (!spec.has_velocity) spec.velocity = existing->velocity;
+  spec.has_helper = true;
+  spec.has_physics = true;
+  spec.has_mass = true;
+  spec.has_restitution = true;
+  spec.has_friction = true;
   spec.has_position = true;
   spec.has_scale = true;
   spec.has_rotation = true;
@@ -497,9 +559,33 @@ Json SceneGraphManager::remove_3d_model(const Json& params) {
   return remove_3d_model(params.at("id").as_string());
 }
 
+void SceneGraphManager::remove_helpers_with_prefix(const std::string& prefix) {
+  if (prefix.empty()) return;
+  bool any = false;
+  for (auto it = models_.begin(); it != models_.end();) {
+    if (it->helper && it->id.rfind(prefix, 0) == 0) {
+      retire_model_sgids(*it);
+      it = models_.erase(it);
+      any = true;
+    } else {
+      ++it;
+    }
+  }
+  if (any) {
+    std::string err;
+    publish(&err);
+  }
+}
+
 Json SceneGraphManager::clear_3d_models() {
-  for (const auto& m : models_) retire_model_sgids(m);
-  models_.clear();
+  for (auto it = models_.begin(); it != models_.end();) {
+    if (it->helper) {
+      ++it;
+      continue;
+    }
+    retire_model_sgids(*it);
+    it = models_.erase(it);
+  }
   std::string err;
   const bool published = publish(&err);
   Json r = Json::object();

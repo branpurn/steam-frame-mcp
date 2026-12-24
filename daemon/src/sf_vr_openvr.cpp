@@ -293,10 +293,20 @@ class OpenVrBackend : public VrBackend {
     if (used_file_fallback) *used_file_fallback = false;
     float sx = 0.f, sz = 0.f;
     bool live_ok = false;
+    vr::HmdQuad_t play_rect{};
+    bool have_rect = false;
     if (vr::VRChaperone()) {
       live_ok = vr::VRChaperone()->GetPlayAreaSize(&sx, &sz);
+      have_rect = vr::VRChaperone()->GetPlayAreaRect(&play_rect);
     }
     ChaperoneBounds bounds = chaperone_from_play_area(sx > 0.f ? sx : 2.f, sz > 0.f ? sz : 2.f);
+    if (have_rect) {
+      for (int i = 0; i < 4; ++i) {
+        bounds.play_rect[i] = {play_rect.vCorners[i].v[0], play_rect.vCorners[i].v[1],
+                               play_rect.vCorners[i].v[2]};
+      }
+      bounds.has_play_rect = true;
+    }
 
     if (vr::VRChaperoneSetup()) {
       uint32_t count = 0;
@@ -615,6 +625,18 @@ class OpenVrBackend : public VrBackend {
       c.hit = closest_openvr_hit(c.origin, c.direction);
     }
     return c;
+  }
+
+  bool trigger_haptic_pulse(const std::string& role, unsigned short duration_us) override {
+    if (!vr::VRSystem()) return false;
+    const vr::ETrackedControllerRole hand =
+        (role == "left") ? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand;
+    const vr::TrackedDeviceIndex_t idx = vr::VRSystem()->GetTrackedDeviceIndexForControllerRole(hand);
+    if (idx == vr::k_unTrackedDeviceIndexInvalid || idx >= vr::k_unMaxTrackedDeviceCount) {
+      return false;
+    }
+    vr::VRSystem()->TriggerHapticPulse(idx, 0, duration_us);
+    return true;
   }
 
   bool ready_ = false;

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <sstream>
@@ -61,6 +62,7 @@ Scene::Scene(VrBackend* backend) : backend_(backend), scenegraph_(backend) {
   idle_timeout_s_ = env_float("SF_CURSOR_IDLE_S", kCursorIdleTimeoutS, 0.f, 60.f);
   fade_duration_s_ = env_float("SF_CURSOR_FADE_S", kCursorFadeDurationS, 0.f, 5.f);
   last_activity_ = std::chrono::steady_clock::now();
+  surfaces_.load_default();
 }
 
 Json Scene::vec_json(Vec3 v) const {
@@ -167,6 +169,12 @@ Json Scene::chaperone_json(const ChaperoneBounds& b, bool fallback) const {
   o.set("play_depth", Json(b.play_depth));
   o.set("floor_y", Json(b.floor_y));
   o.set("file_fallback", Json(fallback));
+  o.set("has_play_rect", Json(b.has_play_rect));
+  if (b.has_play_rect) {
+    Json rect = Json::array();
+    for (int i = 0; i < 4; ++i) rect.push(vec_json(b.play_rect[i]));
+    o.set("play_rect", std::move(rect));
+  }
   return o;
 }
 
@@ -238,6 +246,7 @@ Json Scene::spatial_state() {
   }
   r.set("drawings", std::move(drawings));
   r.set("models", scenegraph_.list_models());
+  r.set("surfaces", surfaces_.to_json());
   return r;
 }
 
@@ -427,6 +436,7 @@ StagingInput Scene::make_staging_input() {
     in.panels.push_back(p);
   }
   for (const auto& model : scenegraph_.models()) {
+    if (model.helper) continue;
     PanelPose p;
     p.key = "steam.frame.mcp.model." + model.id;
     p.position = model.position;
@@ -765,19 +775,426 @@ Json Scene::list_3d_models() const {
   return r;
 }
 
-void Scene::bind_scenegraph_mailbox(IVRMailbox* mailbox) {
-  std::lock_guard<std::mutex> lock(mu_);
-  scenegraph_.bind_mailbox(mailbox);
+ControllerSample Scene::pick_hand(const std::string& role) const {
+  ControllerSample left;
+  left.role = "left";
+  ControllerSample right;
+  right.role = "right";
+  for (const auto& c : backend_->controllers()) {
+    if (c.role == "left")
+      left = c;
+    else if (c.role == "right")
+      right = c;
+  }
+  const std::string want = role.empty() ? "auto" : role;
+  if (want == "left") return left;
+  if (want == "right") return right;
+  if (right.connected && right.pose.valid && right.trigger_value >= 0.5f) return right;
+  if (left.connected && left.pose.valid && left.trigger_value >= 0.5f) return left;
+  if (right.connected && right.pose.valid) return right;
+  return left;
 }
 
-void Scene::shutdown_scenegraph() {
-  std::lock_guard<std::mutex> lock(mu_);
-  scenegraph_.shutdown();
+void Scene::persist_surfaces() { surfaces_.save_default(); }
+
+void Scene::show_surface_outline(const Surface& surface, float fade_after_s) {
+  outline_.surface_id = surface.id;
+  outline_.visible = true;
+  outline_.dragging = false;
+  outline_.drag_corner = -1;
+  outline_.age_s = 0.f;
+  outline_.fade_after_s = fade_after_s;
+  outline_.opacity = 0.55f;
+  upsert_outline_models(surface, outline_.opacity);
 }
 
-void Scene::tick() {
+void Scene::hide_surface_outline() {
+  if (outline_.surface_id.empty() && !outline_.visible) return;
+  scenegraph_.remove_helpers_with_prefix("__sf_outline_");
+  outline_ = SurfaceVisualizer{};
+}
+
+void Scene::upsert_outline_models(const Surface& surface, float opacity) {
+  Vec3 corners[4];
+  surface_corners(surface, corners);
+  const Quat yaw = quat_from_euler_deg(0.f, surface.yaw_rad * kRadToDeg, 0.f);
+  const float thick = 0.012f;
+  const char* edge_ids[4] = {"e0", "e1", "e2", "e3"};
+  const Vec3 edge_scale[4] = {{thick, thick, surface.depth_m},
+                              {surface.width_m, thick, thick},
+                              {thick, thick, surface.depth_m},
+                              {surface.width_m, thick, thick}};
+  const Vec3 edge_mid[4] = {(corners[0] + corners[1]) * 0.5f, (corners[1] + corners[2]) * 0.5f,
+                            (corners[2] + corners[3]) * 0.5f, (corners[3] + corners[0]) * 0.5f};
+  auto spawn_helper = [&](const std::string& suffix, Vec3 pos, Vec3 scale, const char* color) {
+    Json p = Json::object();
+    p.set("id", Json(std::string("__sf_outline_") + surface.id + "_" + suffix));
+    p.set("source", Json("unit_cube"));
+    p.set("x", Json(pos.x));
+    p.set("y", Json(pos.y));
+    p.set("z", Json(pos.z));
+    Json sc = Json::array();
+    sc.push(Json(scale.x));
+    sc.push(Json(scale.y));
+    sc.push(Json(scale.z));
+    p.set("scale", std::move(sc));
+    Json rot = Json::array();
+    rot.push(Json(yaw.w));
+    rot.push(Json(yaw.x));
+    rot.push(Json(yaw.y));
+    rot.push(Json(yaw.z));
+    p.set("rotation", std::move(rot));
+    p.set("color", Json(color));
+    p.set("solid", Json(true));
+    p.set("opacity", Json(static_cast<double>(clampf(opacity, 0.02f, 1.f))));
+    p.set("helper", Json(true));
+    scenegraph_.spawn_3d_model(p);
+  };
+  for (int i = 0; i < 4; ++i) spawn_helper(edge_ids[i], edge_mid[i], edge_scale[i], "#38bdf8");
+  const char* corner_ids[4] = {"c0", "c1", "c2", "c3"};
+  const Vec3 handle{0.03f, 0.03f, 0.03f};
+  for (int i = 0; i < 4; ++i) spawn_helper(corner_ids[i], corners[i], handle, "#fbbf24");
+}
+
+Json Scene::trigger_haptic(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
-  const auto now = std::chrono::steady_clock::now();
+  std::string hand = params.at("hand").as_string("auto");
+  int duration = params.at("duration_us").as_int(static_cast<int>(kHapticCaptureDurationUs));
+  if (duration <= 0) duration = static_cast<int>(kHapticCaptureDurationUs);
+  if (duration > 65535) duration = 65535;
+  ControllerSample picked = pick_hand(hand);
+  if (hand == "auto" || hand.empty()) hand = picked.role.empty() ? "right" : picked.role;
+  const bool fired =
+      backend_->trigger_haptic_pulse(hand, static_cast<unsigned short>(duration));
+  Json r = Json::object();
+  r.set("ok", Json(true));
+  r.set("fired", Json(fired));
+  r.set("hand", Json(hand));
+  r.set("duration_us", Json(duration));
+  r.set("mock", Json(std::string(backend_->name()) == "mock"));
+  return r;
+}
+
+Json Scene::list_surfaces() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  Json r = Json::object();
+  r.set("ok", Json(true));
+  r.set("surfaces", surfaces_.to_json());
+  return r;
+}
+
+Json Scene::remove_surface(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  const std::string id = params.at("surface_id").as_string(params.at("id").as_string());
+  Json r = Json::object();
+  if (id.empty()) {
+    r.set("ok", Json(false));
+    r.set("error", Json("surface_id is required"));
+    return r;
+  }
+  const bool removed = surfaces_.remove(id);
+  if (removed) persist_surfaces();
+  if (outline_.surface_id == id) hide_surface_outline();
+  r.set("ok", Json(removed));
+  r.set("id", Json(id));
+  r.set("removed", Json(removed));
+  if (!removed) r.set("error", Json("unknown surface id"));
+  return r;
+}
+
+Json Scene::mark_surface(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  const std::string name = params.at("name").as_string("table");
+  const std::string hand = params.at("hand").as_string("auto");
+  const float width = static_cast<float>(params.at("width_m").as_number(kDefaultSurfaceWidthM));
+  const float depth = static_cast<float>(params.at("depth_m").as_number(kDefaultSurfaceDepthM));
+  const float y_off =
+      static_cast<float>(params.at("y_offset_m").as_number(kControllerShellOffsetM));
+  ControllerSample c = pick_hand(hand);
+  RestingSample sample = sample_from_controller(c);
+  Vec3 pos = sample.position;
+  if (params.has("x") || params.has("y") || params.has("z")) {
+    pos = json_xyz(params, pos);
+  }
+  Surface s;
+  s.name = name;
+  s.center = surface_center_from_controller(pos, y_off);
+  s.width_m = std::max(kMinSurfaceSizeM, width);
+  s.depth_m = std::max(kMinSurfaceSizeM, depth);
+  s.yaw_rad = surface_yaw_from_sample(sample);
+  s.source = "manual";
+  if (params.has("yaw_rad")) s.yaw_rad = static_cast<float>(params.at("yaw_rad").as_number(s.yaw_rad));
+  Surface added = surfaces_.add(s);
+  persist_surfaces();
+  show_surface_outline(added, kOutlineFadeUntouchedS);
+  Json r = Json::object();
+  r.set("ok", Json(true));
+  r.set("surface", surface_json(added));
+  r.set("id", Json(added.id));
+  r.set("hand", Json(c.role));
+  return r;
+}
+
+Json Scene::apply_impulse(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  const std::string id =
+      params.at("object_id").as_string(params.at("id").as_string());
+  Json r = Json::object();
+  if (id.empty()) {
+    r.set("ok", Json(false));
+    r.set("error", Json("object_id is required"));
+    return r;
+  }
+  Model3D* model = nullptr;
+  for (auto& m : scenegraph_.mutable_models()) {
+    if (m.id == id) {
+      model = &m;
+      break;
+    }
+  }
+  if (!model) {
+    r.set("ok", Json(false));
+    r.set("error", Json("unknown model id"));
+    return r;
+  }
+  Vec3 impulse;
+  if (params.at("impulse").is_array() && params.at("impulse").items().size() >= 3) {
+    const auto& v = params.at("impulse").items();
+    impulse.x = static_cast<float>(v[0].as_number());
+    impulse.y = static_cast<float>(v[1].as_number());
+    impulse.z = static_cast<float>(v[2].as_number());
+  } else {
+    impulse.x = static_cast<float>(params.at("x").as_number(0.0));
+    impulse.y = static_cast<float>(params.at("y").as_number(0.0));
+    impulse.z = static_cast<float>(params.at("z").as_number(0.0));
+  }
+  if (!model->physics) {
+    model->physics = true;
+    model->mass = std::max(model->mass, 0.001f);
+  }
+  PhysicsBody body;
+  body.position = model->position;
+  body.velocity = model->velocity;
+  body.half_extents = model->scale * 0.5f;
+  body.mass = model->mass;
+  body.restitution = model->restitution;
+  body.friction = model->friction;
+  body.enabled = true;
+  body.sleeping = model->sleeping;
+  sf::apply_impulse(&body, impulse);
+  model->velocity = body.velocity;
+  model->sleeping = body.sleeping;
+  r.set("ok", Json(true));
+  r.set("id", Json(id));
+  r.set("velocity", vec_json(model->velocity));
+  r.set("sleeping", Json(model->sleeping));
+  return r;
+}
+
+Json Scene::set_object_physics(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  const std::string id =
+      params.at("object_id").as_string(params.at("id").as_string());
+  Json r = Json::object();
+  if (id.empty()) {
+    r.set("ok", Json(false));
+    r.set("error", Json("object_id is required"));
+    return r;
+  }
+  Model3D* model = nullptr;
+  for (auto& m : scenegraph_.mutable_models()) {
+    if (m.id == id) {
+      model = &m;
+      break;
+    }
+  }
+  if (!model) {
+    r.set("ok", Json(false));
+    r.set("error", Json("unknown model id"));
+    return r;
+  }
+  if (params.has("physics")) model->physics = params.at("physics").as_bool(true);
+  else model->physics = true;
+  if (params.has("mass"))
+    model->mass = std::max(0.001f, static_cast<float>(params.at("mass").as_number(model->mass)));
+  if (params.has("restitution"))
+    model->restitution =
+        clampf(static_cast<float>(params.at("restitution").as_number(model->restitution)), 0.f, 1.f);
+  if (params.has("friction"))
+    model->friction =
+        clampf(static_cast<float>(params.at("friction").as_number(model->friction)), 0.f, 2.f);
+  if (params.at("velocity").is_array() && params.at("velocity").items().size() >= 3) {
+    const auto& v = params.at("velocity").items();
+    model->velocity.x = static_cast<float>(v[0].as_number());
+    model->velocity.y = static_cast<float>(v[1].as_number());
+    model->velocity.z = static_cast<float>(v[2].as_number());
+    model->sleeping = false;
+  }
+  if (params.has("sleeping")) model->sleeping = params.at("sleeping").as_bool(false);
+  r.set("ok", Json(true));
+  r.set("id", Json(id));
+  r.set("model", scenegraph_.model_json(*model));
+  return r;
+}
+
+void Scene::tick_resting(float dt) {
+  PoseSample hmd = backend_->hmd_pose();
+  const Vec3 hmd_pos = hmd.valid ? hmd.position : Vec3{0.f, 1.6f, 0.f};
+  RestingHandState* states[2] = {&rest_left_, &rest_right_};
+  const char* roles[2] = {"left", "right"};
+  ControllerSample left;
+  left.role = "left";
+  ControllerSample right;
+  right.role = "right";
+  for (const auto& c : backend_->controllers()) {
+    if (c.role == "left")
+      left = c;
+    else if (c.role == "right")
+      right = c;
+  }
+  ControllerSample hands[2] = {left, right};
+  for (int i = 0; i < 2; ++i) {
+    RestingSample sample = sample_from_controller(hands[i]);
+    sample.role = roles[i];
+    bool should = false;
+    resting_update(states[i], sample, hmd_pos, dt, &should);
+    if (!should) continue;
+    Vec3 table = surface_center_from_controller(sample.position);
+    if (surfaces_.contains_controller(table)) continue;
+    Surface s;
+    s.name = std::string("resting-") + roles[i];
+    s.center = table;
+    s.width_m = kDefaultSurfaceWidthM;
+    s.depth_m = kDefaultSurfaceDepthM;
+    s.yaw_rad = surface_yaw_from_sample(sample);
+    s.source = "resting";
+    Surface added = surfaces_.add(s);
+    persist_surfaces();
+    show_surface_outline(added, kOutlineFadeUntouchedS);
+  }
+}
+
+void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controllers) {
+  if (!outline_.visible || outline_.surface_id.empty()) return;
+  Surface* surface = surfaces_.find(outline_.surface_id);
+  if (!surface) {
+    hide_surface_outline();
+    return;
+  }
+  bool holding = false;
+  for (const auto& c : controllers) {
+    if (!c.connected || !c.pose.valid) continue;
+    if (c.trigger_value < 0.5f) continue;
+    const int hit = pick_corner_hit(*surface, c.origin, c.direction, c.origin);
+    if (outline_.dragging && outline_.drag_hand == c.role) {
+      holding = true;
+      Vec3 plane;
+      if (!ray_hit_plane_y(c.origin, c.direction, surface->center.y, &plane)) {
+        plane = c.origin;
+        plane.y = surface->center.y;
+      }
+      *surface = resize_surface_corner(*surface, outline_.drag_corner, plane);
+      persist_surfaces();
+      outline_.age_s = 0.f;
+      outline_.opacity = 1.f;
+      upsert_outline_models(*surface, outline_.opacity);
+      continue;
+    }
+    if (hit >= 0) {
+      outline_.dragging = true;
+      outline_.drag_corner = hit;
+      outline_.drag_hand = c.role;
+      outline_.age_s = 0.f;
+      outline_.opacity = 1.f;
+      holding = true;
+      Vec3 plane;
+      if (!ray_hit_plane_y(c.origin, c.direction, surface->center.y, &plane)) {
+        plane = c.origin;
+        plane.y = surface->center.y;
+      }
+      *surface = resize_surface_corner(*surface, hit, plane);
+      persist_surfaces();
+      upsert_outline_models(*surface, outline_.opacity);
+    }
+  }
+  if (outline_.dragging && !holding) {
+    outline_.dragging = false;
+    outline_.drag_corner = -1;
+    outline_.drag_hand.clear();
+    outline_.age_s = 0.f;
+    outline_.fade_after_s = kOutlineFadeAfterDragS;
+    outline_.opacity = 1.f;
+    persist_surfaces();
+  }
+  if (outline_.dragging) return;
+  outline_.age_s += dt;
+  if (outline_.age_s < outline_.fade_after_s) return;
+  const float fade_s = 0.4f;
+  const float t = (outline_.age_s - outline_.fade_after_s) / fade_s;
+  if (t >= 1.f) {
+    hide_surface_outline();
+    return;
+  }
+  outline_.opacity = lerpf(0.55f, 0.02f, t);
+  upsert_outline_models(*surface, outline_.opacity);
+}
+
+void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controllers) {
+  bool any = false;
+  for (const auto& m : scenegraph_.models()) {
+    if (m.physics && !m.helper) {
+      any = true;
+      break;
+    }
+  }
+  if (!any) return;
+
+  PhysicsWorld world;
+  world.floor_y = 0.f;
+  bool fallback = false;
+  world.chaperone = backend_->chaperone(&fallback);
+  world.surfaces = surfaces_.surfaces();
+
+  std::vector<ControllerKinematic> kin;
+  for (const auto& c : controllers) {
+    ControllerKinematic k;
+    k.connected = c.connected && c.pose.valid;
+    k.position = c.origin;
+    k.direction = c.direction;
+    auto it = prev_controller_pos_.find(c.role);
+    if (it != prev_controller_pos_.end() && dt > 1e-5f) {
+      k.velocity = (c.origin - it->second) * (1.f / dt);
+    }
+    kin.push_back(k);
+    if (c.connected) prev_controller_pos_[c.role] = c.origin;
+  }
+
+  bool moved = false;
+  for (auto& model : scenegraph_.mutable_models()) {
+    if (!model.physics || model.helper) continue;
+    PhysicsBody body;
+    body.position = model.position;
+    body.velocity = model.velocity;
+    body.half_extents = model.scale * 0.5f;
+    body.mass = model.mass;
+    body.restitution = model.restitution;
+    body.friction = model.friction;
+    body.enabled = true;
+    body.sleeping = model.sleeping;
+    const Vec3 before = body.position;
+    physics_step(&body, dt, world, kin);
+    model.position = body.position;
+    model.velocity = body.velocity;
+    model.sleeping = body.sleeping;
+    if (length(model.position - before) > 1e-6f || !model.sleeping) moved = true;
+  }
+  if (moved) {
+    std::string err;
+    scenegraph_.publish_now(&err);
+  }
+}
+
+void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& now) {
   if (gliding_) {
     const float elapsed = std::chrono::duration<float>(now - glide_start_).count();
     if (elapsed >= glide_duration_s_) {
@@ -798,6 +1215,48 @@ void Scene::tick() {
     std::string err;
     backend_->set_overlay_transform(kv.second.overlay_key, m, &err);
   }
+  const auto controllers = backend_->controllers();
+  tick_resting(dt);
+  tick_outline(dt, controllers);
+  tick_physics(dt, controllers);
+}
+
+void Scene::bind_scenegraph_mailbox(IVRMailbox* mailbox) {
+  std::lock_guard<std::mutex> lock(mu_);
+  scenegraph_.bind_mailbox(mailbox);
+}
+
+void Scene::shutdown_scenegraph() {
+  std::lock_guard<std::mutex> lock(mu_);
+  scenegraph_.shutdown();
+}
+
+void Scene::tick() {
+  const auto now = std::chrono::steady_clock::now();
+  float dt = 1.f / 60.f;
+  if (have_last_tick_) {
+    dt = std::chrono::duration<float>(now - last_tick_).count();
+  }
+  dt = clampf(dt, 0.f, 0.05f);
+  std::lock_guard<std::mutex> lock(mu_);
+  last_tick_ = now;
+  have_last_tick_ = true;
+  tick_locked(dt, now);
+}
+
+void Scene::tick(float dt) {
+  std::lock_guard<std::mutex> lock(mu_);
+  dt = clampf(dt, 0.f, 0.25f);
+  std::chrono::steady_clock::time_point now;
+  if (have_last_tick_) {
+    now = last_tick_ + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                           std::chrono::duration<float>(dt));
+  } else {
+    now = std::chrono::steady_clock::now();
+  }
+  last_tick_ = now;
+  have_last_tick_ = true;
+  tick_locked(dt, now);
 }
 
 }  // namespace sf

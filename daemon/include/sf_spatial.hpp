@@ -25,6 +25,9 @@ struct ChaperoneBounds {
   float play_width = 2.f;
   float play_depth = 2.f;
   bool valid = false;
+  // Standing-space play-area quad from IVRChaperone::GetPlayAreaRect when live.
+  Vec3 play_rect[4]{};
+  bool has_play_rect = false;
 };
 
 struct StagingInput {

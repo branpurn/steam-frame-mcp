@@ -17,6 +17,7 @@ EXPECTED_TOOLS = {
     "close_window",
     "capture_screen",
     "capture_fov",
+    "set_capture_preferences",
     "input_action",
     "cursor_glide",
     "cursor_hide",
@@ -25,6 +26,11 @@ EXPECTED_TOOLS = {
     "clear_drawings",
     "spawn_3d_model",
     "remove_3d_model",
+    "apply_impulse",
+    "set_object_physics",
+    "mark_surface",
+    "remove_surface",
+    "list_surfaces",
 }
 
 
@@ -63,6 +69,7 @@ def test_spatial_and_cursor_tools(mock_client: DaemonClient) -> None:
     assert "gamescope_windows" in state
     assert "hmd" in state
     assert "overlays" in state
+    assert "surfaces" in state
     proj = state["hmd"]["projection"]
     assert proj["left_eye"]["left"] == -1.670
     assert proj["screenshot_fov_h_deg"] == 85.0

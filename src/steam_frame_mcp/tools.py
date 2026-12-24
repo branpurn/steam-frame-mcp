@@ -24,6 +24,9 @@ from steam_frame_mcp.input_ei import input_action as input_action_impl
 from steam_frame_mcp.model_convert import resolve_model_source
 from steam_frame_mcp.parsers import parse_vrcmd_overlays
 from steam_frame_mcp.runtime import run_cmd, vrcmd_path
+from steam_frame_mcp.settings import resolve_capture_preferences
+from steam_frame_mcp.settings import set_capture_preferences as store_prefs
+from steam_frame_mcp.shutter import HAPTIC_DURATION_US, play_shutter_sound
 from steam_frame_mcp.spatial import (
     CURSOR_STATUS,
     Chaperone,
@@ -418,6 +421,33 @@ async def _try_v4l2(out: Path, notes: list[str], video_device: str) -> dict[str,
     return None
 
 
+def _fire_capture_cues(
+    controller_role: str | None,
+    shutter_sound: bool | None,
+) -> dict[str, Any]:
+    prefs = resolve_capture_preferences(shutter_sound=shutter_sound)
+    cues: dict[str, Any] = {
+        "shutter_sound": prefs.shutter_sound,
+        "shutter_haptic": prefs.shutter_haptic,
+        "shutter_played": False,
+        "haptic_ok": False,
+    }
+    if prefs.shutter_sound:
+        played = play_shutter_sound()
+        cues["shutter_played"] = bool(played.get("played"))
+        if played.get("player"):
+            cues["shutter_player"] = played["player"]
+    if prefs.shutter_haptic:
+        hand = controller_role or "auto"
+        haptic = _daemon_call(
+            "trigger_haptic",
+            {"hand": hand, "duration_us": HAPTIC_DURATION_US},
+        )
+        cues["haptic_ok"] = bool(haptic.get("ok") and haptic.get("fired", True))
+        cues["haptic"] = haptic
+    return cues
+
+
 async def capture_fov(
     controller: str = "auto",
     annotate_laser: bool = True,
@@ -428,6 +458,7 @@ async def capture_fov(
     max_width: int = 1280,
     path: str | None = None,
     include_base64: bool = False,
+    shutter_sound: bool | None = None,
 ) -> dict[str, Any]:
     """Capture mixed-reality FOV via IVRScreenshots, then visible HeadsetView, then V4L2."""
     t0 = time.monotonic()
@@ -480,6 +511,8 @@ async def capture_fov(
             "pointed_overlay": None,
             "laser_2d": None,
             "hmd_position": hmd_position,
+            "shutter_sound": False,
+            "shutter_haptic": False,
         }
         return payload
 
@@ -498,6 +531,8 @@ async def capture_fov(
             "pointed_overlay": None,
             "laser_2d": None,
             "hmd_position": hmd_position,
+            "shutter_sound": False,
+            "shutter_haptic": False,
         }
 
     sample = _pick_controller(state, controller)
@@ -553,9 +588,77 @@ async def capture_fov(
         "non_blank": True,
         "controller": None if not sample else sample.get("role"),
     }
+    payload.update(_fire_capture_cues(payload["controller"], shutter_sound))
     if crop_path:
         payload["crop_path"] = crop_path
     return _attach_image_fields(payload, out, include_base64)
+
+
+def set_capture_preferences(
+    shutter_sound: bool | None = None,
+    shutter_haptic: bool | None = None,
+) -> dict[str, Any]:
+    prefs = store_prefs(shutter_sound=shutter_sound, shutter_haptic=shutter_haptic)
+    return {
+        "ok": True,
+        "shutter_sound": prefs.shutter_sound,
+        "shutter_haptic": prefs.shutter_haptic,
+    }
+
+
+def mark_surface(
+    name: str,
+    hand: str = "auto",
+    width_m: float = 0.8,
+    depth_m: float = 0.5,
+    y_offset_m: float = 0.035,
+) -> dict[str, Any]:
+    return _daemon_call(
+        "mark_surface",
+        {
+            "name": name,
+            "hand": hand,
+            "width_m": width_m,
+            "depth_m": depth_m,
+            "y_offset_m": y_offset_m,
+        },
+    )
+
+
+def remove_surface(surface_id: str) -> dict[str, Any]:
+    return _daemon_call("remove_surface", {"surface_id": surface_id})
+
+
+def list_surfaces() -> dict[str, Any]:
+    result = _daemon_call("list_surfaces")
+    if "surfaces" not in result:
+        result.setdefault("surfaces", [])
+    result.setdefault("ok", "error" not in result)
+    return result
+
+
+def apply_impulse(object_id: str, impulse: list[float]) -> dict[str, Any]:
+    return _daemon_call("apply_impulse", {"object_id": object_id, "impulse": list(impulse)})
+
+
+def set_object_physics(
+    object_id: str,
+    physics: bool = True,
+    mass: float | None = None,
+    restitution: float | None = None,
+    friction: float | None = None,
+    velocity: list[float] | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"object_id": object_id, "physics": physics}
+    if mass is not None:
+        params["mass"] = mass
+    if restitution is not None:
+        params["restitution"] = restitution
+    if friction is not None:
+        params["friction"] = friction
+    if velocity is not None:
+        params["velocity"] = list(velocity)
+    return _daemon_call("set_object_physics", params)
 
 
 def input_action(
@@ -713,6 +816,11 @@ def spawn_3d_model(
     model_id: str | None = None,
     auto_stage: bool = True,
     move_cursor: bool = True,
+    physics: bool = False,
+    mass: float = 1.0,
+    restitution: float = 0.45,
+    friction: float = 0.6,
+    velocity: list[float] | None = None,
 ) -> dict[str, Any]:
     resolved = resolve_model_source(source)
     if not resolved.get("ok"):
@@ -724,7 +832,13 @@ def spawn_3d_model(
         "solid": solid,
         "opacity": opacity,
         "wireframe": wireframe,
+        "physics": physics,
+        "mass": mass,
+        "restitution": restitution,
+        "friction": friction,
     }
+    if velocity is not None:
+        params["velocity"] = list(velocity)
     if model_id:
         params["id"] = model_id
     if color:

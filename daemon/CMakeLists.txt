@@ -46,6 +46,8 @@ set(SF_CORE_SOURCES
   src/sf_scene.cpp
   src/sf_rpc.cpp
   src/scenegraph.cpp
+  src/sf_surface.cpp
+  src/sf_physics.cpp
 )
 
 add_library(sf_core STATIC ${SF_CORE_SOURCES})
