@@ -59,6 +59,72 @@ static void test_spatial() {
   CHECK(out.z >= -0.75f - 1e-4f);
 }
 
+static void test_controller_rays_and_overlay_hits() {
+  // OpenVR controller forward is local -Z, same as the HMD.
+  sf::Mat34 identity = sf::identity_at({0.f, 1.4f, -0.2f});
+  sf::Vec3 forward = sf::controller_forward(identity);
+  CHECK(std::fabs(forward.x) < 1e-5f);
+  CHECK(std::fabs(forward.y) < 1e-5f);
+  CHECK(forward.z < -0.9f);
+
+  sf::Vec3 origin{0.3f, 1.5f, -0.2f};
+  sf::Mat34 aimed = sf::controller_aim_pose(origin, {1.f, 0.f, 0.f});
+  sf::Vec3 aimed_forward = sf::controller_forward(aimed);
+  CHECK(aimed_forward.x > 0.9f);
+  CHECK(std::fabs(aimed_forward.y) < 1e-4f);
+  CHECK(std::fabs(aimed_forward.z) < 1e-4f);
+
+  sf::OverlayQuad dashboard;
+  dashboard.key = "valve.steam.gamepadui.main";
+  dashboard.name = "Dashboard";
+  dashboard.visible = true;
+  dashboard.pose = sf::identity_at({0.f, 1.4f, -1.2f});
+  dashboard.width_m = 1.4f;
+  dashboard.height_m = 0.f;
+
+  sf::OverlayHit hit;
+  CHECK(sf::ray_hits_overlay({-0.1f, 1.4f, -0.2f}, {0.f, 0.f, -1.f}, dashboard, &hit));
+  CHECK(hit.hit);
+  CHECK(hit.overlay_key == "valve.steam.gamepadui.main");
+  CHECK(std::fabs(hit.point.x + 0.1f) < 1e-4f);
+  CHECK(std::fabs(hit.point.y - 1.4f) < 1e-4f);
+  CHECK(std::fabs(hit.point.z + 1.2f) < 1e-4f);
+  CHECK(std::fabs(hit.distance_m - 1.0f) < 1e-4f);
+  CHECK(std::fabs(hit.uv.x - (0.5f + (-0.1f) / 1.4f)) < 1e-4f);
+  CHECK(std::fabs(hit.uv.y - 0.5f) < 1e-4f);
+
+  sf::OverlayHit miss;
+  CHECK(!sf::ray_hits_overlay({0.3f, 1.5f, -0.2f}, {1.f, 0.f, 0.f}, dashboard, &miss));
+  CHECK(!miss.hit);
+
+  sf::OverlayQuad cursor;
+  cursor.key = "steam.frame.mcp.cursor";
+  cursor.visible = true;
+  cursor.pose = sf::identity_at({-0.1f, 1.4f, -0.6f});
+  cursor.width_m = 0.16f;
+  cursor.height_m = 0.16f;
+  CHECK(sf::is_cursor_overlay_key(cursor.key));
+  CHECK(!sf::ray_hits_overlay({-0.1f, 1.4f, -0.2f}, {0.f, 0.f, -1.f}, cursor, nullptr));
+
+  std::vector<sf::OverlayQuad> overlays{dashboard, cursor};
+  sf::OverlayHit closest =
+      sf::closest_overlay_hit({-0.1f, 1.4f, -0.2f}, {0.f, 0.f, -1.f}, overlays);
+  CHECK(closest.hit);
+  CHECK(closest.overlay_key == "valve.steam.gamepadui.main");
+
+  sf::OverlayHit empty =
+      sf::closest_overlay_hit({0.3f, 1.5f, -0.2f}, {1.f, 0.f, 0.f}, overlays);
+  CHECK(!empty.hit);
+
+  sf::Vec3 air = sf::open_air_aim_point({0.3f, 1.5f, -0.2f}, {1.f, 0.f, 0.f});
+  CHECK(std::fabs(air.x - 1.3f) < 1e-4f);
+
+  CHECK(std::fabs(sf::cursor_idle_alpha(0.5f, 5.f, 0.65f) - 1.f) < 1e-5f);
+  CHECK(std::fabs(sf::cursor_idle_alpha(5.f, 5.f, 0.65f) - 1.f) < 1e-5f);
+  CHECK(sf::cursor_idle_alpha(5.65f, 5.f, 0.65f) < 0.05f);
+  CHECK(sf::cursor_idle_alpha(1.f, 0.f, 0.f) < 0.01f);
+}
+
 static void test_overlay_facing_and_flags() {
   const sf::Vec3 hmd{0.f, 1.6f, 0.f};
   const sf::Vec3 overlay{0.f, 1.48f, -1.0f};
@@ -249,6 +315,12 @@ static void test_raster() {
   CHECK(any);
   CHECK(label_bright);
   CHECK(sf::cursor_label() == "Grok");
+  CHECK(sf::format_cursor_label("") == "Grok");
+  CHECK(sf::format_cursor_label("drawing") == "Grok · drawing");
+  CHECK(sf::sanitize_cursor_status(" launching!! ") == "launching");
+  auto labeled = sf::render_cursor_orb(320, "clicking");
+  CHECK(labeled.width == 320);
+  CHECK(labeled.rgba.size() == 320u * 320u * 4u);
   auto callout = sf::render_callout("Title", "Body text for the card", "AI", {56, 189, 248, 255});
   CHECK(callout.width == 960);
   CHECK(callout.height == 540);
@@ -288,6 +360,22 @@ static void test_mock_scene() {
 
   sf::Json state = scene.spatial_state();
   CHECK(state.at("overlays").items().size() >= 3);
+  const sf::Json& left = state.at("controllers").at("left");
+  const sf::Json& right = state.at("controllers").at("right");
+  CHECK(left.at("connected").as_bool());
+  CHECK(left.at("valid").as_bool());
+  CHECK(left.at("direction").at("z").as_number() < -0.9);
+  CHECK(left.at("hit").is_object());
+  CHECK(left.at("hit").at("overlay_key").as_string() == "valve.steam.gamepadui.main");
+  CHECK(std::fabs(left.at("hit").at("distance_m").as_number() - 1.0) < 1e-3);
+  CHECK(left.at("hit").at("uv").at("u").is_number());
+  CHECK(left.at("buttons").at("trigger").as_bool());
+  CHECK(left.at("aim_point").is_object());
+  CHECK(right.at("connected").as_bool());
+  CHECK(right.at("valid").as_bool());
+  CHECK(right.at("hit").is_null());
+  CHECK(right.at("direction").at("x").as_number() > 0.9);
+  CHECK(std::fabs(right.at("aim_point").at("x").as_number() - 1.3) < 1e-3);
   bool saw_dashboard = false;
   for (const auto& o : state.at("overlays").items()) {
     CHECK(o.at("pose_source").as_string() == "GetTransformForOverlayCoordinates");
@@ -301,9 +389,29 @@ static void test_mock_scene() {
 
   sf::Json glide_params = sf::Json::object();
   glide_params.set("auto_stage", sf::Json(true));
+  glide_params.set("status", sf::Json("launching"));
   sf::Json glide = scene.cursor_glide(glide_params);
   CHECK(glide.at("ok").as_bool());
   CHECK(glide.at("staged").as_bool());
+  CHECK(glide.at("status").as_string() == "launching");
+  CHECK(glide.at("label").as_string() == "Grok · launching");
+  CHECK(std::fabs(glide.at("alpha").as_number() - 1.0) < 1e-5);
+
+  sf::Json fade_params = sf::Json::object();
+  fade_params.set("x", sf::Json(0.2));
+  fade_params.set("y", sf::Json(1.4));
+  fade_params.set("z", sf::Json(-0.8));
+  fade_params.set("duration_s", sf::Json(0.0));
+  fade_params.set("idle_timeout_s", sf::Json(0.0));
+  fade_params.set("fade_duration_s", sf::Json(0.0));
+  fade_params.set("status", sf::Json("clicking"));
+  sf::Json faded_glide = scene.cursor_glide(fade_params);
+  CHECK(faded_glide.at("ok").as_bool());
+  CHECK(faded_glide.at("label").as_string() == "Grok · clicking");
+  scene.tick();
+  sf::Json after_idle = scene.spatial_state();
+  CHECK(after_idle.at("cursor").at("visible").as_bool() == false);
+  CHECK(after_idle.at("cursor").at("alpha").as_number() < 0.05);
 
   sf::Json call = sf::Json::object();
   call.set("title", sf::Json("Hello"));
@@ -392,6 +500,7 @@ static void test_ei_dry_run() {
 int main() {
   test_json();
   test_spatial();
+  test_controller_rays_and_overlay_hits();
   test_overlay_facing_and_flags();
   test_vrchap();
   test_raster();

@@ -15,8 +15,9 @@ class MockDaemon:
         self.socket_path = socket_path
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self.cursor = {"x": 0.0, "y": 1.4, "z": -1.0, "visible": False}
+        self.cursor = {"x": 0.0, "y": 1.4, "z": -1.0, "visible": False, "alpha": 0.0, "status": ""}
         self.drawings: dict[str, dict[str, Any]] = {}
+        self.glides: list[dict[str, Any]] = []
 
     def start(self) -> None:
         Path(self.socket_path).unlink(missing_ok=True)
@@ -86,15 +87,53 @@ class MockDaemon:
                         [0.0, 0.0, 1.0, 0.0],
                     ],
                 },
-                "controllers": [
-                    {
+                "controllers": {
+                    "left": {
                         "role": "left",
+                        "connected": True,
+                        "valid": True,
+                        "origin": {"x": -0.1, "y": 1.4, "z": -0.2},
+                        "direction": {"x": 0.0, "y": 0.0, "z": -1.0},
                         "pose": {
                             "valid": True,
-                            "position": {"x": -0.25, "y": 1.1, "z": -0.35},
+                            "position": {"x": -0.1, "y": 1.4, "z": -0.2},
                         },
-                    }
-                ],
+                        "buttons": {
+                            "trigger": True,
+                            "grip": False,
+                            "menu": False,
+                            "trigger_value": 1.0,
+                        },
+                        "hit": {
+                            "overlay_key": "valve.steam.gamepadui.main",
+                            "name": "valve.steam.gamepadui.main",
+                            "point": {"x": -0.1, "y": 1.4, "z": -1.2},
+                            "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                            "distance_m": 1.0,
+                            "uv": {"u": 0.428571, "v": 0.5},
+                        },
+                        "aim_point": {"x": -0.1, "y": 1.4, "z": -1.2},
+                    },
+                    "right": {
+                        "role": "right",
+                        "connected": True,
+                        "valid": True,
+                        "origin": {"x": 0.3, "y": 1.5, "z": -0.2},
+                        "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                        "pose": {
+                            "valid": True,
+                            "position": {"x": 0.3, "y": 1.5, "z": -0.2},
+                        },
+                        "buttons": {
+                            "trigger": False,
+                            "grip": False,
+                            "menu": False,
+                            "trigger_value": 0.0,
+                        },
+                        "hit": None,
+                        "aim_point": {"x": 1.3, "y": 1.5, "z": -0.2},
+                    },
+                },
                 "chaperone": {
                     "valid": True,
                     "min_x": -1.0,
@@ -123,15 +162,27 @@ class MockDaemon:
                 "drawings": list(self.drawings.values()),
             }
         elif method == "cursor_glide":
+            status = str(params.get("status") or params.get("label") or "")
+            self.glides.append(dict(params))
             self.cursor.update(
                 {
                     "x": float(params.get("x", 0.0)),
                     "y": float(params.get("y", 1.4)),
                     "z": float(params.get("z", -1.0)),
                     "visible": True,
+                    "alpha": 1.0,
+                    "status": status,
                 }
             )
-            result = {"ok": True, "to": dict(self.cursor), "staged": params.get("auto_stage", False)}
+            label = "Grok · " + status if status else "Grok"
+            result = {
+                "ok": True,
+                "to": dict(self.cursor),
+                "staged": params.get("auto_stage", False),
+                "status": status,
+                "label": label,
+                "alpha": 1.0,
+            }
         elif method == "cursor_hide":
             self.cursor["visible"] = False
             result = {"ok": True, "visible": False}

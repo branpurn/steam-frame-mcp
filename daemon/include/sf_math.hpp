@@ -71,8 +71,9 @@ inline Vec3 mat_axis_x(const Mat34& m) { return {m.m[0][0], m.m[1][0], m.m[2][0]
 inline Vec3 mat_axis_y(const Mat34& m) { return {m.m[0][1], m.m[1][1], m.m[2][1]}; }
 inline Vec3 mat_axis_z(const Mat34& m) { return {m.m[0][2], m.m[1][2], m.m[2][2]}; }
 
-// OpenVR HMD looks down local -Z.
+// OpenVR HMD and controller poses look down local -Z (laser aim is -Z).
 inline Vec3 hmd_forward(const Mat34& m) { return normalize(mat_axis_z(m) * -1.f); }
+inline Vec3 controller_forward(const Mat34& m) { return hmd_forward(m); }
 inline Vec3 hmd_up(const Mat34& m) { return normalize(mat_axis_y(m)); }
 inline Vec3 hmd_right(const Mat34& m) { return normalize(mat_axis_x(m)); }
 
@@ -165,6 +166,11 @@ inline Mat34 identity_at(Vec3 p) {
   m.m[1][3] = p.y;
   m.m[2][3] = p.z;
   return m;
+}
+
+// Controller device-to-absolute pose: local -Z aims along `forward`.
+inline Mat34 controller_aim_pose(Vec3 origin, Vec3 forward) {
+  return billboard_facing_hmd(origin, origin - forward);
 }
 
 }  // namespace sf

@@ -5,9 +5,12 @@ from steam_frame_mcp.spatial import (
     chaperone_from_play_area,
     clamp_to_chaperone,
     compute_staging_point,
+    controller_aim_point,
     cursor_first_sequence,
     hmd_axes,
     matrix_from_pose,
+    normalize_controllers,
+    park_beside_panel,
     point_overlaps_panel,
 )
 
@@ -78,6 +81,74 @@ def test_consecutive_drawings_stage_side_by_side() -> None:
     second = compute_staging_point(hmd, [obstacle], chap)
     assert (second.point - first.point).length() >= 0.40
     assert abs(second.point.x - first.point.x) >= 0.35
+
+
+def test_park_beside_panel_offset_from_center() -> None:
+    hmd = Vec3(0.0, 1.6, 0.0)
+    panel = Vec3(0.0, 1.4, -1.2)
+    parked = park_beside_panel(panel, 1.4, hmd)
+    assert parked.x > panel.x + 0.2
+    assert (parked - panel).length() > 0.2
+
+
+def test_normalize_controllers_object_and_legacy_array() -> None:
+    structured = normalize_controllers(
+        {
+            "left": {
+                "connected": True,
+                "valid": True,
+                "origin": {"x": 0.0, "y": 1.4, "z": 0.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": -1.0},
+                "hit": {
+                    "overlay_key": "valve.steam.gamepadui.main",
+                    "point": {"x": 0.0, "y": 1.4, "z": -1.2},
+                },
+            }
+        }
+    )
+    assert structured["left"]["connected"] is True
+    assert structured["left"]["hit"]["overlay_key"] == "valve.steam.gamepadui.main"
+    assert structured["right"]["connected"] is False
+    assert structured["right"]["hit"] is None
+
+    legacy = normalize_controllers(
+        [
+            {
+                "role": "right",
+                "connected": True,
+                "valid": True,
+                "origin": {"x": 0.3, "y": 1.5, "z": -0.2},
+                "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "hit": None,
+            }
+        ]
+    )
+    assert legacy["left"]["connected"] is False
+    assert legacy["right"]["connected"] is True
+    assert legacy["right"]["aim_point"]["x"] == 1.3
+
+
+def test_controller_aim_point_hit_and_open_air() -> None:
+    hit_point = controller_aim_point(
+        {
+            "connected": True,
+            "valid": True,
+            "hit": {"point": {"x": 0.1, "y": 1.4, "z": -1.2}},
+        }
+    )
+    assert hit_point == Vec3(0.1, 1.4, -1.2)
+
+    open_air = controller_aim_point(
+        {
+            "connected": True,
+            "valid": True,
+            "origin": {"x": 0.3, "y": 1.5, "z": -0.2},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "hit": None,
+        }
+    )
+    assert open_air == Vec3(1.3, 1.5, -0.2)
+    assert controller_aim_point({"connected": False, "valid": False}) is None
 
 
 def test_staging_follows_hmd_look_direction() -> None:

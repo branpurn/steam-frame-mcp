@@ -157,24 +157,13 @@ class OpenVrBackend : public VrBackend {
   }
 
   std::vector<ControllerSample> controllers() override {
-    std::vector<ControllerSample> out;
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
     vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.f, poses,
                                                     vr::k_unMaxTrackedDeviceCount);
-    for (uint32_t i = 0; i < vr::k_unMaxTrackedDeviceCount; ++i) {
-      if (vr::VRSystem()->GetTrackedDeviceClass(i) != vr::TrackedDeviceClass_Controller) continue;
-      ControllerSample c;
-      const auto role = vr::VRSystem()->GetControllerRoleForTrackedDeviceIndex(i);
-      if (role == vr::TrackedControllerRole_LeftHand)
-        c.role = "left";
-      else if (role == vr::TrackedControllerRole_RightHand)
-        c.role = "right";
-      else
-        c.role = "unknown";
-      c.pose = pose_from_matrix(from_hmd(poses[i].mDeviceToAbsoluteTracking), poses[i].bPoseIsValid);
-      out.push_back(c);
-    }
-    return out;
+    return {
+        sample_hand("left", vr::TrackedControllerRole_LeftHand, poses),
+        sample_hand("right", vr::TrackedControllerRole_RightHand, poses),
+    };
   }
 
   ChaperoneBounds chaperone(bool* used_file_fallback) override {
@@ -235,25 +224,7 @@ class OpenVrBackend : public VrBackend {
   }
 
   std::vector<OverlaySample> overlays() override {
-    std::vector<std::string> keys;
-    const std::string vrcmd = find_vrcmd();
-    if (!vrcmd.empty()) {
-      std::string cmd = "LD_LIBRARY_PATH=/opt/steamvr/bin/linuxarm64:/opt/steamvr/bin/linux64 ";
-      cmd += vrcmd;
-      cmd += " --overlays 2>/dev/null";
-      keys = parse_vrcmd_overlay_keys(run_capture(cmd));
-    }
-    const char* well_known[] = {
-        "valve.steam.gamepadui.main",
-        "valve.steam.gamepadui.bar",
-    };
-    for (const char* k : well_known) {
-      keys.push_back(k);
-    }
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      for (const auto& kv : handles_) keys.push_back(kv.first);
-    }
+    const std::vector<std::string> keys = overlay_keys();
 
     std::vector<OverlaySample> out;
     std::map<std::string, bool> seen;
@@ -387,6 +358,21 @@ class OpenVrBackend : public VrBackend {
     return true;
   }
 
+  bool set_overlay_alpha(const std::string& key, float alpha, std::string* error) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = handles_.find(key);
+    if (it == handles_.end()) {
+      if (error) *error = "unknown overlay";
+      return false;
+    }
+    auto err = vr::VROverlay()->SetOverlayAlpha(it->second, clampf(alpha, 0.f, 1.f));
+    if (err != vr::VROverlayError_None) {
+      if (error) *error = vr::VROverlay()->GetOverlayErrorNameFromEnum(err);
+      return false;
+    }
+    return true;
+  }
+
   bool destroy_overlay(const std::string& key) override {
     std::lock_guard<std::mutex> lock(mu_);
     auto it = handles_.find(key);
@@ -397,6 +383,98 @@ class OpenVrBackend : public VrBackend {
   }
 
  private:
+  std::vector<std::string> overlay_keys() {
+    std::vector<std::string> keys;
+    const std::string vrcmd = find_vrcmd();
+    if (!vrcmd.empty()) {
+      std::string cmd = "LD_LIBRARY_PATH=/opt/steamvr/bin/linuxarm64:/opt/steamvr/bin/linux64 ";
+      cmd += vrcmd;
+      cmd += " --overlays 2>/dev/null";
+      keys = parse_vrcmd_overlay_keys(run_capture(cmd));
+    }
+    const char* well_known[] = {
+        "valve.steam.gamepadui.main",
+        "valve.steam.gamepadui.bar",
+    };
+    for (const char* k : well_known) {
+      keys.push_back(k);
+    }
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      for (const auto& kv : handles_) keys.push_back(kv.first);
+    }
+    return keys;
+  }
+
+  OverlayHit closest_openvr_hit(Vec3 origin, Vec3 direction) {
+    OverlayHit best;
+    vr::VROverlayIntersectionParams_t params{};
+    params.vSource.v[0] = origin.x;
+    params.vSource.v[1] = origin.y;
+    params.vSource.v[2] = origin.z;
+    params.vDirection.v[0] = direction.x;
+    params.vDirection.v[1] = direction.y;
+    params.vDirection.v[2] = direction.z;
+    params.eOrigin = vr::TrackingUniverseStanding;
+
+    std::map<std::string, bool> seen;
+    for (const auto& key : overlay_keys()) {
+      if (seen[key] || is_cursor_overlay_key(key)) continue;
+      seen[key] = true;
+      vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
+      if (vr::VROverlay()->FindOverlay(key.c_str(), &handle) != vr::VROverlayError_None) {
+        continue;
+      }
+      if (!vr::VROverlay()->IsOverlayVisible(handle)) continue;
+      vr::VROverlayIntersectionResults_t results{};
+      if (!vr::VROverlay()->ComputeOverlayIntersection(handle, &params, &results)) {
+        continue;
+      }
+      if (results.fDistance < 1e-4f) continue;
+      if (best.hit && results.fDistance >= best.distance_m) continue;
+      char name[vr::k_unVROverlayMaxNameLength] = {0};
+      vr::VROverlay()->GetOverlayName(handle, name, sizeof(name));
+      best.hit = true;
+      best.overlay_key = key;
+      best.overlay_name = name;
+      best.point = {results.vPoint.v[0], results.vPoint.v[1], results.vPoint.v[2]};
+      best.normal = {results.vNormal.v[0], results.vNormal.v[1], results.vNormal.v[2]};
+      best.uv = {results.vUVs.v[0], results.vUVs.v[1]};
+      best.distance_m = results.fDistance;
+    }
+    return best;
+  }
+
+  ControllerSample sample_hand(const char* role, vr::ETrackedControllerRole hand,
+                               const vr::TrackedDevicePose_t* poses) {
+    ControllerSample c;
+    c.role = role;
+    const vr::TrackedDeviceIndex_t idx =
+        vr::VRSystem()->GetTrackedDeviceIndexForControllerRole(hand);
+    if (idx == vr::k_unTrackedDeviceIndexInvalid || idx >= vr::k_unMaxTrackedDeviceCount) {
+      return c;
+    }
+    const auto& p = poses[idx];
+    c.connected = p.bDeviceIsConnected || vr::VRSystem()->IsTrackedDeviceConnected(idx);
+    c.pose = pose_from_matrix(from_hmd(p.mDeviceToAbsoluteTracking),
+                              p.bPoseIsValid && p.bDeviceIsConnected);
+    if (c.connected && c.pose.valid) {
+      c.origin = c.pose.position;
+      c.direction = controller_forward(c.pose.matrix);
+      c.hit = closest_openvr_hit(c.origin, c.direction);
+    }
+    vr::VRControllerState_t st{};
+    if (vr::VRSystem()->GetControllerState(idx, &st, sizeof(st))) {
+      c.trigger = (st.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
+      c.grip = (st.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_Grip)) != 0;
+      c.menu = (st.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_ApplicationMenu)) != 0;
+      if (vr::k_unControllerStateAxisCount > 1) {
+        c.trigger_value = st.rAxis[1].x;
+      }
+    }
+    return c;
+  }
+
   bool ready_ = false;
   std::mutex mu_;
   std::map<std::string, vr::VROverlayHandle_t> handles_;

@@ -2,6 +2,7 @@
 
 #include "sf_raster.hpp"
 
+#include <cstdlib>
 #include <sstream>
 
 namespace sf {
@@ -41,9 +42,22 @@ Color parse_color(const Json& params, Color fallback) {
   return c;
 }
 
+float env_float(const char* name, float fallback, float lo, float hi) {
+  const char* env = std::getenv(name);
+  if (!env || !*env) return fallback;
+  char* end = nullptr;
+  const float v = std::strtof(env, &end);
+  if (end == env) return fallback;
+  return clampf(v, lo, hi);
+}
+
 }  // namespace
 
-Scene::Scene(VrBackend* backend) : backend_(backend) {}
+Scene::Scene(VrBackend* backend) : backend_(backend) {
+  idle_timeout_s_ = env_float("SF_CURSOR_IDLE_S", kCursorIdleTimeoutS, 0.f, 60.f);
+  fade_duration_s_ = env_float("SF_CURSOR_FADE_S", kCursorFadeDurationS, 0.f, 5.f);
+  last_activity_ = std::chrono::steady_clock::now();
+}
 
 Json Scene::vec_json(Vec3 v) const {
   Json o = Json::object();
@@ -51,6 +65,50 @@ Json Scene::vec_json(Vec3 v) const {
   o.set("y", Json(v.y));
   o.set("z", Json(v.z));
   return o;
+}
+
+Json Scene::uv_json(Vec2 uv) const {
+  Json o = Json::object();
+  o.set("u", Json(uv.x));
+  o.set("v", Json(uv.y));
+  return o;
+}
+
+Json Scene::hit_json(const OverlayHit& hit) const {
+  if (!hit.hit) return Json(nullptr);
+  Json o = Json::object();
+  o.set("overlay_key", Json(hit.overlay_key));
+  o.set("name", Json(hit.overlay_name));
+  o.set("point", vec_json(hit.point));
+  o.set("normal", vec_json(hit.normal));
+  o.set("distance_m", Json(hit.distance_m));
+  o.set("uv", uv_json(hit.uv));
+  return o;
+}
+
+Json Scene::controller_json(const ControllerSample& c) const {
+  Json item = Json::object();
+  item.set("role", Json(c.role));
+  item.set("connected", Json(c.connected));
+  item.set("valid", Json(c.pose.valid));
+  item.set("pose", pose_json(c.pose));
+  item.set("origin", vec_json(c.origin));
+  item.set("direction", vec_json(c.direction));
+  Json buttons = Json::object();
+  buttons.set("trigger", Json(c.trigger));
+  buttons.set("grip", Json(c.grip));
+  buttons.set("menu", Json(c.menu));
+  buttons.set("trigger_value", Json(c.trigger_value));
+  item.set("buttons", std::move(buttons));
+  item.set("hit", hit_json(c.hit));
+  if (c.connected && c.pose.valid) {
+    const Vec3 aim =
+        c.hit.hit ? c.hit.point : open_air_aim_point(c.origin, c.direction, kOpenAirAimDistanceM);
+    item.set("aim_point", vec_json(aim));
+  } else {
+    item.set("aim_point", Json(nullptr));
+  }
+  return item;
 }
 
 Json Scene::pose_json(const PoseSample& p) const {
@@ -102,13 +160,19 @@ Json Scene::spatial_state() {
   Json r = Json::object();
   r.set("backend", Json(backend_->name()));
   r.set("hmd", pose_json(backend_->hmd_pose()));
-  Json controllers = Json::array();
+  ControllerSample left;
+  left.role = "left";
+  ControllerSample right;
+  right.role = "right";
   for (const auto& c : backend_->controllers()) {
-    Json item = Json::object();
-    item.set("role", Json(c.role));
-    item.set("pose", pose_json(c.pose));
-    controllers.push(std::move(item));
+    if (c.role == "left")
+      left = c;
+    else if (c.role == "right")
+      right = c;
   }
+  Json controllers = Json::object();
+  controllers.set("left", controller_json(left));
+  controllers.set("right", controller_json(right));
   r.set("controllers", std::move(controllers));
   bool fallback = false;
   r.set("chaperone", chaperone_json(backend_->chaperone(&fallback), fallback));
@@ -129,9 +193,13 @@ Json Scene::spatial_state() {
   }
   r.set("overlays", std::move(overlays));
   Json cursor = Json::object();
-  cursor.set("visible", Json(cursor_visible_));
+  cursor.set("visible", Json(cursor_visible_ && cursor_alpha_ > 0.01f));
   cursor.set("position", vec_json(current_cursor_pos()));
   cursor.set("gliding", Json(gliding_));
+  cursor.set("alpha", Json(cursor_alpha_));
+  cursor.set("status", Json(cursor_status_));
+  cursor.set("label", Json(format_cursor_label(cursor_status_)));
+  cursor.set("idle_timeout_s", Json(idle_timeout_s_));
   r.set("cursor", std::move(cursor));
   Json drawings = Json::array();
   for (const auto& kv : drawings_) {
@@ -154,13 +222,29 @@ Vec3 Scene::current_cursor_pos() const {
   return lerp(glide_from_, glide_to_, t);
 }
 
+bool Scene::refresh_cursor_texture(std::string* error) {
+  if (rendered_status_ == cursor_status_) return true;
+  OverlayTexture tex = render_cursor_orb(320, cursor_status_);
+  if (!backend_->set_overlay_texture(kCursorKey, tex, error)) return false;
+  rendered_status_ = cursor_status_;
+  return true;
+}
+
 bool Scene::ensure_cursor(std::string* error) {
   if (!backend_->create_overlay(kCursorKey, "Frame MCP Cursor", 0.16f, error)) {
     return false;
   }
-  OverlayTexture tex = render_cursor_orb(320);
-  if (!backend_->set_overlay_texture(kCursorKey, tex, error)) return false;
-  return true;
+  return refresh_cursor_texture(error);
+}
+
+void Scene::set_cursor_status(const std::string& status) {
+  cursor_status_ = sanitize_cursor_status(status);
+}
+
+void Scene::wake_cursor() {
+  last_activity_ = std::chrono::steady_clock::now();
+  cursor_alpha_ = 1.f;
+  cursor_visible_ = true;
 }
 
 void Scene::apply_cursor_pose() {
@@ -169,7 +253,26 @@ void Scene::apply_cursor_pose() {
   Mat34 m = billboard_facing_hmd(pos, hmd.valid ? hmd.position : pos + Vec3{0, 0, 1});
   std::string err;
   backend_->set_overlay_transform(kCursorKey, m, &err);
-  backend_->show_overlay(kCursorKey, cursor_visible_, &err);
+  backend_->set_overlay_alpha(kCursorKey, cursor_alpha_, &err);
+  const bool show = cursor_visible_ && cursor_alpha_ > 0.01f;
+  backend_->show_overlay(kCursorKey, show, &err);
+}
+
+void Scene::apply_cursor_idle(const std::chrono::steady_clock::time_point& now) {
+  if (gliding_ || !cursor_visible_) return;
+  const float idle = std::chrono::duration<float>(now - last_activity_).count();
+  if (!cursor_status_.empty() && idle >= status_hold_s_) {
+    cursor_status_.clear();
+    std::string err;
+    refresh_cursor_texture(&err);
+  }
+  const float alpha = cursor_idle_alpha(idle, idle_timeout_s_, fade_duration_s_);
+  cursor_alpha_ = alpha;
+  if (alpha <= 0.01f) {
+    cursor_alpha_ = 0.f;
+    cursor_visible_ = false;
+    cursor_status_.clear();
+  }
 }
 
 StagingInput Scene::make_staging_input() {
@@ -220,14 +323,30 @@ Vec3 Scene::resolve_target(const Json& params, bool* staged, StagingResult* stag
 Json Scene::cursor_state() const {
   std::lock_guard<std::mutex> lock(mu_);
   Json r = Json::object();
-  r.set("visible", Json(cursor_visible_));
+  r.set("visible", Json(cursor_visible_ && cursor_alpha_ > 0.01f));
   r.set("position", vec_json(current_cursor_pos()));
   r.set("gliding", Json(gliding_));
+  r.set("alpha", Json(cursor_alpha_));
+  r.set("status", Json(cursor_status_));
+  r.set("label", Json(format_cursor_label(cursor_status_)));
   return r;
 }
 
 Json Scene::cursor_glide(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
+  if (params.has("status") && params.at("status").is_string()) {
+    set_cursor_status(params.at("status").as_string());
+  } else if (params.has("label") && params.at("label").is_string()) {
+    set_cursor_status(params.at("label").as_string());
+  }
+  if (params.has("idle_timeout_s")) {
+    idle_timeout_s_ = clampf(static_cast<float>(params.at("idle_timeout_s").as_number(idle_timeout_s_)),
+                             0.f, 60.f);
+  }
+  if (params.has("fade_duration_s")) {
+    fade_duration_s_ =
+        clampf(static_cast<float>(params.at("fade_duration_s").as_number(fade_duration_s_)), 0.f, 5.f);
+  }
   std::string err;
   if (!ensure_cursor(&err)) {
     Json r = Json::object();
@@ -241,11 +360,17 @@ Json Scene::cursor_glide(const Json& params) {
   glide_from_ = current_cursor_pos();
   glide_to_ = target;
   glide_duration_s_ = static_cast<float>(params.at("duration_s").as_number(0.45));
-  if (glide_duration_s_ < 0.05f) glide_duration_s_ = 0.05f;
-  gliding_ = true;
-  glide_start_ = std::chrono::steady_clock::now();
-  cursor_visible_ = true;
-  cursor_pos_ = glide_from_;
+  wake_cursor();
+  if (glide_duration_s_ <= 0.f) {
+    gliding_ = false;
+    cursor_pos_ = target;
+    glide_duration_s_ = 0.f;
+  } else {
+    if (glide_duration_s_ < 0.05f) glide_duration_s_ = 0.05f;
+    gliding_ = true;
+    glide_start_ = std::chrono::steady_clock::now();
+    cursor_pos_ = glide_from_;
+  }
   apply_cursor_pose();
 
   Json r = Json::object();
@@ -254,6 +379,9 @@ Json Scene::cursor_glide(const Json& params) {
   r.set("to", vec_json(glide_to_));
   r.set("staged", Json(staged));
   r.set("duration_s", Json(glide_duration_s_));
+  r.set("status", Json(cursor_status_));
+  r.set("label", Json(format_cursor_label(cursor_status_)));
+  r.set("alpha", Json(cursor_alpha_));
   if (staged) {
     r.set("stage_reason", Json(staging.reason));
     r.set("avoided_panels", Json(staging.avoided_panels));
@@ -266,11 +394,15 @@ Json Scene::cursor_hide() {
   std::lock_guard<std::mutex> lock(mu_);
   cursor_visible_ = false;
   gliding_ = false;
+  cursor_alpha_ = 0.f;
+  cursor_status_.clear();
   std::string err;
+  backend_->set_overlay_alpha(kCursorKey, 0.f, &err);
   backend_->show_overlay(kCursorKey, false, &err);
   Json r = Json::object();
   r.set("ok", Json(true));
   r.set("visible", Json(false));
+  r.set("alpha", Json(0.0));
   return r;
 }
 
@@ -288,7 +420,13 @@ Json Scene::stage_point(const Json& params) {
 
 Json Scene::draw_callout(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
-  const bool cursor_first = params.at("cursor_first").as_bool(true);
+  const bool cursor_first =
+      params.at("move_cursor").as_bool(params.at("cursor_first").as_bool(true));
+  if (params.has("status") && params.at("status").is_string()) {
+    set_cursor_status(params.at("status").as_string());
+  } else if (cursor_first) {
+    set_cursor_status("drawing");
+  }
   bool staged = false;
   StagingResult staging;
   Vec3 target = resolve_target(params, &staged, &staging);
@@ -306,7 +444,7 @@ Json Scene::draw_callout(const Json& params) {
     glide_duration_s_ = 0.35f;
     gliding_ = true;
     glide_start_ = std::chrono::steady_clock::now();
-    cursor_visible_ = true;
+    wake_cursor();
     // Snap for RPC determinism after requesting the glide; tick() continues easing.
     cursor_pos_ = target;
     gliding_ = false;
@@ -345,7 +483,7 @@ Json Scene::draw_callout(const Json& params) {
     const float len = length(to_hmd);
     if (len > 1e-4f) to_hmd = to_hmd * (1.f / len);
     cursor_pos_ = target + right * (0.45f * 0.55f) + Vec3{0.f, -0.10f, 0.f} + to_hmd * 0.03f;
-    cursor_visible_ = true;
+    wake_cursor();
     apply_cursor_pose();
   }
 
@@ -356,12 +494,20 @@ Json Scene::draw_callout(const Json& params) {
   r.set("cursor_first", Json(cursor_first));
   r.set("staged", Json(staged));
   r.set("cursor", vec_json(current_cursor_pos()));
+  r.set("status", Json(cursor_status_));
+  r.set("label", Json(format_cursor_label(cursor_status_)));
   return r;
 }
 
 Json Scene::draw_3d_object(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
-  const bool cursor_first = params.at("cursor_first").as_bool(true);
+  const bool cursor_first =
+      params.at("move_cursor").as_bool(params.at("cursor_first").as_bool(true));
+  if (params.has("status") && params.at("status").is_string()) {
+    set_cursor_status(params.at("status").as_string());
+  } else if (cursor_first) {
+    set_cursor_status("drawing");
+  }
   bool staged = false;
   StagingResult staging;
   Vec3 target = resolve_target(params, &staged, &staging);
@@ -374,8 +520,8 @@ Json Scene::draw_3d_object(const Json& params) {
   }
   if (cursor_first) {
     cursor_pos_ = target;
-    cursor_visible_ = true;
     gliding_ = false;
+    wake_cursor();
     apply_cursor_pose();
   }
   std::string kind = params.at("kind").as_string(params.at("shape").as_string("cube"));
@@ -411,7 +557,7 @@ Json Scene::draw_3d_object(const Json& params) {
     const float len = length(to_hmd);
     if (len > 1e-4f) to_hmd = to_hmd * (1.f / len);
     cursor_pos_ = target + right * (width * 0.55f) + Vec3{0.f, -0.10f, 0.f} + to_hmd * 0.03f;
-    cursor_visible_ = true;
+    wake_cursor();
     apply_cursor_pose();
   }
 
@@ -423,6 +569,8 @@ Json Scene::draw_3d_object(const Json& params) {
   r.set("cursor_first", Json(cursor_first));
   r.set("staged", Json(staged));
   r.set("cursor", vec_json(current_cursor_pos()));
+  r.set("status", Json(cursor_status_));
+  r.set("label", Json(format_cursor_label(cursor_status_)));
   return r;
 }
 
@@ -452,17 +600,19 @@ Json Scene::clear_drawings(const Json& params) {
 
 void Scene::tick() {
   std::lock_guard<std::mutex> lock(mu_);
+  const auto now = std::chrono::steady_clock::now();
   if (gliding_) {
-    const auto now = std::chrono::steady_clock::now();
     const float elapsed = std::chrono::duration<float>(now - glide_start_).count();
     if (elapsed >= glide_duration_s_) {
       cursor_pos_ = glide_to_;
       gliding_ = false;
+      last_activity_ = now;
     } else {
       cursor_pos_ = current_cursor_pos();
     }
   }
-  if (cursor_visible_) {
+  apply_cursor_idle(now);
+  if (cursor_visible_ || cursor_alpha_ > 0.01f) {
     apply_cursor_pose();
   }
   PoseSample hmd = backend_->hmd_pose();

@@ -88,6 +88,20 @@ int main(int argc, char** argv) {
     stop();
     return fail("expected overlays");
   }
+  const sf::Json& left = state.at("result").at("controllers").at("left");
+  const sf::Json& right = state.at("result").at("controllers").at("right");
+  if (!left.at("connected").as_bool() || !left.at("hit").is_object()) {
+    stop();
+    return fail("expected left controller overlay hit");
+  }
+  if (left.at("hit").at("overlay_key").as_string() != "valve.steam.gamepadui.main") {
+    stop();
+    return fail("left laser should hit dashboard overlay");
+  }
+  if (!right.at("connected").as_bool() || !right.at("hit").is_null()) {
+    stop();
+    return fail("expected right controller empty-space miss");
+  }
 
   reply = rpc(sock,
               "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"draw_callout\",\"params\":{\"title\":\"Hi\","
