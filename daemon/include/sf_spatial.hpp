@@ -82,6 +82,21 @@ bool ray_hits_overlay(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, O
 OverlayHit closest_overlay_hit(Vec3 origin, Vec3 direction, const std::vector<OverlayQuad>& overlays);
 Vec3 open_air_aim_point(Vec3 origin, Vec3 direction, float distance_m = kOpenAirAimDistanceM);
 
+// Standing-space laser from a world pose (origin + local -Z). Used for both the
+// raw controller pose and the OpenVR render-model "tip" component pose.
+struct LaserRay {
+  Vec3 origin;
+  Vec3 direction{0.f, 0.f, -1.f};
+  bool tip_calibrated = false;
+};
+
+// world_tip_pose = controller_world_pose * tracking_to_component_local (3x4 rigid).
+Mat34 compose_world_tip_pose(const Mat34& controller_world_pose,
+                             const Mat34& tracking_to_component_local);
+LaserRay laser_ray_from_world_pose(const Mat34& world_pose, bool tip_calibrated = false);
+LaserRay controller_laser_from_tip(const Mat34& controller_world_pose,
+                                   const Mat34& tracking_to_component_local);
+
 constexpr float kCursorIdleTimeoutS = 5.0f;
 constexpr float kCursorFadeDurationS = 0.65f;
 float cursor_idle_alpha(float idle_s, float idle_timeout_s, float fade_duration_s);

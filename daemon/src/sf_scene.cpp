@@ -98,6 +98,7 @@ Json Scene::controller_json(const ControllerSample& c) const {
   item.set("pose", pose_json(c.pose));
   item.set("origin", vec_json(c.origin));
   item.set("direction", vec_json(c.direction));
+  item.set("tip_calibrated", Json(c.tip_calibrated));
   Json buttons = Json::object();
   buttons.set("trigger", Json(c.trigger));
   buttons.set("grip", Json(c.grip));

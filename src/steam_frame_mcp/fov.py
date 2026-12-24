@@ -92,6 +92,11 @@ def world_to_eye(
     )
 
 
+def cropped_16_9_for_source(source: str | None) -> bool:
+    """HeadsetView and V4L2 are 16:9 crops; IVRScreenshots preview is 960x1080 single-eye."""
+    return str(source or "") in ("headset_view", "v4l2")
+
+
 def _crop_uv_16_9(u: float, v: float, tan_w: float, tan_h: float) -> tuple[float, float]:
     if tan_h <= 1e-8 or tan_w <= 1e-8:
         return u, v
@@ -117,10 +122,13 @@ def project_world_point_to_fov(
     eye: str = "left",
     cropped_16_9: bool = True,
 ) -> dict[str, Any]:
-    """Project a standing-space point into HeadsetView pixel space.
+    """Project a standing-space point into mixed-reality pixel space.
 
-    OpenVR GetProjectionRaw uses Y-up with ``top`` typically negative and
-    ``bottom`` positive. Image v=0 is the top of the frame (+Y).
+    OpenVR GetProjectionRaw left/right are ``x_eye / (-z_eye)``. pfTop/pfBottom
+    are DirectX-style Y-down tangents ``y_eye / z_eye``: on Steam Frame
+    ``top`` is negative and ``bottom`` is positive, so ``top`` maps to the top
+    of the image (v=0) and ``bottom`` to v=1. A point above the HMD
+    (y_eye > 0, in front) therefore lands in the upper half (v < 0.5).
     Points with eye-space z >= 0 are behind the camera.
     """
     bounds = _eye_bounds(projection, eye)
@@ -133,9 +141,7 @@ def project_world_point_to_fov(
     depth_m = -ez
     behind = ez >= -1e-6
     span_x = right - left
-    y_hi = max(top, bottom)
-    y_lo = min(top, bottom)
-    span_y = y_hi - y_lo
+    span_y = bottom - top
     if behind or abs(ez) < 1e-8 or abs(span_x) < 1e-8 or abs(span_y) < 1e-8:
         return {
             "x": 0.0,
@@ -147,10 +153,10 @@ def project_world_point_to_fov(
             "eye": "right" if str(eye).lower() == "right" else "left",
         }
     x_ndc = ex / (-ez)
-    y_ndc = ey / (-ez)
+    # DirectX Y-down tangent matching GetProjectionRaw pfTop/pfBottom.
+    y_dx = ey / ez
     u = (x_ndc - left) / span_x
-    # Image v=0 is visual top (+Y). y_hi is the +Y tangent bound.
-    v = (y_hi - y_ndc) / span_y
+    v = (y_dx - top) / span_y
     if cropped_16_9:
         u, v = _crop_uv_16_9(u, v, abs(span_x), abs(span_y))
     w = max(1, int(width))
@@ -272,6 +278,37 @@ def _draw_crosshair(
     _draw_disk(buf, width, height, cx, cy, 2, CYAN, fill=True)
 
 
+def _draw_dashed_line_pillow(
+    draw: Any,
+    origin: tuple[int, int],
+    target: tuple[int, int],
+    color: tuple[int, int, int, int],
+    width: int = 2,
+    dash: int = 6,
+    gap: int = 6,
+) -> None:
+    ox, oy = float(origin[0]), float(origin[1])
+    cx, cy = float(target[0]), float(target[1])
+    dist = ((cx - ox) ** 2 + (cy - oy) ** 2) ** 0.5
+    if dist < 1.0:
+        return
+    dx = (cx - ox) / dist
+    dy = (cy - oy) / dist
+    t = 0.0
+    on = True
+    while t < dist:
+        seg = float(dash if on else gap)
+        t1 = min(dist, t + seg)
+        if on:
+            draw.line(
+                (ox + dx * t, oy + dy * t, ox + dx * t1, oy + dy * t1),
+                fill=color,
+                width=width,
+            )
+        t = t1
+        on = not on
+
+
 def _try_pillow_annotate(
     rgba: bytearray,
     width: int,
@@ -287,6 +324,8 @@ def _try_pillow_annotate(
     img = Image.frombytes("RGBA", (width, height), bytes(rgba))
     draw = ImageDraw.Draw(img)
     cx, cy = target
+    if draw_ray and origin is not None:
+        _draw_dashed_line_pillow(draw, origin, (cx, cy), (255, 196, 32, 160), width=2)
     draw.ellipse((cx - 18, cy - 18, cx + 18, cy + 18), outline=BLACK, width=3)
     draw.ellipse((cx - 16, cy - 16, cx + 16, cy + 16), outline=GOLD, width=2)
     draw.ellipse((cx - 10, cy - 10, cx + 10, cy + 10), outline=CYAN, width=2)
@@ -298,9 +337,6 @@ def _try_pillow_annotate(
     draw.line((cx, cy - 16, cx, cy + 16), fill=CYAN, width=1)
     draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=WHITE)
     draw.ellipse((cx - 2, cy - 2, cx + 2, cy + 2), fill=CYAN)
-    if draw_ray and origin is not None:
-        ox, oy = origin
-        draw.line((ox, oy, cx, cy), fill=(255, 196, 32, 160), width=2)
     img_bytes = img.tobytes()
     rgba[:] = img_bytes
     return True

@@ -195,6 +195,25 @@ Vec3 open_air_aim_point(Vec3 origin, Vec3 direction, float distance_m) {
   return origin + normalize(direction) * distance_m;
 }
 
+Mat34 compose_world_tip_pose(const Mat34& controller_world_pose,
+                             const Mat34& tracking_to_component_local) {
+  return mat_mul(controller_world_pose, tracking_to_component_local);
+}
+
+LaserRay laser_ray_from_world_pose(const Mat34& world_pose, bool tip_calibrated) {
+  LaserRay ray;
+  ray.origin = mat_translation(world_pose);
+  ray.direction = controller_forward(world_pose);
+  ray.tip_calibrated = tip_calibrated;
+  return ray;
+}
+
+LaserRay controller_laser_from_tip(const Mat34& controller_world_pose,
+                                   const Mat34& tracking_to_component_local) {
+  return laser_ray_from_world_pose(
+      compose_world_tip_pose(controller_world_pose, tracking_to_component_local), true);
+}
+
 float cursor_idle_alpha(float idle_s, float idle_timeout_s, float fade_duration_s) {
   if (idle_s < idle_timeout_s) return 1.f;
   if (fade_duration_s <= 1e-4f) return 0.f;

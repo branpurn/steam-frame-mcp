@@ -136,6 +136,7 @@ class MockDaemon:
                         "valid": True,
                         "origin": {"x": -0.1, "y": 1.4, "z": -0.2},
                         "direction": {"x": 0.0, "y": 0.0, "z": -1.0},
+                        "tip_calibrated": False,
                         "pose": {
                             "valid": True,
                             "position": {"x": -0.1, "y": 1.4, "z": -0.2},
@@ -162,6 +163,7 @@ class MockDaemon:
                         "valid": True,
                         "origin": {"x": 0.3, "y": 1.5, "z": -0.2},
                         "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                        "tip_calibrated": False,
                         "pose": {
                             "valid": True,
                             "position": {"x": 0.3, "y": 1.5, "z": -0.2},

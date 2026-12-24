@@ -1,4 +1,4 @@
-"""FastMCP server exposing the v0.1.6 Steam Frame tool surface."""
+"""FastMCP server exposing the v0.1.7 Steam Frame tool surface."""
 
 from __future__ import annotations
 

@@ -194,4 +194,47 @@ inline Quat quat_from_euler_deg(float rx, float ry, float rz) {
   return quat_mul(quat_mul(qz, qy), qx);
 }
 
+inline Mat34 quat_to_mat(Quat q, Vec3 translation = {}) {
+  Mat34 m;
+  const float xx = q.x * q.x;
+  const float yy = q.y * q.y;
+  const float zz = q.z * q.z;
+  const float xy = q.x * q.y;
+  const float xz = q.x * q.z;
+  const float yz = q.y * q.z;
+  const float wx = q.w * q.x;
+  const float wy = q.w * q.y;
+  const float wz = q.w * q.z;
+  m.m[0][0] = 1.f - 2.f * (yy + zz);
+  m.m[0][1] = 2.f * (xy - wz);
+  m.m[0][2] = 2.f * (xz + wy);
+  m.m[1][0] = 2.f * (xy + wz);
+  m.m[1][1] = 1.f - 2.f * (xx + zz);
+  m.m[1][2] = 2.f * (yz - wx);
+  m.m[2][0] = 2.f * (xz - wy);
+  m.m[2][1] = 2.f * (yz + wx);
+  m.m[2][2] = 1.f - 2.f * (xx + yy);
+  m.m[0][3] = translation.x;
+  m.m[1][3] = translation.y;
+  m.m[2][3] = translation.z;
+  return m;
+}
+
+inline Mat34 mat_from_origin_rotate_xyz(Vec3 origin, float rx_deg, float ry_deg, float rz_deg) {
+  return quat_to_mat(quat_from_euler_deg(rx_deg, ry_deg, rz_deg), origin);
+}
+
+// Rigid 3x4 composition: apply `b` (local) then `a` (world). C = A * B.
+inline Mat34 mat_mul(const Mat34& a, const Mat34& b) {
+  Mat34 c;
+  for (int r = 0; r < 3; ++r) {
+    for (int col = 0; col < 3; ++col) {
+      c.m[r][col] = a.m[r][0] * b.m[0][col] + a.m[r][1] * b.m[1][col] + a.m[r][2] * b.m[2][col];
+    }
+    c.m[r][3] =
+        a.m[r][0] * b.m[0][3] + a.m[r][1] * b.m[1][3] + a.m[r][2] * b.m[2][3] + a.m[r][3];
+  }
+  return c;
+}
+
 }  // namespace sf

@@ -23,12 +23,15 @@ struct ControllerSample {
   PoseSample pose;
   Vec3 origin;
   Vec3 direction{0.f, 0.f, -1.f};
+  bool tip_calibrated = false;  // true when origin/direction use the render-model "tip"
   OverlayHit hit;
   bool trigger = false;
   bool grip = false;
   bool menu = false;
   float trigger_value = 0.f;
 };
+
+constexpr const char* kControllerTipComponent = "tip";
 
 struct OverlaySample {
   std::string key;

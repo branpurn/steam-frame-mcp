@@ -14,6 +14,7 @@ from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
 from steam_frame_mcp.fov import (
     add_vec,
     annotate_fov_png,
+    cropped_16_9_for_source,
     maybe_downscale_png,
     project_world_point_to_fov,
     scale_laser_2d,
@@ -503,15 +504,16 @@ async def capture_fov(
     pointed_overlay = None
     laser_2d = None
     origin_2d = None
+    crop_uv = cropped_16_9_for_source(source)
     if sample:
         target, pointed_overlay, origin = _laser_target(sample, default_ray_distance_m)
         if target:
             laser_2d = project_world_point_to_fov(
-                target, hmd_matrix, projection, width, height, eye="left", cropped_16_9=True
+                target, hmd_matrix, projection, width, height, eye="left", cropped_16_9=crop_uv
             )
         if origin:
             origin_2d = project_world_point_to_fov(
-                origin, hmd_matrix, projection, width, height, eye="left", cropped_16_9=True
+                origin, hmd_matrix, projection, width, height, eye="left", cropped_16_9=crop_uv
             )
 
     crop_path = None
