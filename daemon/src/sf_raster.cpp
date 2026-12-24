@@ -6,6 +6,7 @@
 #include "sf_xcursor.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -165,6 +166,27 @@ std::string cursor_label() {
   return "Grok";
 }
 
+std::string sanitize_cursor_status(const std::string& status) {
+  std::string out;
+  for (unsigned char c : status) {
+    if (out.size() >= 16) break;
+    if (std::isalnum(c) || c == ' ' || c == '-' || c == '_') {
+      out.push_back(static_cast<char>(c));
+    }
+  }
+  while (!out.empty() && out.front() == ' ') out.erase(out.begin());
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+
+std::string format_cursor_label(const std::string& status) {
+  const std::string base = cursor_label();
+  if (base.empty()) return {};
+  const std::string clean = sanitize_cursor_status(status);
+  if (clean.empty()) return base;
+  return base + " · " + clean;
+}
+
 namespace {
 
 void blit_bilinear(Canvas& canvas, const OverlayTexture& src, int dst_x, int dst_y, int dst_w,
@@ -254,7 +276,7 @@ OverlayTexture fallback_breeze_pointer(int size) {
 
 }  // namespace
 
-OverlayTexture render_cursor_orb(int size) {
+OverlayTexture render_cursor_orb(int size, const std::string& status) {
   if (size < 32) size = 32;
   type_init();
   Canvas canvas(size, size);
@@ -268,9 +290,17 @@ OverlayTexture render_cursor_orb(int size) {
     pointer = fallback_breeze_pointer(std::max(64, size * 3 / 4));
   }
 
-  const std::string label = cursor_label();
-  const int text_px = size >= 280 ? 36 : (size >= 160 ? 22 : 14);
-  const int label_band = label.empty() ? 0 : std::max(28, size / 5);
+  const std::string label = format_cursor_label(status);
+  int text_px = size >= 280 ? 32 : (size >= 160 ? 20 : 13);
+  const int max_pill_w = size - 16;
+  const int pad_x = std::max(8, size / 28);
+  const int pad_y = std::max(5, size / 48);
+  if (!label.empty()) {
+    while (text_px > 11 && type_text_width(label, text_px, true) + pad_x * 2 > max_pill_w) {
+      text_px -= 1;
+    }
+  }
+  const int label_band = label.empty() ? 0 : std::max(24, type_line_height(text_px, true) + pad_y * 2 + 10);
   const int avail_h = std::max(8, size - label_band - 8);
   const int avail_w = size - 12;
   float scale = std::min(static_cast<float>(avail_w) / static_cast<float>(std::max(1, pointer.width)),
@@ -287,9 +317,7 @@ OverlayTexture render_cursor_orb(int size) {
   if (!label.empty()) {
     const int tw = type_text_width(label, text_px, true);
     const int th = type_line_height(text_px, true);
-    const int pad_x = std::max(10, size / 22);
-    const int pad_y = std::max(6, size / 40);
-    const int pill_w = tw + pad_x * 2;
+    const int pill_w = std::min(max_pill_w, tw + pad_x * 2);
     const int pill_h = th + pad_y * 2;
     const int pill_x = (size - pill_w) / 2;
     const int pill_y = size - pill_h - 8;

@@ -58,10 +58,31 @@ def test_health_check_schema(mock_client: DaemonClient) -> None:
 def test_spatial_and_cursor_tools(mock_client: DaemonClient) -> None:
     state = tools.get_spatial_state()
     assert "gamescope_windows" in state
+    assert "hmd" in state
+    assert "overlays" in state
     glide = tools.cursor_glide(auto_stage=True)
     assert glide["ok"] is True
     hidden = tools.cursor_hide()
     assert hidden["ok"] is True
+
+
+def test_spatial_state_controller_laser_hits(mock_client: DaemonClient) -> None:
+    state = tools.get_spatial_state()
+    controllers = state["controllers"]
+    left = controllers["left"]
+    right = controllers["right"]
+    assert left["connected"] is True
+    assert left["valid"] is True
+    assert left["direction"]["z"] == -1.0
+    assert left["hit"]["overlay_key"] == "valve.steam.gamepadui.main"
+    assert left["hit"]["point"]["z"] == -1.2
+    assert left["hit"]["distance_m"] == 1.0
+    assert "u" in left["hit"]["uv"]
+    assert left["aim_point"]["z"] == -1.2
+    assert right["connected"] is True
+    assert right["hit"] is None
+    assert right["aim_point"]["x"] == 1.3
+    assert right["direction"]["x"] == 1.0
 
 
 def test_draw_tools_cursor_first(mock_client: DaemonClient) -> None:
@@ -101,3 +122,35 @@ def test_list_windows_handler() -> None:
 def test_close_window_requires_target() -> None:
     result = tools.close_window()
     assert result["ok"] is False
+
+
+def test_avatar_cursor_status_and_opt_out(tmp_path: Path) -> None:
+    sock = str(tmp_path / "avatar.sock")
+    daemon = MockDaemon(sock)
+    daemon.start()
+    client = DaemonClient(socket_path=sock)
+    tools.set_client(client)
+    try:
+        tools.health_check()
+        tools.list_windows()
+        tools.get_spatial_state()
+        assert daemon.glides == []
+
+        glide = tools.cursor_glide(x=0.1, y=1.3, z=-0.9, status="drawing")
+        assert glide["ok"] is True
+        assert glide["status"] == "drawing"
+        assert "Grok" in glide["label"]
+
+        tools.draw_callout("Hi")
+        tools.clear_drawings()
+        assert any(item.get("status") == "clearing" for item in daemon.glides)
+
+        before = len(daemon.glides)
+        skipped = tools.draw_callout("Quiet", move_cursor=False)
+        assert skipped["move_cursor"] is False
+        assert skipped["sequence"] == ["spawn"]
+        tools.clear_drawings(move_cursor=False)
+        assert len(daemon.glides) == before
+    finally:
+        tools.set_client(None)
+        daemon.stop()

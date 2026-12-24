@@ -30,6 +30,10 @@ def test_mock_daemon_ping_and_spatial(mock_socket: str) -> None:
     state = client.call("get_spatial_state")
     assert state["overlays"][0]["transform_type"] == "DashboardTab"
     assert state["overlays"][0]["pose_source"] == "GetTransformForOverlayCoordinates"
+    left = state["controllers"]["left"]
+    right = state["controllers"]["right"]
+    assert left["hit"]["overlay_key"] == "valve.steam.gamepadui.main"
+    assert right["hit"] is None
 
 
 def test_mock_daemon_cursor_first_callout(mock_socket: str) -> None:
@@ -76,6 +80,15 @@ def test_cpp_mock_daemon_integration(tmp_path: Path) -> None:
         state = client.call("get_spatial_state")
         keys = [item["key"] for item in state["overlays"]]
         assert "valve.steam.gamepadui.main" in keys
+        left = state["controllers"]["left"]
+        right = state["controllers"]["right"]
+        assert left["connected"] is True
+        assert left["valid"] is True
+        assert left["hit"]["overlay_key"] == "valve.steam.gamepadui.main"
+        assert abs(left["hit"]["distance_m"] - 1.0) < 1e-3
+        assert right["connected"] is True
+        assert right["hit"] is None
+        assert abs(right["direction"]["x"] - 1.0) < 1e-3
         glide = client.call("cursor_glide", {"auto_stage": True})
         assert glide["ok"] is True
         drawn = client.call(

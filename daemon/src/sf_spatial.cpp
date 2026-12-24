@@ -128,4 +128,73 @@ StagingResult compute_staging_point(const StagingInput& in) {
   return result;
 }
 
+bool is_cursor_overlay_key(const std::string& key) {
+  if (key == "steam.frame.mcp.cursor") return true;
+  constexpr const char* suffix = ".cursor";
+  const size_t n = key.size();
+  const size_t m = 7;
+  return n >= m && key.compare(n - m, m, suffix) == 0;
+}
+
+float overlay_height_m(float width_m, float height_m) {
+  if (height_m > 1e-4f) return height_m;
+  return width_m * (kDefaultOverlayAspectH / kDefaultOverlayAspectW);
+}
+
+bool ray_hits_overlay(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, OverlayHit* out) {
+  if (!overlay.visible || is_cursor_overlay_key(overlay.key)) return false;
+  const Vec3 dir = normalize(direction);
+  const Vec3 center = mat_translation(overlay.pose);
+  const Vec3 normal = overlay_front_normal(overlay.pose);
+  const float denom = dot(dir, normal);
+  if (std::fabs(denom) < 1e-6f) return false;
+  const float t = dot(center - origin, normal) / denom;
+  if (t < 1e-4f || t > 50.f) return false;
+  const Vec3 point = origin + dir * t;
+  const Vec3 x_axis = normalize(mat_axis_x(overlay.pose));
+  const Vec3 y_axis = normalize(mat_axis_y(overlay.pose));
+  const Vec3 local = point - center;
+  const float local_x = dot(local, x_axis);
+  const float local_y = dot(local, y_axis);
+  const float width = std::max(1e-4f, overlay.width_m);
+  const float height = overlay_height_m(width, overlay.height_m);
+  if (std::fabs(local_x) > width * 0.5f + 1e-5f) return false;
+  if (std::fabs(local_y) > height * 0.5f + 1e-5f) return false;
+  if (out) {
+    out->hit = true;
+    out->overlay_key = overlay.key;
+    out->overlay_name = overlay.name;
+    out->point = point;
+    out->normal = normal;
+    // Overlay UV: (0,0) lower-left, (1,1) upper-right — matches
+    // GetTransformForOverlayCoordinates / ComputeOverlayIntersection.
+    out->uv = {0.5f + local_x / width, 0.5f + local_y / height};
+    out->distance_m = t;
+  }
+  return true;
+}
+
+OverlayHit closest_overlay_hit(Vec3 origin, Vec3 direction,
+                               const std::vector<OverlayQuad>& overlays) {
+  OverlayHit best;
+  for (const auto& overlay : overlays) {
+    OverlayHit candidate;
+    if (!ray_hits_overlay(origin, direction, overlay, &candidate)) continue;
+    if (!best.hit || candidate.distance_m < best.distance_m) {
+      best = std::move(candidate);
+    }
+  }
+  return best;
+}
+
+Vec3 open_air_aim_point(Vec3 origin, Vec3 direction, float distance_m) {
+  return origin + normalize(direction) * distance_m;
+}
+
+float cursor_idle_alpha(float idle_s, float idle_timeout_s, float fade_duration_s) {
+  if (idle_s < idle_timeout_s) return 1.f;
+  if (fade_duration_s <= 1e-4f) return 0.f;
+  return clampf(1.f - (idle_s - idle_timeout_s) / fade_duration_s, 0.f, 1.f);
+}
+
 }  // namespace sf

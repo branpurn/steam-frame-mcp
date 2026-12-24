@@ -39,12 +39,19 @@ class Scene {
 
   Vec3 current_cursor_pos() const;
   bool ensure_cursor(std::string* error);
+  bool refresh_cursor_texture(std::string* error);
   void apply_cursor_pose();
+  void wake_cursor();
+  void apply_cursor_idle(const std::chrono::steady_clock::time_point& now);
+  void set_cursor_status(const std::string& status);
   StagingInput make_staging_input();
   Vec3 resolve_target(const Json& params, bool* staged, StagingResult* staging);
   Json vec_json(Vec3 v) const;
+  Json uv_json(Vec2 uv) const;
   Json pose_json(const PoseSample& p) const;
   Json chaperone_json(const ChaperoneBounds& b, bool fallback) const;
+  Json controller_json(const ControllerSample& c) const;
+  Json hit_json(const OverlayHit& hit) const;
 
   VrBackend* backend_;
   mutable std::mutex mu_;
@@ -55,6 +62,13 @@ class Scene {
   bool gliding_ = false;
   std::chrono::steady_clock::time_point glide_start_{};
   float glide_duration_s_ = 0.45f;
+  std::string cursor_status_;
+  std::string rendered_status_{"\x1"};  // sentinel so the first bake always runs
+  float cursor_alpha_ = 1.f;
+  float idle_timeout_s_ = kCursorIdleTimeoutS;
+  float fade_duration_s_ = kCursorFadeDurationS;
+  float status_hold_s_ = 0.8f;
+  std::chrono::steady_clock::time_point last_activity_{};
   std::map<std::string, Drawing> drawings_;
   int next_id_ = 1;
 };

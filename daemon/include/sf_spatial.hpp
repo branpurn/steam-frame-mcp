@@ -45,10 +45,44 @@ struct StagingResult {
   std::string reason;
 };
 
+// World-space hit of a controller laser on a visible overlay rectangle.
+struct OverlayHit {
+  bool hit = false;
+  std::string overlay_key;
+  std::string overlay_name;
+  Vec3 point;
+  Vec3 normal;
+  Vec2 uv;
+  float distance_m = 0.f;
+};
+
+struct OverlayQuad {
+  std::string key;
+  std::string name;
+  bool visible = true;
+  Mat34 pose;
+  float width_m = 1.f;
+  float height_m = 0.f;  // 0 means 16:9 from width_m
+};
+
+constexpr float kOpenAirAimDistanceM = 1.0f;
+constexpr float kDefaultOverlayAspectW = 16.f;
+constexpr float kDefaultOverlayAspectH = 9.f;
+
 ChaperoneBounds chaperone_from_play_area(float width, float depth);
 float panel_keepout_radius(const PanelPose& panel, float clearance_m);
 bool point_overlaps_panel(Vec3 point, const PanelPose& panel, float clearance_m);
 Vec3 clamp_to_chaperone(Vec3 point, const ChaperoneBounds& bounds, float inset_m, bool* clamped);
 StagingResult compute_staging_point(const StagingInput& in);
+
+bool is_cursor_overlay_key(const std::string& key);
+float overlay_height_m(float width_m, float height_m);
+bool ray_hits_overlay(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, OverlayHit* out);
+OverlayHit closest_overlay_hit(Vec3 origin, Vec3 direction, const std::vector<OverlayQuad>& overlays);
+Vec3 open_air_aim_point(Vec3 origin, Vec3 direction, float distance_m = kOpenAirAimDistanceM);
+
+constexpr float kCursorIdleTimeoutS = 5.0f;
+constexpr float kCursorFadeDurationS = 0.65f;
+float cursor_idle_alpha(float idle_s, float idle_timeout_s, float fade_duration_s);
 
 }  // namespace sf

@@ -35,8 +35,10 @@ class Canvas {
   std::vector<uint8_t> rgba_;
 };
 
-OverlayTexture render_cursor_orb(int size = 320);
+OverlayTexture render_cursor_orb(int size = 320, const std::string& status = "");
 std::string cursor_label();
+std::string sanitize_cursor_status(const std::string& status);
+std::string format_cursor_label(const std::string& status = "");
 OverlayTexture render_callout(const std::string& title, const std::string& body,
                               const std::string& badge, Color accent);
 OverlayTexture render_primitive(const std::string& kind, Color color);

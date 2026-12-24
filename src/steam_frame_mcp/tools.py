@@ -12,11 +12,14 @@ from steam_frame_mcp.input_ei import input_action as input_action_impl
 from steam_frame_mcp.parsers import parse_vrcmd_overlays
 from steam_frame_mcp.runtime import run_cmd, vrcmd_path
 from steam_frame_mcp.spatial import (
+    CURSOR_STATUS,
     Chaperone,
     Panel,
     Vec3,
     cursor_first_sequence,
     matrix_from_pose,
+    normalize_controllers,
+    park_beside_panel,
 )
 from steam_frame_mcp.windows import close_window as close_window_impl
 from steam_frame_mcp.windows import launch_floating_app as launch_floating_app_impl
@@ -112,6 +115,72 @@ def _spatial_from_state(
     return hmd_position, panels, chaperone, hmd_matrix
 
 
+def _overlay_pose(state: dict[str, Any], overlay_key: str | None) -> tuple[Vec3, float] | None:
+    if not overlay_key:
+        return None
+    for overlay in state.get("overlays") or []:
+        if str(overlay.get("key") or "") != overlay_key:
+            continue
+        pose = (overlay.get("pose") or {}).get("position") or {}
+        return (
+            Vec3(float(pose.get("x", 0)), float(pose.get("y", 1.4)), float(pose.get("z", -1))),
+            float(overlay.get("width_m") or 1.0),
+        )
+    return None
+
+
+def _listed_windows() -> list[dict[str, Any]]:
+    try:
+        return list_windows_impl()
+    except OSError:
+        return []
+
+
+def _overlay_key_for_window(pid: int | None, window_id: int | None) -> str | None:
+    for window in _listed_windows():
+        if window_id is not None and window.get("window_id") == window_id:
+            key = window.get("overlay_key")
+            return str(key) if key else None
+        if pid is not None and window.get("pid") == pid:
+            key = window.get("overlay_key")
+            return str(key) if key else None
+    return None
+
+
+def _focused_overlay_key() -> str | None:
+    for window in _listed_windows():
+        if window.get("focused") and window.get("overlay_key"):
+            return str(window["overlay_key"])
+    return None
+
+
+def _avatar_glide(
+    status: str,
+    *,
+    move_cursor: bool = True,
+    point: Vec3 | None = None,
+    overlay_key: str | None = None,
+) -> dict[str, Any] | None:
+    """Glide the OEM Grok cursor as the agent avatar. No-op when move_cursor is false."""
+    if not move_cursor:
+        return None
+    params: dict[str, Any] = {"status": status, "duration_s": 0.4}
+    state = _daemon_call("get_spatial_state")
+    if "error" not in state:
+        hmd, panels, chaperone, hmd_matrix = _spatial_from_state(state)
+        parked: Vec3 | None = point
+        overlay = _overlay_pose(state, overlay_key)
+        if overlay is not None:
+            parked = park_beside_panel(overlay[0], overlay[1], hmd, hmd_matrix)
+        if parked is None:
+            parked = cursor_first_sequence(None, hmd, panels, chaperone, hmd_matrix).point
+        params.update(parked.as_dict())
+    result = _daemon_call("cursor_glide", params)
+    result.setdefault("status", status)
+    result.setdefault("move_cursor", True)
+    return result
+
+
 def health_check() -> dict[str, Any]:
     return health_check_impl(get_client())
 
@@ -136,6 +205,7 @@ def get_spatial_state() -> dict[str, Any]:
         ]
     if "error" in state and not state.get("overlays"):
         state = {"ok": False, "error": state.get("error"), "overlays": []}
+    state["controllers"] = normalize_controllers(state.get("controllers"))
     state["gamescope_windows"] = windows
     state["vrcmd_overlays"] = overlays_cli
     return state
@@ -150,13 +220,20 @@ def launch_floating_app(
     command: Sequence[str] | str,
     timeout_s: float = 8.0,
     dock_location: str = "world",
+    move_cursor: bool = True,
 ) -> dict[str, Any]:
     if isinstance(command, str):
         argv = command.split()
     else:
         argv = list(command)
+    avatar = _avatar_glide(CURSOR_STATUS["launch"], move_cursor=move_cursor)
     result = launch_floating_app_impl(argv, timeout_s=timeout_s, dock_location=dock_location)
-    return {
+    parked = None
+    if move_cursor and result.overlay_key:
+        parked = _avatar_glide(
+            CURSOR_STATUS["launch"], move_cursor=True, overlay_key=result.overlay_key
+        )
+    out: dict[str, Any] = {
         "ok": True,
         "pid": result.pid,
         "command": result.command,
@@ -166,11 +243,29 @@ def launch_floating_app(
         "dock_location": result.dock_location,
         "docked": result.docked,
         "notes": result.notes,
+        "move_cursor": move_cursor,
     }
+    if parked or avatar:
+        out["cursor"] = parked or avatar
+    return out
 
 
-def close_window(pid: int | None = None, window_id: int | None = None) -> dict[str, Any]:
-    return close_window_impl(pid=pid, window_id=window_id)
+def close_window(
+    pid: int | None = None,
+    window_id: int | None = None,
+    move_cursor: bool = True,
+) -> dict[str, Any]:
+    overlay_key = _overlay_key_for_window(pid, window_id) if move_cursor else None
+    avatar = None
+    if pid is not None or window_id is not None:
+        avatar = _avatar_glide(
+            CURSOR_STATUS["close"], move_cursor=move_cursor, overlay_key=overlay_key
+        )
+    result = close_window_impl(pid=pid, window_id=window_id)
+    result["move_cursor"] = move_cursor
+    if avatar:
+        result["cursor"] = avatar
+    return result
 
 
 def capture_screen(path: str | None = None, include_base64: bool = False) -> dict[str, Any]:
@@ -189,8 +284,17 @@ def input_action(
     key: str | None = None,
     text: str | None = None,
     dry_run: bool = False,
+    move_cursor: bool = True,
 ) -> dict[str, Any]:
-    return input_action_impl(
+    avatar = None
+    if not dry_run:
+        overlay_key = _focused_overlay_key() if move_cursor else None
+        avatar = _avatar_glide(
+            CURSOR_STATUS.get(action, "clicking"),
+            move_cursor=move_cursor,
+            overlay_key=overlay_key,
+        )
+    result = input_action_impl(
         action=action,
         dx=dx,
         dy=dy,
@@ -203,6 +307,10 @@ def input_action(
         text=text,
         dry_run=dry_run,
     )
+    result["move_cursor"] = bool(move_cursor and not dry_run)
+    if avatar:
+        result["cursor"] = avatar
+    return result
 
 
 def cursor_glide(
@@ -211,8 +319,14 @@ def cursor_glide(
     z: float | None = None,
     duration_s: float = 0.45,
     auto_stage: bool = False,
+    status: str | None = None,
+    idle_timeout_s: float | None = None,
 ) -> dict[str, Any]:
     params: dict[str, Any] = {"duration_s": duration_s}
+    if status:
+        params["status"] = status
+    if idle_timeout_s is not None:
+        params["idle_timeout_s"] = idle_timeout_s
     explicit = x is not None and y is not None and z is not None
     if explicit and not auto_stage:
         params.update({"x": x, "y": y, "z": z})
@@ -241,12 +355,16 @@ def draw_callout(
     y: float | None = None,
     z: float | None = None,
     cursor_first: bool = True,
+    move_cursor: bool = True,
 ) -> dict[str, Any]:
+    use_cursor = bool(cursor_first and move_cursor)
     params: dict[str, Any] = {
         "title": title,
         "body": body,
         "badge": badge,
-        "cursor_first": cursor_first,
+        "cursor_first": use_cursor,
+        "move_cursor": use_cursor,
+        "status": CURSOR_STATUS["draw"] if use_cursor else "",
     }
     if x is not None and y is not None and z is not None:
         params.update({"x": x, "y": y, "z": z})
@@ -258,7 +376,8 @@ def draw_callout(
             params.update(staged.point.as_dict())
             params["staged"] = True
     result = _daemon_call("draw_callout", params)
-    result.setdefault("sequence", ["cursor_glide", "spawn"] if cursor_first else ["spawn"])
+    result.setdefault("sequence", ["cursor_glide", "spawn"] if use_cursor else ["spawn"])
+    result["move_cursor"] = use_cursor
     return result
 
 
@@ -269,11 +388,15 @@ def draw_3d_object(
     z: float | None = None,
     width_m: float = 0.28,
     cursor_first: bool = True,
+    move_cursor: bool = True,
 ) -> dict[str, Any]:
+    use_cursor = bool(cursor_first and move_cursor)
     params: dict[str, Any] = {
         "kind": kind,
         "width_m": width_m,
-        "cursor_first": cursor_first,
+        "cursor_first": use_cursor,
+        "move_cursor": use_cursor,
+        "status": CURSOR_STATUS["draw"] if use_cursor else "",
     }
     if x is not None and y is not None and z is not None:
         params.update({"x": x, "y": y, "z": z})
@@ -284,12 +407,19 @@ def draw_3d_object(
             staged = cursor_first_sequence(None, hmd, panels, chaperone, hmd_matrix)
             params.update(staged.point.as_dict())
     result = _daemon_call("draw_3d_object", params)
-    result.setdefault("sequence", ["cursor_glide", "spawn"] if cursor_first else ["spawn"])
+    result.setdefault("sequence", ["cursor_glide", "spawn"] if use_cursor else ["spawn"])
+    result["move_cursor"] = use_cursor
     return result
 
 
-def clear_drawings(drawing_id: str | None = None) -> dict[str, Any]:
+def clear_drawings(drawing_id: str | None = None, move_cursor: bool = True) -> dict[str, Any]:
+    overlay_key = f"steam.frame.mcp.{drawing_id}" if drawing_id else None
+    avatar = _avatar_glide(CURSOR_STATUS["clear"], move_cursor=move_cursor, overlay_key=overlay_key)
     params: dict[str, Any] = {}
     if drawing_id:
         params["id"] = drawing_id
-    return _daemon_call("clear_drawings", params)
+    result = _daemon_call("clear_drawings", params)
+    result["move_cursor"] = move_cursor
+    if avatar:
+        result["cursor"] = avatar
+    return result

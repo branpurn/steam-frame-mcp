@@ -244,6 +244,140 @@ def compute_staging_point(
     )
 
 
+OPEN_AIR_AIM_DISTANCE_M = 1.0
+
+CURSOR_STATUS = {
+    "launch": "launching",
+    "close": "closing",
+    "click": "clicking",
+    "move": "clicking",
+    "move_abs": "clicking",
+    "scroll": "scrolling",
+    "key": "typing",
+    "type_text": "typing",
+    "draw": "drawing",
+    "clear": "clearing",
+}
+
+
+def park_beside_panel(
+    position: Vec3,
+    width_m: float,
+    hmd_position: Vec3,
+    hmd_matrix: Sequence[Sequence[float]] | None = None,
+) -> Vec3:
+    """Park the avatar cursor beside a panel instead of covering its center."""
+    right, _up, _forward = hmd_axes(hmd_matrix)
+    to_hmd = hmd_position - position
+    length = to_hmd.length()
+    if length > 1e-4:
+        to_hmd = to_hmd.scale(1.0 / length)
+    else:
+        to_hmd = Vec3(0.0, 0.0, 1.0)
+    return position + right.scale(max(0.15, width_m * 0.55)) + Vec3(0.0, -0.10, 0.0) + to_hmd.scale(
+        0.03
+    )
+
+_DISCONNECTED_CONTROLLER = {
+    "role": "",
+    "connected": False,
+    "valid": False,
+    "origin": None,
+    "direction": None,
+    "hit": None,
+    "aim_point": None,
+    "buttons": {
+        "trigger": False,
+        "grip": False,
+        "menu": False,
+        "trigger_value": 0.0,
+    },
+}
+
+
+def _vec3_from_mapping(value: dict | None, default: Vec3 | None = None) -> Vec3 | None:
+    if not isinstance(value, dict):
+        return default
+    return Vec3(float(value.get("x", 0.0)), float(value.get("y", 0.0)), float(value.get("z", 0.0)))
+
+
+def controller_aim_point(
+    controller: dict | None, fallback_distance_m: float = OPEN_AIR_AIM_DISTANCE_M
+) -> Vec3 | None:
+    """Hit point on an overlay, or a point along the laser if aiming into open air."""
+    if not controller or not controller.get("connected") or not controller.get("valid"):
+        return None
+    hit = controller.get("hit")
+    if isinstance(hit, dict) and isinstance(hit.get("point"), dict):
+        return _vec3_from_mapping(hit.get("point"))
+    origin = _vec3_from_mapping(controller.get("origin"))
+    direction = _vec3_from_mapping(controller.get("direction"), Vec3(0.0, 0.0, -1.0))
+    if origin is None or direction is None:
+        return None
+    length = direction.length()
+    if length < 1e-8:
+        return origin
+    return origin + direction.scale(fallback_distance_m / length)
+
+
+def _controller_entry(raw: dict | None, role: str) -> dict:
+    if not isinstance(raw, dict):
+        entry = dict(_DISCONNECTED_CONTROLLER)
+        entry["role"] = role
+        entry["buttons"] = dict(_DISCONNECTED_CONTROLLER["buttons"])
+        return entry
+    entry = dict(raw)
+    entry["role"] = str(raw.get("role") or role)
+    entry["connected"] = bool(raw.get("connected", False))
+    pose = raw.get("pose") if isinstance(raw.get("pose"), dict) else {}
+    entry["valid"] = bool(raw.get("valid", pose.get("valid", False)))
+    if "origin" not in entry:
+        pos = pose.get("position") if isinstance(pose, dict) else None
+        entry["origin"] = pos
+    hit = entry.get("hit")
+    entry["hit"] = hit if isinstance(hit, dict) else None
+    buttons = raw.get("buttons") if isinstance(raw.get("buttons"), dict) else {}
+    entry["buttons"] = {
+        "trigger": bool(buttons.get("trigger", raw.get("trigger", False))),
+        "grip": bool(buttons.get("grip", False)),
+        "menu": bool(buttons.get("menu", False)),
+        "trigger_value": float(buttons.get("trigger_value", 0.0)),
+    }
+    aim = controller_aim_point(entry)
+    entry["aim_point"] = aim.as_dict() if aim is not None else None
+    return entry
+
+
+def normalize_controllers(raw: dict | list | None) -> dict:
+    """Always return {left, right} controller entries for get_spatial_state."""
+    left: dict | None = None
+    right: dict | None = None
+    if isinstance(raw, dict):
+        left_raw = raw.get("left")
+        right_raw = raw.get("right")
+        if isinstance(left_raw, dict) or isinstance(right_raw, dict) or "left" in raw or "right" in raw:
+            left = left_raw if isinstance(left_raw, dict) else None
+            right = right_raw if isinstance(right_raw, dict) else None
+        elif raw.get("role") in {"left", "right"}:
+            if raw.get("role") == "left":
+                left = raw
+            else:
+                right = raw
+    elif isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "")
+            if role == "left":
+                left = item
+            elif role == "right":
+                right = item
+    return {
+        "left": _controller_entry(left, "left"),
+        "right": _controller_entry(right, "right"),
+    }
+
+
 def cursor_first_sequence(
     explicit_xyz: Vec3 | None,
     hmd_position: Vec3,

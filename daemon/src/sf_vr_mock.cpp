@@ -15,6 +15,26 @@ PoseSample make_pose(Vec3 p) {
   return s;
 }
 
+PoseSample make_aim_pose(Vec3 origin, Vec3 forward) {
+  PoseSample s;
+  s.valid = true;
+  s.position = origin;
+  s.matrix = controller_aim_pose(origin, forward);
+  s.orientation = mat_to_quat(s.matrix);
+  return s;
+}
+
+OverlayQuad quad_from_sample(const OverlaySample& o) {
+  OverlayQuad q;
+  q.key = o.key;
+  q.name = o.name;
+  q.visible = o.visible;
+  q.pose = o.pose.matrix;
+  q.width_m = o.width_m;
+  q.height_m = o.height_m;
+  return q;
+}
+
 class MockBackend : public VrBackend {
  public:
   bool init(std::string* error) override {
@@ -29,10 +49,32 @@ class MockBackend : public VrBackend {
   PoseSample hmd_pose() override { return make_pose({0.f, 1.6f, 0.f}); }
 
   std::vector<ControllerSample> controllers() override {
-    return {
-        {"left", make_pose({-0.25f, 1.1f, -0.35f})},
-        {"right", make_pose({0.25f, 1.1f, -0.35f})},
-    };
+    std::vector<OverlayQuad> quads;
+    for (const auto& o : overlays()) {
+      quads.push_back(quad_from_sample(o));
+    }
+
+    ControllerSample left;
+    left.role = "left";
+    left.connected = true;
+    left.pose = make_pose({-0.1f, 1.4f, -0.2f});
+    left.origin = left.pose.position;
+    left.direction = controller_forward(left.pose.matrix);
+    left.trigger = true;
+    left.trigger_value = 1.f;
+    left.hit = closest_overlay_hit(left.origin, left.direction, quads);
+
+    ControllerSample right;
+    right.role = "right";
+    right.connected = true;
+    const Vec3 right_origin{0.3f, 1.5f, -0.2f};
+    const Vec3 right_aim{1.f, 0.f, 0.f};
+    right.pose = make_aim_pose(right_origin, right_aim);
+    right.origin = right.pose.position;
+    right.direction = controller_forward(right.pose.matrix);
+    right.hit = closest_overlay_hit(right.origin, right.direction, quads);
+
+    return {left, right};
   }
 
   ChaperoneBounds chaperone(bool* used_file_fallback) override {
@@ -49,6 +91,7 @@ class MockBackend : public VrBackend {
       o.name = key;
       o.visible = true;
       o.width_m = width;
+      o.height_m = overlay_height_m(width, 0.f);
       o.transform_type = type;
       o.pose = make_pose(pos);
       o.used_overlay_coordinates = true;
@@ -64,6 +107,7 @@ class MockBackend : public VrBackend {
       o.name = kv.second.name;
       o.visible = kv.second.visible;
       o.width_m = kv.second.width_m;
+      o.height_m = kv.second.height_m;
       o.transform_type = "Absolute";
       o.pose = make_pose(mat_translation(kv.second.transform));
       o.pose.matrix = kv.second.transform;
@@ -84,6 +128,7 @@ class MockBackend : public VrBackend {
     Overlay o;
     o.name = name;
     o.width_m = width_m;
+    o.height_m = overlay_height_m(width_m, 0.f);
     o.visible = false;
     o.transform = identity_at({0.f, 1.4f, -1.f});
     const bool cursor = key.find(".cursor") != std::string::npos;
@@ -104,6 +149,10 @@ class MockBackend : public VrBackend {
       return false;
     }
     it->second.texture = tex;
+    if (tex.width > 0 && tex.height > 0) {
+      it->second.height_m =
+          it->second.width_m * (static_cast<float>(tex.height) / static_cast<float>(tex.width));
+    }
     return true;
   }
 
@@ -130,6 +179,17 @@ class MockBackend : public VrBackend {
     return true;
   }
 
+  bool set_overlay_alpha(const std::string& key, float alpha, std::string* error) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = overlays_.find(key);
+    if (it == overlays_.end()) {
+      if (error) *error = "unknown overlay";
+      return false;
+    }
+    it->second.alpha = clampf(alpha, 0.f, 1.f);
+    return true;
+  }
+
   bool destroy_overlay(const std::string& key) override {
     std::lock_guard<std::mutex> lock(mu_);
     overlays_.erase(key);
@@ -140,7 +200,9 @@ class MockBackend : public VrBackend {
   struct Overlay {
     std::string name;
     float width_m = 0.2f;
+    float height_m = 0.f;
     bool visible = false;
+    float alpha = 1.f;
     Mat34 transform;
     OverlayTexture texture;
     uint32_t flags = 0;

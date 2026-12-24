@@ -18,8 +18,16 @@ struct PoseSample {
 };
 
 struct ControllerSample {
-  std::string role;  // left, right, unknown
+  std::string role;  // left, right
+  bool connected = false;
   PoseSample pose;
+  Vec3 origin;
+  Vec3 direction{0.f, 0.f, -1.f};
+  OverlayHit hit;
+  bool trigger = false;
+  bool grip = false;
+  bool menu = false;
+  float trigger_value = 0.f;
 };
 
 struct OverlaySample {
@@ -33,6 +41,7 @@ struct OverlaySample {
   uint32_t flags = 0;
   uint32_t sort_order = 0;
   uint64_t steam_frame_flags = 0;
+  float height_m = 0.f;  // 0 means 16:9 from width_m
 };
 
 // Public OpenVR overlay flags used by MCP overlays. Values match openvr.h.
@@ -91,6 +100,7 @@ class VrBackend {
   virtual bool set_overlay_transform(const std::string& key, const Mat34& transform,
                                      std::string* error) = 0;
   virtual bool show_overlay(const std::string& key, bool visible, std::string* error) = 0;
+  virtual bool set_overlay_alpha(const std::string& key, float alpha, std::string* error) = 0;
   virtual bool destroy_overlay(const std::string& key) = 0;
 };
 

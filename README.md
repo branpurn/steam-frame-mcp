@@ -1,4 +1,4 @@
-# Vanilla Steam Frame MCP v0.1.2
+# Vanilla Steam Frame MCP v0.1.3
 
 Lean, host-native MCP server plus a C++ OpenVR helper daemon for stock Valve Steam Frame
 (SteamOS ARM64, SteamVR, Gamescope `PerAppId`). No containers, Flatpak, Distrobox, Docker,
@@ -21,7 +21,7 @@ or root required.
               |-- mock backend on CI / when /opt/steamvr is absent
               +-- OpenVR overlay app on device
                     poses, chaperone (+ .vrchap fallback), overlay transforms
-                    3D cursor, callout cards, simple 3D objects
+                    controller laser rays + overlay hits, 3D cursor, callouts
 ```
 
 Stock Gamescope already floats a standard top-level X11 window on `DISPLAY=:0` as
@@ -44,12 +44,18 @@ DashboardTab overlays (`valve.steam.gamepadui.main`, floated Gamescope windows) 
 `WrongTransformType` from `GetOverlayTransformAbsolute`. The daemon always reads 3D poses
 with `GetTransformForOverlayCoordinates(overlay, TrackingUniverseStanding, {0.5, 0.5})`.
 
+`get_spatial_state` reports each hand as `controllers.left` / `controllers.right` with a
+standing-universe laser ray (`origin`, `direction` along OpenVR local `-Z`) and the closest
+visible overlay hit from `IVROverlay::ComputeOverlayIntersection` (`overlay_key`, `name`,
+3D `point`, `distance_m`, surface `normal`, `(u, v)`). `hit` is `null` when the laser
+points into empty space; `aim_point` is the hit or a 1 m point along the ray.
+
 ## MCP tools
 
 | Tool | Purpose |
 | --- | --- |
 | `health_check` | Daemon socket, SteamVR, Gamescope `PerAppId` (overlays, cmdline, journal), `gamescope-0-ei`, `DISPLAY=:0` |
-| `get_spatial_state` | HMD, controllers, chaperone, overlays with 3D poses, Gamescope windows |
+| `get_spatial_state` | HMD, left/right controller laser rays and overlay hits, chaperone, overlays, Gamescope windows |
 | `list_windows` | Read-only `GAMESCOPE_FOCUSABLE_WINDOWS` matched to live Gamescope overlay keys |
 | `launch_floating_app` | Start a GUI command on `DISPLAY=:0` (Flatpak-aware); float the new overlay via `vrcmd --dock-overlay` |
 | `close_window` | Close by tracked PID or X11 id (`WM_DELETE_WINDOW` / `SIGTERM`) |
@@ -61,6 +67,14 @@ with `GetTransformForOverlayCoordinates(overlay, TrackingUniverseStanding, {0.5,
 Callouts and objects use cursor-first staging by default: compute a nearby point in front of
 the HMD that avoids existing panels and stays inside chaperone bounds, glide the 3D cursor
 there, then spawn the overlay at the cursor.
+
+The OEM `Grok` cursor is the agent avatar. Mutating tools (`launch_floating_app`, `close_window`,
+`input_action`, `draw_callout`, `draw_3d_object`, `clear_drawings`) auto-glide it to the relevant
+window or 3D target and park beside the panel, with `move_cursor=false` as an opt-out. The Noto
+Sans subtitle pill can show a short micro-status (`Grok · launching`, `Grok · clicking`,
+`Grok · drawing`, …) and falls back to `Grok` after settling. After ~5 s of inactivity the
+cursor overlay fades out (`SF_CURSOR_IDLE_S`, `idle_timeout_s` on `cursor_glide`). Read-only
+tools never move or wake the cursor.
 
 ## Build and test (any Linux VM)
 
