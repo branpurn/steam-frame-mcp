@@ -9,6 +9,11 @@ description = "Lean host-native MCP server for stock Valve Steam Frame"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
+
+[project.urls]
+Homepage = "https://github.com/purnell-dev/steam-frame-mcp"
+Repository = "https://github.com/purnell-dev/steam-frame-mcp"
+Issues = "https://github.com/purnell-dev/steam-frame-mcp/issues"
 dependencies = [
   "fastmcp>=2.0",
   "mcp>=1.0",
