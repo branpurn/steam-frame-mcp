@@ -5,6 +5,7 @@
 #include "sf_physics.hpp"
 #include "sf_spatial.hpp"
 #include "sf_surface.hpp"
+#include "sf_trigger.hpp"
 #include "sf_vr.hpp"
 
 #include <chrono>
@@ -19,6 +20,7 @@ namespace sf {
 class Scene {
  public:
   explicit Scene(VrBackend* backend);
+  ~Scene();
 
   Json ping() const;
   Json spatial_state();
@@ -44,6 +46,8 @@ class Scene {
   Json show_surface_outline_for(const Json& params);
   Json apply_impulse(const Json& params);
   Json set_object_physics(const Json& params);
+  Json poll_headset_triggers(const Json& params);
+  Json set_trigger_preferences(const Json& params);
 
   void bind_scenegraph_mailbox(IVRMailbox* mailbox);
   void shutdown_scenegraph();
@@ -94,6 +98,8 @@ class Scene {
   void promote_surface(Surface* surface);
   void tick_outline(float dt, const std::vector<ControllerSample>& controllers);
   void tick_physics(float dt, const std::vector<ControllerSample>& controllers);
+  void tick_trigger(float dt, const std::vector<ControllerSample>& controllers);
+  void apply_trigger_step(const TriggerStep& step);
   void show_surface_outline(const Surface& surface, float fade_after_s);
   void hide_surface_outline();
   void upsert_outline_models(const Surface& surface, float opacity);
@@ -149,6 +155,7 @@ class Scene {
   bool bubbles_dirty_ = false;
   float bubble_alpha_ = 0.f;
   float bubble_width_m_ = 0.32f;
+  HeadsetTrigger trigger_;
 };
 
 }  // namespace sf

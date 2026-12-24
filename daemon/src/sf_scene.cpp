@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <cstdlib>
 #include <filesystem>
@@ -66,6 +67,8 @@ Scene::Scene(VrBackend* backend) : backend_(backend), scenegraph_(backend) {
   surfaces_.load_default();
   cached_chaperone(nullptr, true);
 }
+
+Scene::~Scene() { trigger_.shutdown(); }
 
 Json Scene::vec_json(Vec3 v) const {
   Json o = Json::object();
@@ -253,6 +256,7 @@ Json Scene::spatial_state() {
   r.set("surfaces", surfaces_.to_json());
   r.set("surface_outline_visible", Json(outline_.visible));
   r.set("surface_outline_id", Json(outline_.surface_id));
+  r.set("trigger", trigger_.status_json());
   return r;
 }
 
@@ -1650,6 +1654,59 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
   tick_resting(dt);
   tick_outline(dt, controllers);
   tick_physics(dt, controllers);
+  tick_trigger(dt, controllers);
+}
+
+void Scene::apply_trigger_step(const TriggerStep& step) {
+  for (const auto& hand : step.haptic_hands) {
+    backend_->trigger_haptic_pulse(hand, step.haptic_us);
+  }
+  if (step.wake_cursor) {
+    wake_cursor();
+    std::string err;
+    ensure_cursor(&err);
+  }
+  if (step.clear_listening) {
+    bubbles_.erase(std::remove_if(bubbles_.begin(), bubbles_.end(),
+                                  [](const CursorBubble& b) {
+                                    return b.text == kPttListeningText;
+                                  }),
+                   bubbles_.end());
+    bubbles_dirty_ = true;
+  }
+  if (!step.bubble_kind.empty()) {
+    push_bubble(step.bubble_text, step.bubble_kind, step.bubble_ttl_s);
+    std::string err;
+    if (ensure_bubbles(&err)) apply_bubble_pose(1.f);
+  }
+}
+
+void Scene::tick_trigger(float dt, const std::vector<ControllerSample>& controllers) {
+  bool any_grabbed = false;
+  for (const auto& m : scenegraph_.models()) {
+    if (!m.helper && !m.grabbed_by.empty()) {
+      any_grabbed = true;
+      break;
+    }
+  }
+  const char* mock_env = std::getenv("SF_MOCK_OPENVR");
+  const bool mock_audio =
+      (backend_ && std::strcmp(backend_->name(), "mock") == 0) ||
+      (mock_env && mock_env[0] == '1' && mock_env[1] == '\0');
+  const TriggerStep step =
+      trigger_.step(dt, controllers, backend_->hmd_pose(),
+                    static_cast<int>(surfaces_.surfaces().size()), any_grabbed, mock_audio);
+  apply_trigger_step(step);
+}
+
+Json Scene::poll_headset_triggers(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  return trigger_.poll(params);
+}
+
+Json Scene::set_trigger_preferences(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  return trigger_.set_preferences(params);
 }
 
 void Scene::bind_scenegraph_mailbox(IVRMailbox* mailbox) {
@@ -1659,6 +1716,7 @@ void Scene::bind_scenegraph_mailbox(IVRMailbox* mailbox) {
 
 void Scene::shutdown_scenegraph() {
   std::lock_guard<std::mutex> lock(mu_);
+  trigger_.shutdown();
   scenegraph_.shutdown();
 }
 

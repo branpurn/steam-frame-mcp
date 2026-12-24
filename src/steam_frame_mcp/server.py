@@ -1,4 +1,4 @@
-"""FastMCP server exposing the v0.2.0 Steam Frame tool surface."""
+"""FastMCP server exposing the v0.3.0 Steam Frame tool surface."""
 
 from __future__ import annotations
 
@@ -359,6 +359,32 @@ def clear_drawings(
     """Clear one drawing by id, or all MCP drawings and native 3D models when id is omitted."""
     return tools.clear_drawings(
         drawing_id=drawing_id, move_cursor=move_cursor, include_models=include_models
+    )
+
+
+@mcp.tool
+def poll_headset_triggers(
+    unacknowledged_only: bool = True,
+    acknowledge: bool = True,
+    limit: int = 10,
+) -> dict[str, Any]:
+    """Poll push-to-talk controller-chord trigger events captured by the spatial daemon."""
+    return tools.poll_headset_triggers(
+        unacknowledged_only=unacknowledged_only, acknowledge=acknowledge, limit=limit
+    )
+
+
+@mcp.tool
+def set_trigger_preferences(
+    enabled: bool | None = None,
+    chord: str | None = None,
+    hold_s: float | None = None,
+    max_s: float | None = None,
+    webhook_url: str | None = None,
+) -> dict[str, Any]:
+    """Update hands-free PTT chord, hold time, max listen time, and optional webhook URL."""
+    return tools.set_trigger_preferences(
+        enabled=enabled, chord=chord, hold_s=hold_s, max_s=max_s, webhook_url=webhook_url
     )
 
 

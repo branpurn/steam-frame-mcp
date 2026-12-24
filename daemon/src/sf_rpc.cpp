@@ -148,6 +148,12 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "set_object_physics") {
     return json_rpc_result(id, scene_->set_object_physics(params));
   }
+  if (method == "poll_headset_triggers") {
+    return json_rpc_result(id, scene_->poll_headset_triggers(params));
+  }
+  if (method == "set_trigger_preferences") {
+    return json_rpc_result(id, scene_->set_trigger_preferences(params));
+  }
   return json_rpc_error(id, -32601, "method not found: " + method);
 }
 

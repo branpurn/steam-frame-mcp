@@ -40,6 +40,43 @@ class MockDaemon:
         self.outline_surface_id = ""
         self.haptics: list[dict[str, Any]] = []
         self.impulses: list[dict[str, Any]] = []
+        self.trigger_prefs: dict[str, Any] = {
+            "enabled": True,
+            "chord": "both_grips",
+            "hold_s": 0.35,
+            "max_s": 20.0,
+            "webhook_url": "",
+        }
+        self.trigger_state = "idle"
+        self.trigger_events: list[dict[str, Any]] = []
+
+    def push_trigger(self, **kwargs: Any) -> dict[str, Any]:
+        n = len(self.trigger_events) + 1
+        item = {
+            "id": str(kwargs.get("id") or f"ptt-{n}"),
+            "timestamp_ms": float(kwargs.get("timestamp_ms", 1.0)),
+            "chord": str(kwargs.get("chord") or self.trigger_prefs["chord"]),
+            "duration_s": float(kwargs.get("duration_s", 0.4)),
+            "audio_path": str(
+                kwargs.get("audio_path") or f"/tmp/steam-frame-mcp-ptt-ptt-{n}.wav"
+            ),
+            "hmd_pose": kwargs.get(
+                "hmd_pose",
+                {"valid": True, "position": {"x": 0.0, "y": 1.6, "z": 0.0}},
+            ),
+            "pointing_ray": kwargs.get(
+                "pointing_ray",
+                {
+                    "hand": "right",
+                    "origin": {"x": 0.3, "y": 1.5, "z": -0.2},
+                    "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                },
+            ),
+            "surfaces_count": int(kwargs.get("surfaces_count", 0)),
+            "acknowledged": False,
+        }
+        self.trigger_events.append(item)
+        return item
 
     @staticmethod
     def _pattern_rgba(width: int, height: int, blank: bool) -> bytes:
@@ -256,6 +293,14 @@ class MockDaemon:
                 "drawings": list(self.drawings.values()),
                 "models": list(self.models.values()),
                 "surfaces": list(self.surfaces.values()),
+                "trigger": {
+                    "enabled": bool(self.trigger_prefs["enabled"]),
+                    "chord": self.trigger_prefs["chord"],
+                    "state": self.trigger_state,
+                    "pending_count": sum(
+                        1 for item in self.trigger_events if not item.get("acknowledged")
+                    ),
+                },
             }
         elif method == "cursor_glide":
             status = str(params.get("status") or params.get("label") or "")
@@ -635,6 +680,47 @@ class MockDaemon:
                     "velocity": model["velocity"],
                     "sleeping": False,
                 }
+        elif method == "poll_headset_triggers":
+            unacked_only = bool(params.get("unacknowledged_only", True))
+            acknowledge = bool(params.get("acknowledge", True))
+            try:
+                limit = int(params.get("limit", 10))
+            except (TypeError, ValueError):
+                limit = 10
+            selected: list[dict[str, Any]] = []
+            for item in self.trigger_events:
+                if len(selected) >= max(0, limit):
+                    break
+                if unacked_only and item.get("acknowledged"):
+                    continue
+                selected.append(dict(item))
+                if acknowledge:
+                    item["acknowledged"] = True
+            result = {
+                "ok": True,
+                "triggers": selected,
+                "preferences": dict(self.trigger_prefs),
+            }
+        elif method == "set_trigger_preferences":
+            if "enabled" in params:
+                self.trigger_prefs["enabled"] = bool(params["enabled"])
+            if "chord" in params:
+                chord = str(params["chord"])
+                if chord not in ("both_grips", "left_grip_trigger", "right_grip_trigger"):
+                    result = {
+                        "ok": False,
+                        "error": "invalid chord",
+                        "preferences": dict(self.trigger_prefs),
+                    }
+                    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+                self.trigger_prefs["chord"] = chord
+            if "hold_s" in params:
+                self.trigger_prefs["hold_s"] = float(params["hold_s"])
+            if "max_s" in params:
+                self.trigger_prefs["max_s"] = float(params["max_s"])
+            if "webhook_url" in params:
+                self.trigger_prefs["webhook_url"] = str(params["webhook_url"])
+            result = {"ok": True, "preferences": dict(self.trigger_prefs)}
         elif method == "set_object_physics":
             object_id = str(params.get("object_id") or params.get("id") or "")
             model = self.models.get(object_id)

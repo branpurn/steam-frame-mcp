@@ -9,6 +9,7 @@
 #include "sf_scene.hpp"
 #include "sf_spatial.hpp"
 #include "sf_surface.hpp"
+#include "sf_trigger.hpp"
 #include "sf_vr.hpp"
 #include "sf_xcursor.hpp"
 
@@ -1832,6 +1833,159 @@ static void test_cursor_bubbles() {
   backend->shutdown();
 }
 
+static sf::Json ptt_prefs(bool enabled, const char* chord, double hold_s, double max_s) {
+  sf::Json p = sf::Json::object();
+  p.set("enabled", sf::Json(enabled));
+  p.set("chord", sf::Json(chord));
+  p.set("hold_s", sf::Json(hold_s));
+  p.set("max_s", sf::Json(max_s));
+  return p;
+}
+
+static void test_headset_ptt() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-ptt-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  setenv("SF_PTT_ENABLED", "1", 1);
+  setenv("SF_PTT_CHORD", "both_grips", 1);
+  setenv("SF_PTT_HOLD_S", "0.35", 1);
+  setenv("SF_PTT_MAX_S", "20", 1);
+  unsetenv("STEAM_FRAME_MCP_TRIGGER_WEBHOOK_URL");
+
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+
+  sf::ControllerSample left = resting_hand("left", {-0.2f, 1.2f, -0.3f});
+  sf::ControllerSample right = resting_hand("right", {0.2f, 1.2f, -0.3f});
+  left.grip = true;
+  right.grip = true;
+  sf::mock_set_controllers(backend.get(), {left, right});
+
+  sf::Json status0 = scene.spatial_state().at("trigger");
+  CHECK(status0.at("enabled").as_bool());
+  CHECK(status0.at("chord").as_string() == "both_grips");
+  CHECK(status0.at("state").as_string() == "idle");
+
+  scene.tick(0.10f);
+  scene.tick(0.10f);
+  CHECK(scene.spatial_state().at("trigger").at("state").as_string() == "arming");
+  CHECK(scene.spatial_state().at("cursor_bubbles").at("count").as_int() == 0);
+
+  const int haptics_before = sf::mock_haptic_count(backend.get());
+  scene.tick(0.20f);
+  sf::Json listening = scene.spatial_state();
+  CHECK(listening.at("trigger").at("state").as_string() == "listening");
+  CHECK(listening.at("cursor_bubbles").at("count").as_int() >= 1);
+  CHECK(listening.at("cursor_bubbles").at("bubbles").items().back().at("text").as_string() ==
+        sf::kPttListeningText);
+  CHECK(listening.at("cursor_bubbles").at("bubbles").items().back().at("kind").as_string() ==
+        "thought");
+  CHECK(std::fabs(listening.at("cursor_bubbles").at("bubbles").items().back().at("ttl_s").as_number() -
+                  20.0) < 1e-4);
+  CHECK(sf::mock_haptic_count(backend.get()) >= haptics_before + 2);
+  CHECK(sf::mock_haptic_duration_us(backend.get()) == sf::kHapticPttEngageUs);
+
+  left.grip = false;
+  right.grip = false;
+  sf::mock_set_controllers(backend.get(), {left, right});
+  scene.tick(0.05f);
+  sf::Json after = scene.spatial_state();
+  CHECK(after.at("trigger").at("state").as_string() == "idle");
+  CHECK(after.at("trigger").at("pending_count").as_int() == 1);
+  bool saw_typing = false;
+  bool saw_listening = false;
+  for (const auto& b : after.at("cursor_bubbles").at("bubbles").items()) {
+    if (b.at("kind").as_string() == "typing" && b.at("text").as_string() == sf::kPttTypingText) {
+      saw_typing = true;
+      CHECK(std::fabs(b.at("ttl_s").as_number() - 15.0) < 1e-4);
+    }
+    if (b.at("text").as_string() == sf::kPttListeningText) saw_listening = true;
+  }
+  CHECK(saw_typing);
+  CHECK(!saw_listening);
+  CHECK(sf::mock_haptic_duration_us(backend.get()) == sf::kHapticPttReleaseUs);
+
+  sf::Json poll_q = sf::Json::object();
+  poll_q.set("unacknowledged_only", sf::Json(true));
+  poll_q.set("acknowledge", sf::Json(false));
+  poll_q.set("limit", sf::Json(10));
+  sf::Json polled = scene.poll_headset_triggers(poll_q);
+  CHECK(polled.at("ok").as_bool());
+  CHECK(polled.at("triggers").items().size() == 1);
+  const sf::Json& ev = polled.at("triggers").items()[0];
+  CHECK(ev.at("chord").as_string() == "both_grips");
+  CHECK(ev.at("acknowledged").as_bool() == false);
+  CHECK(ev.at("audio_path").as_string().find("/tmp/steam-frame-mcp-ptt-") == 0);
+  CHECK(ev.at("pointing_ray").at("hand").as_string() == "right");
+  CHECK(ev.at("hmd_pose").at("position").at("y").as_number() > 0.0);
+  CHECK(ev.at("surfaces_count").as_int() == 0);
+  CHECK(ev.at("duration_s").as_number() > 0.0);
+
+  sf::Json ack = sf::Json::object();
+  ack.set("unacknowledged_only", sf::Json(true));
+  ack.set("acknowledge", sf::Json(true));
+  CHECK(scene.poll_headset_triggers(ack).at("triggers").items().size() == 1);
+  CHECK(scene.poll_headset_triggers(ack).at("triggers").items().empty());
+  CHECK(scene.spatial_state().at("trigger").at("pending_count").as_int() == 0);
+
+  sf::Json max_prefs = scene.set_trigger_preferences(ptt_prefs(true, "both_grips", 0.05, 0.12));
+  CHECK(max_prefs.at("ok").as_bool());
+  CHECK(std::fabs(max_prefs.at("preferences").at("hold_s").as_number() - 0.05) < 1e-5);
+  left.grip = true;
+  right.grip = true;
+  sf::mock_set_controllers(backend.get(), {left, right});
+  scene.tick(0.06f);
+  CHECK(scene.spatial_state().at("trigger").at("state").as_string() == "listening");
+  scene.tick(0.14f);
+  CHECK(scene.spatial_state().at("trigger").at("state").as_string() == "idle");
+  CHECK(scene.spatial_state().at("trigger").at("pending_count").as_int() == 1);
+  sf::Json max_poll = scene.poll_headset_triggers(ack);
+  CHECK(max_poll.at("triggers").items().size() == 1);
+  if (!max_poll.at("triggers").items().empty()) {
+    CHECK(max_poll.at("triggers").items()[0].at("duration_s").as_number() >= 0.10);
+  }
+
+  sf::Json bad = sf::Json::object();
+  bad.set("chord", sf::Json("system_button"));
+  CHECK(scene.set_trigger_preferences(bad).at("ok").as_bool() == false);
+  sf::Json chord = sf::Json::object();
+  chord.set("chord", sf::Json("left_grip_trigger"));
+  CHECK(scene.set_trigger_preferences(chord).at("ok").as_bool());
+  CHECK(scene.spatial_state().at("trigger").at("chord").as_string() == "left_grip_trigger");
+
+  backend->shutdown();
+
+  auto grab_backend = sf::make_mock_backend();
+  CHECK(grab_backend->init(&err));
+  sf::Scene grab_scene(grab_backend.get());
+  CHECK(grab_scene.set_trigger_preferences(ptt_prefs(true, "both_grips", 0.05, 5.0)).at("ok").as_bool());
+  sf::Json spawn = sf::Json::object();
+  spawn.set("source", sf::Json("unit_cube"));
+  spawn.set("x", sf::Json(0.0));
+  spawn.set("y", sf::Json(1.0));
+  spawn.set("z", sf::Json(0.0));
+  spawn.set("scale", sf::Json(0.2));
+  spawn.set("physics", sf::Json(true));
+  spawn.set("id", sf::Json("ptt-grab-cube"));
+  CHECK(grab_scene.spawn_3d_model(spawn).at("ok").as_bool());
+  sf::ControllerSample gleft = resting_hand("left", {0.0f, 1.0f, 0.0f});
+  sf::ControllerSample gright = resting_hand("right", {0.4f, 1.2f, -0.4f});
+  gleft.grip = true;
+  sf::mock_set_controllers(grab_backend.get(), {gleft, gright});
+  for (int i = 0; i < 6; ++i) grab_scene.tick(1.f / 60.f);
+  CHECK(grab_scene.list_3d_models().at("models").items()[0].at("grabbed_by").as_string() == "left");
+  gright.grip = true;
+  sf::mock_set_controllers(grab_backend.get(), {gleft, gright});
+  for (int i = 0; i < 12; ++i) grab_scene.tick(0.05f);
+  CHECK(grab_scene.spatial_state().at("trigger").at("state").as_string() != "listening");
+  CHECK(grab_scene.spatial_state().at("trigger").at("pending_count").as_int() == 0);
+  grab_backend->shutdown();
+
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -1869,6 +2023,7 @@ int main() {
   test_physics_floor_surface_impulse_sleep();
   test_physics_poke_and_grab();
   test_obj_aabb_pivot_and_surface_spawn();
+  test_headset_ptt();
   std::error_code ec;
   std::filesystem::remove_all(cfg, ec);
   if (g_fails) {

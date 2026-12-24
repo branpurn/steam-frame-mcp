@@ -39,6 +39,12 @@ from steam_frame_mcp.spatial import (
     normalize_controllers,
     park_beside_panel,
 )
+from steam_frame_mcp.triggers import (
+    VALID_CHORDS,
+    dispatch_trigger_webhooks,
+    resolve_webhook_url,
+    validate_webhook_url,
+)
 from steam_frame_mcp.windows import close_window as close_window_impl
 from steam_frame_mcp.windows import launch_floating_app as launch_floating_app_impl
 from steam_frame_mcp.windows import list_windows as list_windows_impl
@@ -999,3 +1005,55 @@ def clear_drawings(
     if avatar:
         result["cursor"] = avatar
     return result
+
+
+def poll_headset_triggers(
+    unacknowledged_only: bool = True,
+    acknowledge: bool = True,
+    limit: int = 10,
+) -> dict[str, Any]:
+    result = _daemon_call(
+        "poll_headset_triggers",
+        {
+            "unacknowledged_only": bool(unacknowledged_only),
+            "acknowledge": bool(acknowledge),
+            "limit": int(limit),
+        },
+    )
+    if result.get("ok") is False:
+        return result
+    triggers = result.get("triggers") if isinstance(result.get("triggers"), list) else []
+    prefs = result.get("preferences") if isinstance(result.get("preferences"), dict) else {}
+    result.setdefault("ok", True)
+    result["triggers"] = triggers
+    result["preferences"] = prefs
+    url = resolve_webhook_url(prefs)
+    dispatch_trigger_webhooks(url, [item for item in triggers if isinstance(item, dict)])
+    return result
+
+
+def set_trigger_preferences(
+    enabled: bool | None = None,
+    chord: str | None = None,
+    hold_s: float | None = None,
+    max_s: float | None = None,
+    webhook_url: str | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    if enabled is not None:
+        params["enabled"] = bool(enabled)
+    if chord is not None:
+        name = str(chord).strip()
+        if name not in VALID_CHORDS:
+            return {"ok": False, "error": "invalid chord"}
+        params["chord"] = name
+    if hold_s is not None:
+        params["hold_s"] = float(hold_s)
+    if max_s is not None:
+        params["max_s"] = float(max_s)
+    if webhook_url is not None:
+        ok, text, error = validate_webhook_url(webhook_url)
+        if not ok:
+            return {"ok": False, "error": error}
+        params["webhook_url"] = text
+    return _daemon_call("set_trigger_preferences", params)

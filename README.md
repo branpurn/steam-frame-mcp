@@ -1,6 +1,6 @@
 # steam-frame-mcp
 
-[![Version](https://img.shields.io/badge/version-0.2.0-blue)](https://github.com/purnell-dev/steam-frame-mcp)
+[![Version](https://img.shields.io/badge/version-0.3.0-blue)](https://github.com/purnell-dev/steam-frame-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and C++ OpenVR spatial daemon for stock **Valve Steam Frame** (SteamOS ARM64, SteamVR, Gamescope `PerAppId`).
@@ -15,11 +15,12 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 23 tools)
+  steam-frame-mcp (Python FastMCP, 25 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
     |-- Mesh Conversion           : .glb / .gltf / .stl --> .obj + .mtl + .png
+    |-- Hands-free PTT polling    : poll_headset_triggers + optional webhook POST
     |
     |  Unix JSON-RPC 2.0 ($XDG_RUNTIME_DIR/steam-frame-mcp.sock)
     v
@@ -30,6 +31,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
     |-- 30–60 Hz rigid-body simulation, grip/trigger grab-and-throw + haptics
     |-- Tabletop surface registry (persisted manual + silent session-only passive)
     |-- Free-floating 3D AI cursor avatar, messenger-style bubbles, and 2D/3D overlay callouts
+    |-- Hands-free PTT chord (default both grips) + PipeWire mic capture + spatial snapshot
 ```
 
 ---
@@ -57,16 +59,21 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
   - Configurable capture shutter sound and controller haptic feedback via `set_capture_preferences`.
+- **Hands-Free Push-to-Talk Chord:**
+  - Hold both controller **grips** for 0.35 s (configurable `SF_PTT_CHORD` / `set_trigger_preferences`) while not grabbing a physics object. Single-hand grab-and-throw and SteamVR system buttons are left alone.
+  - Engage fires a 2000 µs haptic, a `"Listening..."` thought bubble, a spatial snapshot (HMD pose, pointing ray, surfaces), and non-blocking `pw-record` (fallback `parecord`) to `/tmp/steam-frame-mcp-ptt-<id>.wav`. Release (or `max_s`) stops the exact child PID with `SIGTERM`/`waitpid`, ticks an 800 µs haptic, and swaps the bubble to typing (`• • •`).
+  - MCP clients poll with `poll_headset_triggers`. Optional `STEAM_FRAME_MCP_TRIGGER_WEBHOOK_URL` (or `webhook_url` on `set_trigger_preferences`) best-effort POSTs trigger JSON via the standard library.
+- **Boot-safe user services:** `frame-vr-daemon.service` orders after `graphical-session-pre.target` / `pipewire.service` (not `After=default.target`), and `steam-frame-mcp.service` waits on the daemon — no systemd ordering cycle across reboots.
 
 ---
 
-## Tool Reference (23 MCP Tools)
+## Tool Reference (25 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
 | --- | --- |
 | `health_check` | Check daemon Unix socket, SteamVR, Gamescope `PerAppId`, `gamescope-0-ei`, and `DISPLAY=:0`. |
-| `get_spatial_state` | Return HMD pose, left/right controller laser rays & overlay hits, Chaperone bounds, overlays, surfaces, and Gamescope windows. |
+| `get_spatial_state` | Return HMD pose, left/right controller laser rays & overlay hits, Chaperone bounds, overlays, surfaces, Gamescope windows, and PTT trigger status. |
 
 ### Windows & Floating Apps
 | Tool | Description |
@@ -109,6 +116,12 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `list_surfaces` | List all active (persisted and session-only) tabletop surfaces. |
 | `remove_surface` | Remove a registered surface by `surface_id`. |
 
+### Hands-Free PTT
+| Tool | Description |
+| --- | --- |
+| `poll_headset_triggers` | Poll the daemon's PTT event ring (`unacknowledged_only`, `acknowledge`, `limit`). Optionally POSTs each event to a configured webhook. |
+| `set_trigger_preferences` | Update runtime PTT `enabled`, `chord` (`both_grips` / `left_grip_trigger` / `right_grip_trigger`), `hold_s`, `max_s`, and optional `webhook_url`. |
+
 ---
 
 ## Quickstart (On Steam Frame, No Root)
@@ -148,6 +161,7 @@ steam-frame-mcp --transport stdio
 3. Call `get_spatial_state` — confirm live HMD pose, controller laser rays, and overlays.
 4. Call `capture_fov(annotate_laser=true, measure_depth=true)` — confirm aligned 85° laser ray and stereo-disparity depth reading.
 5. Call `spawn_3d_model(source="unit_cube", scale=0.1, physics=true, surface_id="nearest")` — confirm flush placement, bounce, and grip/trigger grab-and-throw.
+6. Hold both grips for ~0.35 s — confirm `"Listening..."` bubble, then release and `poll_headset_triggers` for a spatial snapshot + audio path. After reboot, both user units should come back `active` with no systemd ordering cycle.
 
 ---
 
@@ -179,8 +193,8 @@ python3 scripts/scan_pii.py
 
 ```
 daemon/
-  include/            C++ headers (math, JSON, physics/.obj AABB, surfaces, scene, PNG, VR)
-  src/                frame-vr-daemon, IVRMailbox_002 SceneGraph, mock & OpenVR backends
+  include/            C++ headers (math, JSON, physics/.obj AABB, surfaces, PTT trigger, scene, PNG, VR)
+  src/                frame-vr-daemon, IVRMailbox_002 SceneGraph, mock & OpenVR backends, PTT recorder
   tests/              Native C++ unit tests (sf_native_tests) & Unix RPC smoke test
   third_party/openvr/ Vendored OpenVR headers (Valve BSD license)
 ei/                   frame-ei-input on-demand libei helper

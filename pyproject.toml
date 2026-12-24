@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "steam-frame-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lean host-native MCP server for stock Valve Steam Frame"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -15,16 +15,16 @@ dependencies = [
   "pydantic>=2.0",
 ]
 
-[project.urls]
-Homepage = "https://github.com/purnell-dev/steam-frame-mcp"
-Repository = "https://github.com/purnell-dev/steam-frame-mcp"
-Issues = "https://github.com/purnell-dev/steam-frame-mcp/issues"
-
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [project.scripts]
 steam-frame-mcp = "steam_frame_mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/purnell-dev/steam-frame-mcp"
+Repository = "https://github.com/purnell-dev/steam-frame-mcp"
+Issues = "https://github.com/purnell-dev/steam-frame-mcp/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

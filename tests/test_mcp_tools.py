@@ -33,6 +33,8 @@ EXPECTED_TOOLS = {
     "remove_surface",
     "list_surfaces",
     "show_surface_outline",
+    "poll_headset_triggers",
+    "set_trigger_preferences",
 }
 
 
