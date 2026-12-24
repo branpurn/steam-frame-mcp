@@ -4,6 +4,7 @@ from steam_frame_mcp.capture import read_png_rgba, write_png_rgba
 from steam_frame_mcp.fov import (
     STEAM_FRAME_DEFAULT_PROJECTION,
     annotate_fov_png,
+    cropped_16_9_for_source,
     project_world_point_to_fov,
 )
 
@@ -58,6 +59,49 @@ def test_left_right_up_down_and_behind() -> None:
     assert behind["depth_m"] < 0
 
 
+# Hardware-verified Steam Frame GetProjectionRaw (SteamVR 2.19.7, left eye).
+FRAME_LIVE_LEFT = {
+    "left_eye": {
+        "left": -1.669923,
+        "right": 1.206307,
+        "top": -1.722182,
+        "bottom": 1.174796,
+        "eye_to_head_x": -0.03478,
+    },
+    "right_eye": {
+        "left": -1.206307,
+        "right": 1.669923,
+        "top": -1.722182,
+        "bottom": 1.174796,
+        "eye_to_head_x": 0.03478,
+    },
+}
+
+
+def test_frame_projection_raw_plus_y_is_upper_half() -> None:
+    hmd = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ]
+    above = project_world_point_to_fov(
+        (0.0, 0.5, -1.0), hmd, FRAME_LIVE_LEFT, W, H, eye="left", cropped_16_9=False
+    )
+    below = project_world_point_to_fov(
+        (0.0, -0.5, -1.0), hmd, FRAME_LIVE_LEFT, W, H, eye="left", cropped_16_9=False
+    )
+    assert above["on_screen"] is True
+    assert below["on_screen"] is True
+    assert above["v"] < 0.5 < below["v"]
+
+
+def test_cropped_16_9_for_source_matches_capture_path() -> None:
+    assert cropped_16_9_for_source("vr_screenshot") is False
+    assert cropped_16_9_for_source("headset_view") is True
+    assert cropped_16_9_for_source("v4l2") is True
+    assert cropped_16_9_for_source(None) is False
+
+
 def test_cropped_16_9_keeps_center_and_clips_vertical() -> None:
     center = _proj((0.0, 0.0, -1.0), cropped_16_9=True)
     assert abs(center["u"] - 0.5) < 1e-9
@@ -87,9 +131,9 @@ def test_steam_frame_ipd_shifts_left_eye() -> None:
     assert ahead["on_screen"] is True
     # Left eye is offset in -X, so a point on the head axis sits slightly right of center.
     assert ahead["u"] > 0.5
-    # Live Steam Frame tan bounds are vertically asymmetric (top=-1.722, bottom=1.175),
-    # so y_ndc=0 sits a bit below the optical center of the frustum.
-    assert 0.35 < ahead["v"] < 0.48
+    # Live Steam Frame tan bounds are vertically asymmetric (top=-1.722, bottom=1.175).
+    # OpenVR pfTop maps to v=0, so the optical axis (y_eye=0) sits a bit below image center.
+    assert 0.55 < ahead["v"] < 0.65
     behind = project_world_point_to_fov(
         {"x": 0.0, "y": 1.6, "z": 1.0},
         hmd,

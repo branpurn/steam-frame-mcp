@@ -581,19 +581,38 @@ class OpenVrBackend : public VrBackend {
     c.connected = p.bDeviceIsConnected || vr::VRSystem()->IsTrackedDeviceConnected(idx);
     c.pose = pose_from_matrix(from_hmd(p.mDeviceToAbsoluteTracking),
                               p.bPoseIsValid && p.bDeviceIsConnected);
-    if (c.connected && c.pose.valid) {
-      c.origin = c.pose.position;
-      c.direction = controller_forward(c.pose.matrix);
-      c.hit = closest_openvr_hit(c.origin, c.direction);
-    }
     vr::VRControllerState_t st{};
-    if (vr::VRSystem()->GetControllerState(idx, &st, sizeof(st))) {
+    const bool have_state = vr::VRSystem()->GetControllerState(idx, &st, sizeof(st));
+    if (have_state) {
       c.trigger = (st.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
       c.grip = (st.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_Grip)) != 0;
       c.menu = (st.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_ApplicationMenu)) != 0;
       if (vr::k_unControllerStateAxisCount > 1) {
         c.trigger_value = st.rAxis[1].x;
       }
+    }
+    if (c.connected && c.pose.valid) {
+      LaserRay ray = laser_ray_from_world_pose(c.pose.matrix, false);
+      vr::IVRRenderModels* models = vr::VRRenderModels();
+      if (models) {
+        char render_model[256] = {};
+        vr::ETrackedPropertyError perr = vr::TrackedProp_Success;
+        vr::VRSystem()->GetStringTrackedDeviceProperty(
+            idx, vr::Prop_RenderModelName_String, render_model, sizeof(render_model), &perr);
+        if (perr == vr::TrackedProp_Success && render_model[0] != '\0') {
+          vr::RenderModel_ControllerMode_State_t mode_state{};
+          vr::RenderModel_ComponentState_t component_state{};
+          if (models->GetComponentState(render_model, kControllerTipComponent, &st, &mode_state,
+                                        &component_state)) {
+            ray = controller_laser_from_tip(c.pose.matrix,
+                                            from_hmd(component_state.mTrackingToComponentLocal));
+          }
+        }
+      }
+      c.origin = ray.origin;
+      c.direction = ray.direction;
+      c.tip_calibrated = ray.tip_calibrated;
+      c.hit = closest_openvr_hit(c.origin, c.direction);
     }
     return c;
   }

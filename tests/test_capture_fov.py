@@ -285,6 +285,101 @@ def test_capture_fov_prefer_v4l2_skips_vr_and_headset_view(tmp_path: Path, monke
         daemon.stop()
 
 
+def _spy_cropped_16_9(monkeypatch) -> list[bool | None]:
+    seen: list[bool | None] = []
+    real = tools.project_world_point_to_fov
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("cropped_16_9"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tools, "project_world_point_to_fov", spy)
+    return seen
+
+
+def test_capture_fov_vr_screenshot_uses_full_frustum(tmp_path: Path, monkeypatch) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    seen = _spy_cropped_16_9(monkeypatch)
+    try:
+        out = tmp_path / "fov.png"
+        result = _run(
+            tools.capture_fov(
+                controller="left",
+                annotate_laser=False,
+                path=str(out),
+                max_width=1920,
+            )
+        )
+        assert result["ok"] is True
+        assert result["source"] == "vr_screenshot"
+        assert seen
+        assert all(flag is False for flag in seen)
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_capture_fov_headset_view_uses_16_9_crop(tmp_path: Path, monkeypatch) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    daemon.vr_screenshot_ok = False
+    seen = _spy_cropped_16_9(monkeypatch)
+    try:
+        out = tmp_path / "fov.png"
+        result = _run(
+            tools.capture_fov(
+                controller="left",
+                annotate_laser=False,
+                path=str(out),
+                max_width=1920,
+            )
+        )
+        assert result["ok"] is True
+        assert result["source"] == "headset_view"
+        assert seen
+        assert all(flag is True for flag in seen)
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_capture_fov_v4l2_uses_16_9_crop(tmp_path: Path, monkeypatch) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    daemon.vr_screenshot_ok = False
+    daemon.headset_view_blank = True
+    seen = _spy_cropped_16_9(monkeypatch)
+    try:
+        out = tmp_path / "fov.png"
+
+        async def fake_v4l2(**kwargs):
+            dest = Path(kwargs["path"])
+            _v4l2_png(dest)
+            return {
+                "ok": True,
+                "path": str(dest),
+                "source": "v4l2",
+                "method": "v4l2",
+                "notes": [],
+                "non_blank": True,
+            }
+
+        monkeypatch.setattr("steam_frame_mcp.tools.capture_v4l2_png", fake_v4l2)
+        result = _run(
+            tools.capture_fov(
+                controller="auto",
+                annotate_laser=False,
+                path=str(out),
+                max_width=1920,
+            )
+        )
+        assert result["ok"] is True
+        assert result["source"] == "v4l2"
+        assert seen
+        assert all(flag is True for flag in seen)
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
 def test_capture_fov_prefer_v4l2_falls_back_to_vr_screenshot(tmp_path: Path, monkeypatch) -> None:
     daemon, _client_obj = _client(tmp_path)
     try:

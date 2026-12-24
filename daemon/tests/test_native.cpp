@@ -164,6 +164,47 @@ static void test_controller_rays_and_overlay_hits() {
   CHECK(sf::cursor_idle_alpha(1.f, 0.f, 0.f) < 0.01f);
 }
 
+static void test_tip_component_laser_composition() {
+  // Steam Frame controller render-model "tip" (SteamVR 2.19.7, hardware-verified):
+  // component_local.origin and rotate_xyz: [-40, 0, 0] (-40 deg pitch about X).
+  const sf::Vec3 tip_origin{0.012694f, -0.02522f, 0.020687f};
+  const float pitch_deg = -40.f;
+  const sf::Mat34 tip_local = sf::mat_from_origin_rotate_xyz(tip_origin, pitch_deg, 0.f, 0.f);
+
+  const sf::Vec3 controller_pos{0.f, 1.4f, -0.2f};
+  const sf::Mat34 controller = sf::identity_at(controller_pos);
+  const sf::Mat34 world_tip = sf::compose_world_tip_pose(controller, tip_local);
+  const sf::LaserRay ray = sf::controller_laser_from_tip(controller, tip_local);
+
+  CHECK(ray.tip_calibrated);
+  CHECK(std::fabs(ray.origin.x - (controller_pos.x + tip_origin.x)) < 1e-6f);
+  CHECK(std::fabs(ray.origin.y - (controller_pos.y + tip_origin.y)) < 1e-6f);
+  CHECK(std::fabs(ray.origin.z - (controller_pos.z + tip_origin.z)) < 1e-6f);
+  CHECK(std::fabs(ray.origin.x - sf::mat_translation(world_tip).x) < 1e-6f);
+  CHECK(std::fabs(ray.origin.y - sf::mat_translation(world_tip).y) < 1e-6f);
+  CHECK(std::fabs(ray.origin.z - sf::mat_translation(world_tip).z) < 1e-6f);
+
+  // Rx(-40) * local -Z = (0, sin(-40), -cos(-40)): 40 deg pitched down from raw -Z.
+  const float rad = pitch_deg * 0.017453292519943295f;
+  const float c = std::cos(rad);
+  const float s = std::sin(rad);
+  CHECK(std::fabs(ray.direction.x) < 1e-5f);
+  CHECK(std::fabs(ray.direction.y - s) < 1e-5f);
+  CHECK(std::fabs(ray.direction.z - (-c)) < 1e-5f);
+  const float pitch_from_forward =
+      std::atan2(-ray.direction.y, -ray.direction.z) * (180.f / 3.14159265f);
+  CHECK(std::fabs(pitch_from_forward - 40.f) < 1e-3f);
+
+  const sf::LaserRay raw = sf::laser_ray_from_world_pose(controller, false);
+  CHECK(!raw.tip_calibrated);
+  CHECK(std::fabs(raw.origin.x - controller_pos.x) < 1e-6f);
+  CHECK(std::fabs(raw.origin.y - controller_pos.y) < 1e-6f);
+  CHECK(std::fabs(raw.origin.z - controller_pos.z) < 1e-6f);
+  CHECK(std::fabs(raw.direction.x) < 1e-5f);
+  CHECK(std::fabs(raw.direction.y) < 1e-5f);
+  CHECK(raw.direction.z < -0.9f);
+}
+
 static void test_overlay_facing_and_flags() {
   const sf::Vec3 hmd{0.f, 1.6f, 0.f};
   const sf::Vec3 overlay{0.f, 1.48f, -1.0f};
@@ -414,6 +455,7 @@ static void test_mock_scene() {
   CHECK(left.at("connected").as_bool());
   CHECK(left.at("valid").as_bool());
   CHECK(left.at("direction").at("z").as_number() < -0.9);
+  CHECK(left.at("tip_calibrated").as_bool() == false);
   CHECK(left.at("hit").is_object());
   CHECK(left.at("hit").at("overlay_key").as_string() == "valve.steam.gamepadui.main");
   CHECK(std::fabs(left.at("hit").at("distance_m").as_number() - 1.0) < 1e-3);
@@ -893,6 +935,7 @@ int main() {
   test_json();
   test_spatial();
   test_controller_rays_and_overlay_hits();
+  test_tip_component_laser_composition();
   test_overlay_facing_and_flags();
   test_vrchap();
   test_raster();

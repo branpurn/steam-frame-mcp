@@ -1,4 +1,4 @@
-# Vanilla Steam Frame MCP v0.1.6
+# Vanilla Steam Frame MCP v0.1.7
 
 Lean, host-native MCP server plus a C++ OpenVR helper daemon for stock Valve Steam Frame
 (SteamOS ARM64, SteamVR, Gamescope `PerAppId`). No containers, Flatpak, Distrobox, Docker,
@@ -47,11 +47,13 @@ DashboardTab overlays (`valve.steam.gamepadui.main`, floated Gamescope windows) 
 with `GetTransformForOverlayCoordinates(overlay, TrackingUniverseStanding, {0.5, 0.5})`.
 
 `get_spatial_state` reports each hand as `controllers.left` / `controllers.right` with a
-standing-universe laser ray (`origin`, `direction` along OpenVR local `-Z`) and the closest
-visible overlay hit from `IVROverlay::ComputeOverlayIntersection` (`overlay_key`, `name`,
-3D `point`, `distance_m`, surface `normal`, `(u, v)`). `hit` is `null` when the laser
-points into empty space; `aim_point` is the hit or a 1 m point along the ray.
-Spawned native meshes appear under `models`.
+standing-universe laser ray (`origin`, `direction` along the OpenVR render-model `"tip"`
+component `-Z`, matching SteamVR's native laser; falls back to the raw controller pose
+`-Z` when `VRRenderModels` / `"tip"` is unavailable, with `tip_calibrated` true/false)
+and the closest visible overlay hit from `IVROverlay::ComputeOverlayIntersection`
+(`overlay_key`, `name`, 3D `point`, `distance_m`, surface `normal`, `(u, v)`). `hit` is
+`null` when the laser points into empty space; `aim_point` is the hit or a 1 m point
+along the ray. Spawned native meshes appear under `models`.
 
 `spawn_3d_model` publishes a hardware-verified `IVRMailbox_002` SceneGraph update to
 `vrcompositor_systemlayer`. The daemon owns overlay key `steam.frame.mcp.scenegraph`
@@ -67,14 +69,17 @@ FOV degrees. Mock mode uses live Steam Frame values (`left≈-1.670`, IPD `x≈�
 screenshot FOV `85°×85°`).
 
 `capture_fov` grabs a mixed-reality compositor frame via OpenVR
-`IVRScreenshots::TakeStereoScreenshot` (primary path, ~220 ms, 960×1080 preview PNG,
-zero keep-warm and no `/dev/video99` contention). `system.HeadsetView` is a strictly
-**visible-only** fallback (`IVROverlay::GetOverlayImageData` when `visible == true` and
-non-blank — showing a hidden overlay returns a stale cached frame). If both fail, it
-falls back to `/dev/video99` (V4L2 loopback fed by `steamvr-v4l2cam`). Frames narrower
-than `max_width` (default 1280) are not upscaled. The controller laser hit — or a 1.2 m
-point along the ray when nothing virtual is hit — is projected into that frame and drawn
-as a cyan/gold crosshair.
+`IVRScreenshots::TakeStereoScreenshot` (primary path, ~220 ms, 960×1080 **single-eye**
+preview PNG — not the 16:9 HeadsetView crop — zero keep-warm and no `/dev/video99`
+contention). `system.HeadsetView` is a strictly **visible-only** fallback
+(`IVROverlay::GetOverlayImageData` when `visible == true` and non-blank — showing a
+hidden overlay returns a stale cached frame). If both fail, it falls back to
+`/dev/video99` (V4L2 loopback fed by `steamvr-v4l2cam`). Frames narrower than
+`max_width` (default 1280) are not upscaled. The controller laser hit — or a 1.2 m
+point along the ray when nothing virtual is hit — is projected into that frame using
+the matching frustum (`cropped_16_9=False` for `vr_screenshot`, `True` for
+HeadsetView / V4L2) and drawn as a cyan/gold crosshair with a dashed ray from the
+projected tip origin.
 
 ## MCP tools
 
