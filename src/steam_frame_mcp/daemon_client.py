@@ -32,7 +32,12 @@ class DaemonClient:
     def available(self) -> bool:
         return Path(self.socket_path).exists()
 
-    def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
+    def call(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout_s: float | None = None,
+    ) -> Any:
         request = {
             "jsonrpc": "2.0",
             "id": self._next_id,
@@ -43,7 +48,7 @@ class DaemonClient:
         payload = json.dumps(request) + "\n"
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(self.timeout_s)
+                sock.settimeout(self.timeout_s if timeout_s is None else timeout_s)
                 sock.connect(self.socket_path)
                 sock.sendall(payload.encode("utf-8"))
                 chunks: list[bytes] = []

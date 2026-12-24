@@ -80,6 +80,50 @@ struct OverlayTexture {
   std::vector<uint8_t> rgba;  // width * height * 4
 };
 
+// Steam Frame HMD projection raw values (live on SteamVR 2.19.7) used as mock
+// defaults and as a fallback when OpenVR properties are unavailable.
+struct HmdProjection {
+  struct Eye {
+    float left = -1.f;
+    float right = 1.f;
+    float top = -1.f;
+    float bottom = 1.f;
+    float eye_to_head_x = 0.f;
+  };
+  Eye left_eye;
+  Eye right_eye;
+  float screenshot_fov_h_deg = 85.f;
+  float screenshot_fov_v_deg = 85.f;
+};
+
+inline HmdProjection steam_frame_default_projection() {
+  HmdProjection p;
+  p.left_eye.left = -1.670f;
+  p.left_eye.right = 1.206f;
+  p.left_eye.top = -1.722f;
+  p.left_eye.bottom = 1.175f;
+  p.left_eye.eye_to_head_x = -0.03478f;
+  p.right_eye.left = -1.206f;
+  p.right_eye.right = 1.670f;
+  p.right_eye.top = -1.722f;
+  p.right_eye.bottom = 1.175f;
+  p.right_eye.eye_to_head_x = 0.03478f;
+  p.screenshot_fov_h_deg = 85.f;
+  p.screenshot_fov_v_deg = 85.f;
+  return p;
+}
+
+struct HeadsetViewFrame {
+  bool found = false;
+  bool visible = false;
+  int width = 0;
+  int height = 0;
+  std::vector<uint8_t> rgba;
+  std::string error;
+};
+
+constexpr const char* kHeadsetViewOverlayKey = "system.HeadsetView";
+
 class VrBackend {
  public:
   virtual ~VrBackend() = default;
@@ -92,6 +136,8 @@ class VrBackend {
   virtual std::vector<ControllerSample> controllers() = 0;
   virtual ChaperoneBounds chaperone(bool* used_file_fallback) = 0;
   virtual std::vector<OverlaySample> overlays() = 0;
+  virtual HmdProjection hmd_projection() = 0;
+  virtual HeadsetViewFrame read_headset_view() = 0;
 
   virtual bool create_overlay(const std::string& key, const std::string& name, float width_m,
                               std::string* error) = 0;

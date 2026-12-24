@@ -82,6 +82,9 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "get_spatial_state") {
     return json_rpc_result(id, scene_->spatial_state());
   }
+  if (method == "capture_headset_view") {
+    return json_rpc_result(id, scene_->capture_headset_view(params));
+  }
   if (method == "cursor_glide") {
     return json_rpc_result(id, scene_->cursor_glide(params));
   }

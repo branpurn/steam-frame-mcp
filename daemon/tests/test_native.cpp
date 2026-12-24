@@ -1,6 +1,7 @@
 #include "scenegraph.hpp"
 #include "sf_json.hpp"
 #include "sf_math.hpp"
+#include "sf_png.hpp"
 #include "sf_raster.hpp"
 #include "sf_scene.hpp"
 #include "sf_spatial.hpp"
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 static int g_fails = 0;
@@ -394,6 +396,16 @@ static void test_mock_scene() {
 
   sf::Json state = scene.spatial_state();
   CHECK(state.at("overlays").items().size() >= 3);
+  const sf::Json& proj = state.at("hmd").at("projection");
+  CHECK(std::fabs(proj.at("left_eye").at("left").as_number() + 1.670) < 1e-3);
+  CHECK(std::fabs(proj.at("left_eye").at("right").as_number() - 1.206) < 1e-3);
+  CHECK(std::fabs(proj.at("left_eye").at("top").as_number() + 1.722) < 1e-3);
+  CHECK(std::fabs(proj.at("left_eye").at("bottom").as_number() - 1.175) < 1e-3);
+  CHECK(std::fabs(proj.at("left_eye").at("eye_to_head_x").as_number() + 0.03478) < 1e-5);
+  CHECK(std::fabs(proj.at("right_eye").at("eye_to_head_x").as_number() - 0.03478) < 1e-5);
+  CHECK(std::fabs(proj.at("right_eye").at("left").as_number() + 1.206) < 1e-3);
+  CHECK(std::fabs(proj.at("screenshot_fov_h_deg").as_number() - 85.0) < 1e-3);
+  CHECK(std::fabs(proj.at("screenshot_fov_v_deg").as_number() - 85.0) < 1e-3);
   const sf::Json& left = state.at("controllers").at("left");
   const sf::Json& right = state.at("controllers").at("right");
   CHECK(left.at("connected").as_bool());
@@ -515,6 +527,35 @@ static void test_mock_scene() {
 
   sf::Json hide = scene.cursor_hide();
   CHECK(hide.at("ok").as_bool());
+
+  const std::string png_path =
+      std::string("/tmp/sf-mcp-headset-view-") + std::to_string(getpid()) + ".png";
+  sf::Json cap_params = sf::Json::object();
+  cap_params.set("output_path", sf::Json(png_path));
+  sf::Json captured = scene.capture_headset_view(cap_params);
+  CHECK(captured.at("ok").as_bool());
+  CHECK(captured.at("visible").as_bool());
+  CHECK(captured.at("non_blank").as_bool());
+  CHECK(captured.at("width").as_int() == sf::kHeadsetViewActiveWidth);
+  CHECK(captured.at("height").as_int() == sf::kHeadsetViewActiveHeight);
+  CHECK(captured.at("path").as_string() == png_path);
+  CHECK(captured.at("latency_ms").as_number() >= 0.0);
+  FILE* png = std::fopen(png_path.c_str(), "rb");
+  CHECK(png != nullptr);
+  if (png) {
+    uint8_t sig[8] = {};
+    CHECK(std::fread(sig, 1, 8, png) == 8);
+    CHECK(sig[0] == 0x89 && sig[1] == 'P' && sig[2] == 'N' && sig[3] == 'G');
+    uint8_t ihdr[25] = {};
+    CHECK(std::fread(ihdr, 1, 25, png) == 25);
+    const int png_w = (ihdr[8] << 24) | (ihdr[9] << 16) | (ihdr[10] << 8) | ihdr[11];
+    const int png_h = (ihdr[12] << 24) | (ihdr[13] << 16) | (ihdr[14] << 8) | ihdr[15];
+    CHECK(png_w == sf::kHeadsetViewActiveWidth);
+    CHECK(png_h == sf::kHeadsetViewActiveHeight);
+    std::fclose(png);
+  }
+  std::remove(png_path.c_str());
+
   backend->shutdown();
 }
 
@@ -713,6 +754,48 @@ static void test_scenegraph_via_scene() {
   backend->shutdown();
 }
 
+static void test_png_crop_and_uniform() {
+  CHECK(sf::is_letterbox_color(0, 0, 0));
+  CHECK(sf::is_letterbox_color(8, 16, 48));
+  CHECK(!sf::is_letterbox_color(200, 40, 10));
+
+  std::vector<uint8_t> flat(16 * 8 * 4, 0);
+  for (size_t i = 0; i < flat.size(); i += 4) {
+    flat[i] = 8;
+    flat[i + 1] = 16;
+    flat[i + 2] = 48;
+    flat[i + 3] = 255;
+  }
+  CHECK(sf::rgba_is_uniform(flat.data(), 16, 8));
+
+  sf::RgbaImage pattern = sf::mock_headset_view_pattern();
+  CHECK(pattern.width == sf::kHeadsetViewBufferWidth);
+  CHECK(pattern.height == sf::kHeadsetViewBufferHeight);
+  CHECK(!sf::rgba_is_uniform(pattern.rgba.data(), pattern.width, pattern.height));
+  sf::RgbaImage cropped = sf::crop_letterbox(pattern.rgba.data(), pattern.width, pattern.height);
+  CHECK(cropped.width == sf::kHeadsetViewActiveWidth);
+  CHECK(cropped.height == sf::kHeadsetViewActiveHeight);
+  CHECK(!sf::rgba_is_uniform(cropped.rgba.data(), cropped.width, cropped.height));
+  // Active-area top-left landmark is red.
+  CHECK(cropped.rgba[0] == 255);
+  CHECK(cropped.rgba[1] == 0);
+  CHECK(cropped.rgba[2] == 0);
+
+  const std::string path =
+      std::string("/tmp/sf-mcp-pattern-") + std::to_string(getpid()) + ".png";
+  std::string err;
+  CHECK(sf::write_png_rgba(path, cropped.width, cropped.height, cropped.rgba.data(), &err));
+  FILE* fp = std::fopen(path.c_str(), "rb");
+  CHECK(fp != nullptr);
+  if (fp) {
+    uint8_t sig[8] = {};
+    CHECK(std::fread(sig, 1, 8, fp) == 8);
+    CHECK(sig[0] == 0x89 && sig[1] == 'P');
+    std::fclose(fp);
+  }
+  std::remove(path.c_str());
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -736,6 +819,7 @@ int main() {
   test_mock_scene();
   test_scenegraph_manager();
   test_scenegraph_via_scene();
+  test_png_crop_and_uniform();
   test_ei_dry_run();
   if (g_fails) {
     std::fprintf(stderr, "%d checks failed\n", g_fails);

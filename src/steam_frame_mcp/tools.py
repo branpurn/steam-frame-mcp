@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import base64
+import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from steam_frame_mcp.capture import capture_screen as capture_screen_impl
+from steam_frame_mcp.capture import capture_v4l2_png, default_fov_path, png_is_blank, read_png_rgba
 from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
+from steam_frame_mcp.fov import (
+    add_vec,
+    annotate_fov_png,
+    maybe_downscale_png,
+    project_world_point_to_fov,
+    scale_laser_2d,
+)
 from steam_frame_mcp.health import health_check as health_check_impl
 from steam_frame_mcp.input_ei import input_action as input_action_impl
 from steam_frame_mcp.model_convert import resolve_model_source
@@ -41,9 +52,13 @@ def set_client(client: DaemonClient | None) -> None:
     _CLIENT = client
 
 
-def _daemon_call(method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def _daemon_call(
+    method: str,
+    params: dict[str, Any] | None = None,
+    timeout_s: float | None = None,
+) -> dict[str, Any]:
     try:
-        result = get_client().call(method, params)
+        result = get_client().call(method, params, timeout_s=timeout_s)
         return result if isinstance(result, dict) else {"result": result}
     except DaemonError as exc:
         return {"ok": False, "error": str(exc)}
@@ -297,6 +312,205 @@ def close_window(
 
 def capture_screen(path: str | None = None, include_base64: bool = False) -> dict[str, Any]:
     return capture_screen_impl(path=path, include_base64=include_base64)
+
+
+def _controller_connected(sample: dict[str, Any] | None) -> bool:
+    if not isinstance(sample, dict):
+        return False
+    return bool(sample.get("connected") and sample.get("valid"))
+
+
+def _pick_controller(state: dict[str, Any], controller: str) -> dict[str, Any] | None:
+    hands = state.get("controllers") or {}
+    role = str(controller or "auto").lower()
+    if role == "none":
+        return None
+    if role in ("left", "right"):
+        sample = hands.get(role)
+        return sample if isinstance(sample, dict) else None
+    right = hands.get("right") if isinstance(hands.get("right"), dict) else None
+    left = hands.get("left") if isinstance(hands.get("left"), dict) else None
+    if _controller_connected(right):
+        return right
+    if _controller_connected(left):
+        return left
+    return right or left
+
+
+def _laser_target(
+    sample: dict[str, Any], default_ray_distance_m: float
+) -> tuple[dict[str, float] | None, dict[str, Any] | None, dict[str, float] | None]:
+    origin = sample.get("origin") if isinstance(sample.get("origin"), dict) else None
+    direction = sample.get("direction") if isinstance(sample.get("direction"), dict) else None
+    hit = sample.get("hit") if isinstance(sample.get("hit"), dict) else None
+    if hit and isinstance(hit.get("point"), dict):
+        pointed = {
+            "overlay_key": hit.get("overlay_key"),
+            "name": hit.get("name"),
+            "uv": hit.get("uv"),
+            "distance_m": hit.get("distance_m"),
+            "point": hit.get("point"),
+        }
+        return hit["point"], pointed, origin
+    if origin and direction:
+        return add_vec(origin, direction, default_ray_distance_m), None, origin
+    return None, None, origin
+
+
+def _attach_image_fields(payload: dict[str, Any], path: Path, include_base64: bool) -> dict[str, Any]:
+    if include_base64 and path.exists():
+        payload["image_base64"] = base64.b64encode(path.read_bytes()).decode("ascii")
+        payload["mime_type"] = "image/png"
+    return payload
+
+
+async def capture_fov(
+    controller: str = "auto",
+    annotate_laser: bool = True,
+    include_crop: bool = False,
+    default_ray_distance_m: float = 1.2,
+    prefer_v4l2: bool = False,
+    video_device: str = "/dev/video99",
+    max_width: int = 1280,
+    path: str | None = None,
+    include_base64: bool = False,
+) -> dict[str, Any]:
+    """Capture mixed-reality HeadsetView, fall back to /dev/video99, annotate the laser."""
+    t0 = time.monotonic()
+    out = Path(path) if path else default_fov_path()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    notes: list[str] = []
+    state = _daemon_call("get_spatial_state")
+    if state.get("error"):
+        notes.append(str(state.get("error")))
+    hmd = state.get("hmd") if isinstance(state.get("hmd"), dict) else {}
+    projection = hmd.get("projection") if isinstance(hmd, dict) else None
+    hmd_matrix = None
+    if isinstance(hmd, dict) and isinstance(hmd.get("matrix"), list):
+        hmd_matrix = hmd.get("matrix")
+    hmd_position = (hmd.get("position") if isinstance(hmd, dict) else None) or {
+        "x": 0.0,
+        "y": 1.6,
+        "z": 0.0,
+    }
+
+    source = None
+    captured: dict[str, Any] = {}
+    if not prefer_v4l2:
+        captured = _daemon_call(
+            "capture_headset_view",
+            {"output_path": str(out)},
+            timeout_s=12.0,
+        )
+        if captured.get("ok") and captured.get("visible") and captured.get("non_blank"):
+            source = "headset_view"
+        else:
+            why = []
+            if captured.get("error"):
+                why.append(str(captured["error"]))
+            if captured.get("ok") and not captured.get("visible"):
+                why.append("system.HeadsetView hidden")
+            if captured.get("ok") and not captured.get("non_blank"):
+                why.append("system.HeadsetView blank")
+            if not captured.get("ok") and not captured.get("error"):
+                why.append("capture_headset_view failed")
+            notes.extend(why)
+            captured = {}
+
+    if source is None:
+        v4l2 = await capture_v4l2_png(video_device=video_device, path=out)
+        notes.extend(list(v4l2.get("notes") or []))
+        if v4l2.get("ok") and not png_is_blank(out):
+            source = "v4l2"
+            captured = v4l2
+        else:
+            payload: dict[str, Any] = {
+                "ok": False,
+                "path": str(out),
+                "source": None,
+                "method": None,
+                "notes": notes + ["no live mixed-reality frame"],
+                "width": 0,
+                "height": 0,
+                "latency_ms": (time.monotonic() - t0) * 1000.0,
+                "pointed_overlay": None,
+                "laser_2d": None,
+                "hmd_position": hmd_position,
+            }
+            return payload
+
+    try:
+        width, height, _rgba = read_png_rgba(out)
+    except (OSError, ValueError) as exc:
+        return {
+            "ok": False,
+            "path": str(out),
+            "source": source,
+            "method": source,
+            "notes": notes + [str(exc)],
+            "width": 0,
+            "height": 0,
+            "latency_ms": (time.monotonic() - t0) * 1000.0,
+            "pointed_overlay": None,
+            "laser_2d": None,
+            "hmd_position": hmd_position,
+        }
+
+    sample = _pick_controller(state, controller)
+    pointed_overlay = None
+    laser_2d = None
+    origin_2d = None
+    if sample:
+        target, pointed_overlay, origin = _laser_target(sample, default_ray_distance_m)
+        if target:
+            laser_2d = project_world_point_to_fov(
+                target, hmd_matrix, projection, width, height, eye="left", cropped_16_9=True
+            )
+        if origin:
+            origin_2d = project_world_point_to_fov(
+                origin, hmd_matrix, projection, width, height, eye="left", cropped_16_9=True
+            )
+
+    crop_path = None
+    if annotate_laser and laser_2d:
+        ann = annotate_fov_png(
+            out,
+            out,
+            laser_2d,
+            origin_2d=origin_2d,
+            draw_ray=True,
+            include_crop=include_crop,
+        )
+        crop_path = ann.get("crop_path")
+
+    src_w, src_h = width, height
+    if max_width and width > max_width:
+        width, height = maybe_downscale_png(out, max_width)
+        laser_2d = scale_laser_2d(laser_2d, src_w, src_h, width, height)
+
+    latency_ms = captured.get("latency_ms")
+    if not isinstance(latency_ms, (int, float)):
+        latency_ms = (time.monotonic() - t0) * 1000.0
+
+    payload = {
+        "ok": True,
+        "path": str(out),
+        "source": source,
+        "method": source,
+        "notes": notes,
+        "width": width,
+        "height": height,
+        "latency_ms": float(latency_ms),
+        "pointed_overlay": pointed_overlay,
+        "laser_2d": laser_2d,
+        "hmd_position": hmd_position,
+        "visible": bool(captured.get("visible", source == "v4l2")),
+        "non_blank": True,
+        "controller": None if not sample else sample.get("role"),
+    }
+    if crop_path:
+        payload["crop_path"] = crop_path
+    return _attach_image_fields(payload, out, include_base64)
 
 
 def input_action(

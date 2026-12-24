@@ -16,6 +16,7 @@ EXPECTED_TOOLS = {
     "launch_floating_app",
     "close_window",
     "capture_screen",
+    "capture_fov",
     "input_action",
     "cursor_glide",
     "cursor_hide",
@@ -62,6 +63,9 @@ def test_spatial_and_cursor_tools(mock_client: DaemonClient) -> None:
     assert "gamescope_windows" in state
     assert "hmd" in state
     assert "overlays" in state
+    proj = state["hmd"]["projection"]
+    assert proj["left_eye"]["left"] == -1.670
+    assert proj["screenshot_fov_h_deg"] == 85.0
     glide = tools.cursor_glide(auto_stage=True)
     assert glide["ok"] is True
     hidden = tools.cursor_hide()

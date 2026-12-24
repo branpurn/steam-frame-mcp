@@ -19,6 +19,7 @@ class Scene {
 
   Json ping() const;
   Json spatial_state();
+  Json capture_headset_view(const Json& params);
   Json cursor_state() const;
   Json cursor_glide(const Json& params);
   Json cursor_hide();
@@ -60,6 +61,7 @@ class Scene {
   Json vec_json(Vec3 v) const;
   Json uv_json(Vec2 uv) const;
   Json pose_json(const PoseSample& p) const;
+  Json projection_json(const HmdProjection& p) const;
   Json chaperone_json(const ChaperoneBounds& b, bool fallback) const;
   Json controller_json(const ControllerSample& c) const;
   Json hit_json(const OverlayHit& hit) const;
