@@ -44,6 +44,12 @@ from steam_frame_mcp.spatial import (
     normalize_controllers,
     park_beside_panel,
 )
+from steam_frame_mcp.window_follow import (
+    FOLLOW_WORLD,
+    follow_controller,
+    normalize_follow,
+    resolve_head_offset,
+)
 from steam_frame_mcp.windows import close_window as close_window_impl
 from steam_frame_mcp.windows import launch_floating_app as launch_floating_app_impl
 from steam_frame_mcp.windows import list_windows as list_windows_impl
@@ -286,20 +292,36 @@ def launch_floating_app(
     gap_m: float = DEFAULT_GAP_M,
     relative_to: str | None = None,
     restore_previous_window: bool = True,
+    follow: str = "world",
+    offset_x: float | None = None,
+    offset_y: float | None = None,
+    offset_z: float | None = None,
 ) -> dict[str, Any]:
     if isinstance(command, str):
         argv = command.split()
     else:
         argv = list(command)
+    try:
+        follow_mode = normalize_follow(follow)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    following = follow_mode != FOLLOW_WORLD
+    launch_x, launch_y, launch_z = x, y, z
+    launch_position = position
+    if following:
+        # vrwebui_dashboard has no HMD dock: float to world first, then follow.
+        dock_location = "world"
+        launch_x = launch_y = launch_z = None
+        launch_position = None
     avatar = _avatar_glide(CURSOR_STATUS["launch"], move_cursor=move_cursor)
     result = launch_floating_app_impl(
         argv,
         timeout_s=timeout_s,
         dock_location=dock_location,
-        position=position,
-        x=x,
-        y=y,
-        z=z,
+        position=launch_position,
+        x=launch_x,
+        y=launch_y,
+        z=launch_z,
         gap_m=gap_m,
         relative_to=relative_to,
         restore_previous_window=restore_previous_window,
@@ -327,6 +349,14 @@ def launch_floating_app(
         out["placement"] = result.placement
     if result.placement_warning:
         out["placement_warning"] = result.placement_warning
+    out["follow"] = follow_mode
+    if following and result.overlay_key:
+        offset = resolve_head_offset(
+            offset_x=offset_x, offset_y=offset_y, offset_z=offset_z, x=x, y=y, z=z
+        )
+        started = follow_controller.start(result.overlay_key, follow_mode, offset)
+        out["follow"] = started.get("follow", follow_mode)
+        out["follow_offset"] = offset.as_dict()
     if parked or avatar:
         out["cursor"] = parked or avatar
     return out
@@ -344,10 +374,29 @@ def move_floating_window(
     dy: float | None = None,
     dz: float | None = None,
     restore_overlay_key: str | None = None,
+    follow: str | None = None,
+    offset_x: float | None = None,
+    offset_y: float | None = None,
+    offset_z: float | None = None,
 ) -> dict[str, Any]:
     """Move an already-floating Gamescope window via vrwebhelper CDP."""
     if not overlay_key:
         return {"ok": False, "error": "overlay_key is required"}
+    follow_mode = None
+    if follow is not None:
+        try:
+            follow_mode = normalize_follow(follow)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if follow_mode == FOLLOW_WORLD:
+            follow_controller.stop(overlay_key, reason="world")
+        else:
+            offset = resolve_head_offset(
+                offset_x=offset_x, offset_y=offset_y, offset_z=offset_z, x=x, y=y, z=z
+            )
+            started = follow_controller.start(overlay_key, follow_mode, offset)
+            started["overlay_key"] = overlay_key
+            return started
     state = _daemon_call("get_spatial_state")
     if "error" in state and not state.get("overlays"):
         state = {"overlays": []}
@@ -379,6 +428,8 @@ def move_floating_window(
         moved["position"] = pose["position"]
     if pose.get("relative_to"):
         moved["relative_to"] = pose["relative_to"]
+    if follow_mode is not None:
+        moved["follow"] = follow_mode
     return moved
 
 
@@ -387,12 +438,14 @@ def close_window(
     window_id: int | None = None,
     move_cursor: bool = True,
 ) -> dict[str, Any]:
-    overlay_key = _overlay_key_for_window(pid, window_id) if move_cursor else None
+    overlay_key = _overlay_key_for_window(pid, window_id)
     avatar = None
     if pid is not None or window_id is not None:
         avatar = _avatar_glide(
             CURSOR_STATUS["close"], move_cursor=move_cursor, overlay_key=overlay_key
         )
+    if overlay_key:
+        follow_controller.stop(overlay_key, reason="closed")
     result = close_window_impl(pid=pid, window_id=window_id)
     result["move_cursor"] = move_cursor
     if avatar:
@@ -979,6 +1032,7 @@ def spawn_3d_model(
     friction: float = 0.6,
     velocity: list[float] | None = None,
     surface_id: str | None = None,
+    anchor: str = "world",
 ) -> dict[str, Any]:
     resolved = resolve_model_source(source)
     if not resolved.get("ok"):
@@ -994,6 +1048,7 @@ def spawn_3d_model(
         "mass": mass,
         "restitution": restitution,
         "friction": friction,
+        "anchor": anchor or "world",
     }
     if velocity is not None:
         params["velocity"] = list(velocity)
@@ -1007,6 +1062,7 @@ def spawn_3d_model(
         params["euler_deg"] = list(euler_deg)
 
     staged = False
+    anchored = (anchor or "world").strip().lower() not in {"", "world"}
     if surface_id:
         params["surface_id"] = surface_id
         if x is not None:
@@ -1019,6 +1075,9 @@ def spawn_3d_model(
         explicit = x is not None and y is not None and z is not None
         if explicit:
             params.update({"x": x, "y": y, "z": z})
+        elif anchored:
+            # Device-space HUD offset is applied by the daemon when omitted.
+            pass
         elif auto_stage:
             state = _daemon_call("get_spatial_state")
             if "error" not in state:

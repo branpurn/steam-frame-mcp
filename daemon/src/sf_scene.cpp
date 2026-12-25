@@ -385,10 +385,34 @@ bool Scene::present_overlay(const std::string& key, const Mat34& transform, floa
   OverlayPresentCache& st = overlay_present_[key];
   std::string err;
   bool ok = true;
-  if (!st.have_transform || !mat_nearly_equal(st.transform, transform)) {
+  if (!st.have_transform || st.tracked_relative != 2 || !mat_nearly_equal(st.transform, transform)) {
     if (!backend_->set_overlay_transform(key, transform, &err)) ok = false;
     st.transform = transform;
     st.have_transform = true;
+    st.tracked_relative = 2;
+  }
+  if (st.alpha < 0.f || std::fabs(st.alpha - alpha) > kOverlayPresentAlphaEps) {
+    if (!backend_->set_overlay_alpha(key, alpha, &err)) ok = false;
+    st.alpha = alpha;
+  }
+  const int vis = visible ? 1 : 0;
+  if (st.visible != vis) {
+    if (!backend_->show_overlay(key, visible, &err)) ok = false;
+    st.visible = vis;
+  }
+  return ok;
+}
+
+bool Scene::present_overlay_hmd_relative(const std::string& key, const Mat34& local, float alpha,
+                                         bool visible) {
+  OverlayPresentCache& st = overlay_present_[key];
+  std::string err;
+  bool ok = true;
+  if (!st.have_transform || st.tracked_relative != 1 || !mat_nearly_equal(st.transform, local)) {
+    if (!backend_->set_overlay_transform_tracked_device_relative(key, 0, local, &err)) ok = false;
+    st.transform = local;
+    st.have_transform = true;
+    st.tracked_relative = 1;
   }
   if (st.alpha < 0.f || std::fabs(st.alpha - alpha) > kOverlayPresentAlphaEps) {
     if (!backend_->set_overlay_alpha(key, alpha, &err)) ok = false;
@@ -1083,9 +1107,31 @@ Json Scene::clear_drawings(const Json& params) {
 
 Json Scene::spawn_3d_model(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
+  if (params.has("anchor") && params.at("anchor").is_string()) {
+    std::string anchor;
+    std::string anchor_err;
+    if (!parse_model_anchor(params.at("anchor").as_string(), &anchor, &anchor_err)) {
+      Json err = Json::object();
+      err.set("ok", Json(false));
+      err.set("error", Json(anchor_err));
+      return err;
+    }
+    const std::string surface_id = params.at("surface_id").as_string();
+    if (!surface_id.empty() && !anchor_is_world(anchor)) {
+      Json err = Json::object();
+      err.set("ok", Json(false));
+      err.set("error", Json("surface_id requires world anchor"));
+      return err;
+    }
+  }
   const std::string surface_id = params.at("surface_id").as_string();
   if (surface_id.empty()) {
-    return scenegraph_.spawn_3d_model(params);
+    Json res = scenegraph_.spawn_3d_model(params);
+    const PoseSample hmd = backend_->hmd_pose();
+    const auto controllers = backend_->controllers(false);
+    scenegraph_.resolve_anchor_world_poses(hmd, controller_pose(controllers, "left"),
+                                           controller_pose(controllers, "right"), 0.f);
+    return res;
   }
 
   const Json& pos_obj = params.at("position");
@@ -1155,12 +1201,50 @@ Json Scene::spawn_3d_model(const Json& params) {
   if (!has_y) adjusted.set("y", Json(static_cast<double>(surface->center.y + bottom_offset_y)));
   Json res = scenegraph_.spawn_3d_model(adjusted);
   res.set("surface_id", Json(surface->id));
+  const PoseSample hmd = backend_->hmd_pose();
+  const auto controllers = backend_->controllers(false);
+  scenegraph_.resolve_anchor_world_poses(hmd, controller_pose(controllers, "left"),
+                                         controller_pose(controllers, "right"), 0.f);
   return res;
 }
 
 Json Scene::update_3d_model(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
-  return scenegraph_.update_3d_model(params);
+  const std::string id = params.at("id").as_string();
+  Json adjusted = params;
+  if (!id.empty() && params.has("anchor") && params.at("anchor").is_string()) {
+    std::string want;
+    std::string anchor_err;
+    if (!parse_model_anchor(params.at("anchor").as_string(), &want, &anchor_err)) {
+      Json err = Json::object();
+      err.set("ok", Json(false));
+      err.set("error", Json(anchor_err));
+      return err;
+    }
+    for (auto& model : scenegraph_.mutable_models()) {
+      if (model.id != id) continue;
+      if (anchor_is_world(want) && !anchor_is_world(model.anchor)) {
+        const PoseSample hmd = backend_->hmd_pose();
+        const auto controllers = backend_->controllers(false);
+        scenegraph_.resolve_anchor_world_poses(hmd, controller_pose(controllers, "left"),
+                                               controller_pose(controllers, "right"), 0.f);
+        scenegraph_.detach_model_to_world(&model);
+        if (!has_explicit_xyz(params)) {
+          adjusted.set("x", Json(static_cast<double>(model.position.x)));
+          adjusted.set("y", Json(static_cast<double>(model.position.y)));
+          adjusted.set("z", Json(static_cast<double>(model.position.z)));
+          Json rot = Json::array();
+          rot.push(Json(static_cast<double>(model.rotation.w)));
+          rot.push(Json(static_cast<double>(model.rotation.x)));
+          rot.push(Json(static_cast<double>(model.rotation.y)));
+          rot.push(Json(static_cast<double>(model.rotation.z)));
+          adjusted.set("rotation", std::move(rot));
+        }
+      }
+      break;
+    }
+  }
+  return scenegraph_.update_3d_model(adjusted);
 }
 
 Json Scene::remove_3d_model(const Json& params) {
@@ -1410,6 +1494,11 @@ Json Scene::apply_impulse(const Json& params) {
     r.set("error", Json("unknown model id"));
     return r;
   }
+  if (!anchor_is_world(model->anchor)) {
+    r.set("ok", Json(false));
+    r.set("error", Json("physics is only supported for world-anchored models"));
+    return r;
+  }
   Vec3 impulse;
   if (params.at("impulse").is_array() && params.at("impulse").items().size() >= 3) {
     const auto& v = params.at("impulse").items();
@@ -1464,6 +1553,13 @@ Json Scene::set_object_physics(const Json& params) {
   if (!model) {
     r.set("ok", Json(false));
     r.set("error", Json("unknown model id"));
+    return r;
+  }
+  const bool enable_physics =
+      params.has("physics") ? params.at("physics").as_bool(true) : true;
+  if (enable_physics && !anchor_is_world(model->anchor)) {
+    r.set("ok", Json(false));
+    r.set("error", Json("physics is only supported for world-anchored models"));
     return r;
   }
   if (params.has("physics")) model->physics = params.at("physics").as_bool(true);
@@ -1554,6 +1650,14 @@ void Scene::poll_playspace_reset() {
   const auto removed = surfaces_.clear_passive();
   for (const auto& id : removed) {
     if (outline_.surface_id == id) hide_surface_outline();
+  }
+  if (scenegraph_.has_anchored_models()) {
+    const PoseSample hmd = backend_->hmd_pose();
+    const auto controllers = backend_->controllers(false);
+    scenegraph_.resolve_anchor_world_poses(hmd, controller_pose(controllers, "left"),
+                                           controller_pose(controllers, "right"), 0.f);
+    std::string err;
+    scenegraph_.publish_now(&err);
   }
 }
 
@@ -1653,7 +1757,8 @@ bool Scene::grip_gesture_held(const std::string& role) const {
 bool Scene::hand_in_direct_physics_model_reach(const ControllerSample& c) const {
   const Vec3 hand = c.pose.valid ? c.pose.position : c.origin;
   for (const auto& model : scenegraph_.models()) {
-    if (model.helper || !model.physics) continue;
+    if (model.helper) continue;
+    if (!model.physics && anchor_is_world(model.anchor)) continue;
     const ModelRayBounds b = model_ray_bounds(model);
     const Vec3 center = model_collider_center(b.position, b.half_extents, b.bottom_offset_y);
     if (aabb_surface_distance(center, b.half_extents, hand) <= kGrabReachM) return true;
@@ -1690,10 +1795,11 @@ bool Scene::corner_handle_blocks_hand(const ControllerSample& c) const {
 ModelRayBounds Scene::model_ray_bounds(const Model3D& model) const {
   ModelRayBounds b;
   b.id = model.id;
-  b.position = model.position;
+  const bool use_world = !anchor_is_world(model.anchor) && model.world_pose_valid;
+  b.position = use_world ? model.world_position : model.position;
   b.half_extents = model.has_bounds ? model.half_extents : (model.scale * 0.5f);
   b.bottom_offset_y = model.has_bounds ? model.bottom_offset_y : b.half_extents.y;
-  b.rotation = model.rotation;
+  b.rotation = use_world ? model.world_rotation : model.rotation;
   return b;
 }
 
@@ -1718,6 +1824,7 @@ void Scene::begin_ray_drag(int slot, const ControllerSample& c, RayDragState::Ta
   }
   for (auto& model : scenegraph_.mutable_models()) {
     if (model.id != model_id) continue;
+    if (!anchor_is_world(model.anchor)) scenegraph_.detach_model_to_world(&model);
     model.grabbed_by = c.role;
     model.ray_grabbed = true;
     model.sleeping = false;
@@ -1880,7 +1987,7 @@ void Scene::tick_ray_drag(float dt, const std::vector<ControllerSample>& control
         best_kind = RayDragState::Target::Model;
         best_t = t;
         best_id = model.id;
-        best_pos = model.position;
+        best_pos = model_ray_bounds(model).position;
       }
     }
 
@@ -2010,6 +2117,166 @@ void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controll
   }
 }
 
+PoseSample Scene::controller_pose(const std::vector<ControllerSample>& controllers,
+                                  const std::string& role) const {
+  for (const auto& c : controllers) {
+    if (c.role == role) return c.pose;
+  }
+  PoseSample empty;
+  return empty;
+}
+
+void Scene::tick_anchored_models(float dt, const PoseSample& hmd,
+                                 const std::vector<ControllerSample>& controllers) {
+  scenegraph_.resolve_anchor_world_poses(hmd, controller_pose(controllers, "left"),
+                                         controller_pose(controllers, "right"), dt);
+
+  auto controller_for = [&](const std::string& role) -> const ControllerSample* {
+    for (const auto& c : controllers) {
+      if (c.role == role) return &c;
+    }
+    return nullptr;
+  };
+
+  bool pose_changed = false;
+  std::vector<std::string> claimed;
+  for (const auto& m : scenegraph_.models()) {
+    if (!m.grabbed_by.empty()) claimed.push_back(m.grabbed_by);
+  }
+
+  for (auto& model : scenegraph_.mutable_models()) {
+    if (model.helper || model.ray_grabbed) continue;
+    if (!model.grabbed_by.empty() && !model.physics) {
+      const ControllerSample* hand = controller_for(model.grabbed_by);
+      ControllerKinematic k;
+      if (hand && hand->connected && hand->pose.valid) {
+        k.connected = true;
+        k.role = hand->role;
+        k.position = hand->pose.position;
+        k.orientation = hand->pose.orientation;
+        k.grip_held = grip_gesture_held(hand->role);
+        k.grip = hand->grip;
+        k.grip_value = hand->grip_value;
+        k.trigger_value = hand->trigger_value;
+        auto it = prev_controller_pos_.find(hand->role);
+        if (it != prev_controller_pos_.end() && dt > 1e-5f) {
+          k.velocity = (k.position - it->second) * (1.f / dt);
+        }
+      }
+      if (k.connected && controller_wants_grab(k)) {
+        PhysicsBody body;
+        body.position = model.position;
+        body.rotation = model.rotation;
+        body.grabbed_by = model.grabbed_by;
+        body.grab_local_pos = model.grab_local_pos;
+        body.grab_local_rot = model.grab_local_rot;
+        body.grab_vel_smooth = model.grab_vel_smooth;
+        body.enabled = true;
+        // Reuse physics grab tracking without simulating gravity.
+        std::vector<ControllerKinematic> kin{k};
+        std::vector<std::string> local_claimed = claimed;
+        physics_step(&body, dt, PhysicsWorld{}, kin, &local_claimed);
+        model.position = body.position;
+        model.rotation = body.rotation;
+        model.grabbed_by = body.grabbed_by;
+        model.grab_local_pos = body.grab_local_pos;
+        model.grab_local_rot = body.grab_local_rot;
+        model.grab_vel_smooth = body.grab_vel_smooth;
+        model.world_position = model.position;
+        model.world_rotation = model.rotation;
+        pose_changed = true;
+      } else {
+        model.grabbed_by.clear();
+        pose_changed = true;
+      }
+      continue;
+    }
+    if (anchor_is_world(model.anchor) || model.physics) continue;
+    if (!model.world_pose_valid) continue;
+    const ModelRayBounds b = model_ray_bounds(model);
+    const Vec3 center = model_collider_center(b.position, b.half_extents, b.bottom_offset_y);
+    for (const auto& c : controllers) {
+      if (!c.connected || !c.pose.valid) continue;
+      bool already = false;
+      for (const auto& role : claimed) {
+        if (role == c.role) {
+          already = true;
+          break;
+        }
+      }
+      if (already || corner_handle_blocks_hand(c) || hand_is_ray_dragging(c.role)) continue;
+      ControllerKinematic k;
+      k.connected = true;
+      k.role = c.role;
+      k.position = c.pose.position;
+      k.orientation = c.pose.orientation;
+      k.grip_held = grip_gesture_held(c.role);
+      k.grip = c.grip;
+      k.grip_value = c.grip_value;
+      k.trigger_value = c.trigger_value;
+      if (!controller_wants_grab(k)) continue;
+      if (aabb_surface_distance(center, b.half_extents, k.position) > kGrabReachM) continue;
+      scenegraph_.detach_model_to_world(&model);
+      PhysicsBody body;
+      body.position = model.position;
+      body.rotation = model.rotation;
+      body.enabled = true;
+      std::vector<ControllerKinematic> kin{k};
+      physics_step(&body, dt, PhysicsWorld{}, kin, &claimed);
+      model.position = body.position;
+      model.rotation = body.rotation;
+      model.grabbed_by = body.grabbed_by;
+      model.grab_local_pos = body.grab_local_pos;
+      model.grab_local_rot = body.grab_local_rot;
+      model.grab_vel_smooth = body.grab_vel_smooth;
+      model.world_position = model.position;
+      model.world_rotation = model.rotation;
+      backend_->trigger_haptic_pulse(c.role, kHapticGrabDurationUs);
+      pose_changed = true;
+      break;
+    }
+  }
+
+  bool lazy_fallback_dirty = false;
+  if (!elastic_head_transform_enabled()) {
+    for (const auto& model : scenegraph_.models()) {
+      if (model.helper || model.anchor != kAnchorHmdLazy) continue;
+      if (!model.world_pose_valid) continue;
+      if (!model.published_pose_valid) {
+        lazy_fallback_dirty = true;
+        break;
+      }
+      const float dp = length(model.world_position - model.published_position);
+      const float da = quat_angle_between(model.world_rotation, model.published_rotation);
+      if (dp > kPhysicsPublishPosEpsM || da > kPhysicsPublishAngEpsRad) {
+        lazy_fallback_dirty = true;
+        break;
+      }
+    }
+  }
+
+  if (!pose_changed && !lazy_fallback_dirty) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (have_physics_publish_) {
+    const float since = std::chrono::duration<float>(now - last_physics_publish_).count();
+    if (since < kPhysicsPublishMinDt) return;
+  }
+  std::string err;
+  if (!scenegraph_.publish_now(&err)) return;
+  last_physics_publish_ = now;
+  have_physics_publish_ = true;
+  for (auto& model : scenegraph_.mutable_models()) {
+    if (model.helper) continue;
+    if (anchor_is_world(model.anchor) && !model.ray_grabbed && model.grabbed_by.empty() &&
+        model.anchor != kAnchorHmdLazy) {
+      continue;
+    }
+    model.published_position = anchor_is_world(model.anchor) ? model.position : model.world_position;
+    model.published_rotation = anchor_is_world(model.anchor) ? model.rotation : model.world_rotation;
+    model.published_pose_valid = true;
+  }
+}
+
 void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& now) {
   if (gliding_ && !cursor_is_ray_held()) {
     const float elapsed = std::chrono::duration<float>(now - glide_start_).count();
@@ -2040,6 +2307,7 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
   sync_grip_gestures(controllers);
   tick_resting(dt, hmd, controllers);
   tick_outline(dt, controllers);
+  tick_anchored_models(dt, hmd, controllers);
   tick_ray_drag(dt, controllers);
   tick_physics(dt, controllers);
 }

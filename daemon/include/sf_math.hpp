@@ -280,6 +280,55 @@ inline Vec3 rotate_yaw(Vec3 v, float yaw) {
 // Yaw of an OpenVR forward vector (local -Z): 0 when looking down world -Z.
 inline float yaw_from_forward(Vec3 f) { return std::atan2(f.x, -f.z); }
 
+inline float wrap_angle_rad(float a) {
+  while (a > 3.14159265358979323846f) a -= 6.28318530717958647692f;
+  while (a < -3.14159265358979323846f) a += 6.28318530717958647692f;
+  return a;
+}
+
+inline float angle_diff_rad(float a, float b) { return wrap_angle_rad(a - b); }
+
+inline float lerp_angle_rad(float a, float b, float t) {
+  return a + angle_diff_rad(b, a) * t;
+}
+
+// Horizon-locked yaw pose: +Y world up, local -Z along yaw-only forward.
+inline Mat34 yaw_horizon_mat(Vec3 origin, float yaw) {
+  const float c = std::cos(yaw);
+  const float s = std::sin(yaw);
+  Mat34 m;
+  m.m[0][0] = c;
+  m.m[1][0] = 0.f;
+  m.m[2][0] = s;
+  m.m[0][1] = 0.f;
+  m.m[1][1] = 1.f;
+  m.m[2][1] = 0.f;
+  m.m[0][2] = -s;
+  m.m[1][2] = 0.f;
+  m.m[2][2] = c;
+  m.m[0][3] = origin.x;
+  m.m[1][3] = origin.y;
+  m.m[2][3] = origin.z;
+  return m;
+}
+
+inline Mat34 mat_inverse_rigid(const Mat34& a) {
+  Mat34 inv;
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) inv.m[r][c] = a.m[c][r];
+  }
+  const Vec3 t = mat_translation(a);
+  inv.m[0][3] = -(inv.m[0][0] * t.x + inv.m[0][1] * t.y + inv.m[0][2] * t.z);
+  inv.m[1][3] = -(inv.m[1][0] * t.x + inv.m[1][1] * t.y + inv.m[1][2] * t.z);
+  inv.m[2][3] = -(inv.m[2][0] * t.x + inv.m[2][1] * t.y + inv.m[2][2] * t.z);
+  return inv;
+}
+
+inline Quat quat_from_yaw(float yaw) {
+  const float h = yaw * 0.5f;
+  return {std::cos(h), 0.f, std::sin(h), 0.f};
+}
+
 inline bool ray_hits_sphere(Vec3 origin, Vec3 dir, Vec3 center, float radius, float* t_hit) {
   const Vec3 oc = origin - center;
   const float a = dot(dir, dir);

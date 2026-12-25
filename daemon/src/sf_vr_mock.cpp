@@ -212,7 +212,7 @@ class MockBackend : public VrBackend {
       o.visible = kv.second.visible;
       o.width_m = kv.second.width_m;
       o.height_m = kv.second.height_m;
-      o.transform_type = "Absolute";
+      o.transform_type = kv.second.tracked_relative ? "TrackedDeviceRelative" : "Absolute";
       o.pose = make_pose(mat_translation(kv.second.transform));
       o.pose.matrix = kv.second.transform;
       o.pose.orientation = mat_to_quat(kv.second.transform);
@@ -272,6 +272,24 @@ class MockBackend : public VrBackend {
       return false;
     }
     it->second.transform = transform;
+    it->second.tracked_relative = false;
+    it->second.tracked_device = 0;
+    return true;
+  }
+
+  bool set_overlay_transform_tracked_device_relative(const std::string& key, uint32_t device_index,
+                                                     const Mat34& local,
+                                                     std::string* error) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.overlay_tracked_relative_sets;
+    auto it = overlays_.find(key);
+    if (it == overlays_.end()) {
+      if (error) *error = "unknown overlay";
+      return false;
+    }
+    it->second.transform = local;
+    it->second.tracked_relative = true;
+    it->second.tracked_device = device_index;
     return true;
   }
 
@@ -366,6 +384,15 @@ class MockBackend : public VrBackend {
     stats_ = MockVrStats{};
   }
 
+  bool overlay_tracked_relative(const std::string& key, uint32_t* device_out, Mat34* local_out) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = overlays_.find(key);
+    if (it == overlays_.end() || !it->second.tracked_relative) return false;
+    if (device_out) *device_out = it->second.tracked_device;
+    if (local_out) *local_out = it->second.transform;
+    return true;
+  }
+
  private:
   struct Overlay {
     std::string name;
@@ -378,6 +405,8 @@ class MockBackend : public VrBackend {
     uint32_t flags = 0;
     uint32_t sort_order = 0;
     uint64_t steam_frame_flags = 0;
+    bool tracked_relative = false;
+    uint32_t tracked_device = 0;
   };
 
   bool ready_ = false;
@@ -436,6 +465,13 @@ bool mock_reset_vr_stats(VrBackend* backend) {
   if (!mock) return false;
   mock->reset_stats();
   return true;
+}
+
+bool mock_overlay_tracked_relative(VrBackend* backend, const std::string& key, uint32_t* device_out,
+                                   Mat34* local_out) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  if (!mock) return false;
+  return mock->overlay_tracked_relative(key, device_out, local_out);
 }
 
 }  // namespace sf

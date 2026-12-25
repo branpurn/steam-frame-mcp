@@ -16,6 +16,7 @@ import json
 import os
 import socket
 import struct
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -141,6 +142,53 @@ _MOVE_JS = """(function(p) {
     restored_overlay_key: p.refKey || null
   };
 })"""
+
+_INSPECT_JS = """(function(p) {
+  var rootEl = document.getElementById('root');
+  if (!rootEl) return {ok: false, error: 'no dashboard root'};
+  var fiberKey = null;
+  var keys = Object.keys(rootEl);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k.indexOf('__reactContainer$') === 0 || k.indexOf('__reactFiber$') === 0) {
+      fiberKey = k;
+      break;
+    }
+  }
+  if (!fiberKey) return {ok: false, error: 'no react fiber on dashboard root'};
+  var fiber = rootEl[fiberKey];
+  if (fiber && fiber.current) fiber = fiber.current;
+  var targetComp = null;
+  var seen = [];
+  function seenHas(n) {
+    for (var s = 0; s < seen.length; s++) { if (seen[s] === n) return true; }
+    return false;
+  }
+  function walk(node) {
+    if (!node || seenHas(node)) return;
+    seen.push(node);
+    var sn = node.stateNode;
+    if (sn && sn.state && ('xfTransform' in sn.state) && sn.props && sn.props.frame &&
+        (sn.props.frame.associatedSummonOverlayKeys || []).indexOf(p.targetKey) !== -1) {
+      targetComp = sn;
+      return;
+    }
+    walk(node.child);
+    walk(node.sibling);
+  }
+  walk(fiber);
+  if (!targetComp) return {ok: false, error: 'floating component not found'};
+  var docking = targetComp.props.frame.docking || {};
+  var loc = docking.location;
+  if (loc === undefined || loc === null) loc = docking.m_eLocation;
+  if (loc === undefined || loc === null) loc = docking.eLocation;
+  return {
+    ok: true,
+    xf: targetComp.state.xfTransform || {},
+    dock_location: (loc === undefined || loc === null) ? 4 : loc
+  };
+})"""
+
 
 _SWITCH_JS = """(function(p) {
   var rootEl = document.getElementById('root');
@@ -705,6 +753,93 @@ def _is_unavailable_error(exc: BaseException) -> bool:
     return False
 
 
+class PersistentCDPSession:
+    """Reuse one loopback CDP WebSocket across many Runtime.evaluate calls."""
+
+    def __init__(self, port: int | None = None, timeout_s: float = 3.0) -> None:
+        self.port = port
+        self.timeout_s = timeout_s
+        self._lock = threading.Lock()
+        self._client: CDPClient | None = None
+        self._ws_url: str | None = None
+        self.connects = 0
+
+    def eval(self, expression: str, timeout_s: float | None = None) -> dict[str, Any]:
+        wait = timeout_s if timeout_s is not None else self.timeout_s
+        resolved = resolve_vrwebhelper_port(self.port)
+        with self._lock:
+            try:
+                value = self._eval_locked(expression, wait)
+            except Exception:
+                self._drop_locked()
+                try:
+                    value = self._eval_locked(expression, wait)
+                except Exception as exc:
+                    if _is_unavailable_error(exc):
+                        return _unavailable_result(resolved, exc)
+                    return {"ok": False, "error": str(exc), "port": resolved}
+            if isinstance(value, dict):
+                value.setdefault("ok", "error" not in value)
+                return value
+            return {"ok": False, "error": "unexpected cdp result", "result": value, "port": resolved}
+
+    def _eval_locked(self, expression: str, timeout_s: float) -> Any:
+        client = self._ensure_locked(timeout_s)
+        return client.eval_js(expression, timeout_s=timeout_s)
+
+    def _ensure_locked(self, timeout_s: float) -> CDPClient:
+        ws_url = get_systemui_ws_url(port=self.port, timeout_s=min(1.5, timeout_s))
+        if not ws_url:
+            resolved = resolve_vrwebhelper_port(self.port)
+            raise ConnectionRefusedError(f"no systemui.html page on {LOOPBACK}:{resolved}")
+        if self._client is None or self._ws_url != ws_url:
+            self._drop_locked()
+            self._client = CDPClient(ws_url, timeout_s=timeout_s)
+            self._ws_url = ws_url
+            self.connects += 1
+        return self._client
+
+    def _drop_locked(self) -> None:
+        if self._client is not None:
+            try:
+                self._client.close()
+            except OSError:
+                pass
+        self._client = None
+        self._ws_url = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._drop_locked()
+
+    def move_floating_window(
+        self,
+        overlay_key: str,
+        *,
+        translation: Mapping[str, Any] | Sequence[Any] | None = None,
+        rotation: Mapping[str, Any] | Sequence[Any] | None = None,
+        restore_overlay_key: str | None = None,
+    ) -> dict[str, Any]:
+        if not overlay_key:
+            return {"ok": False, "error": "overlay_key is required"}
+        expression = _build_move_expression(
+            overlay_key,
+            translation=translation,
+            rotation=rotation,
+            restore_overlay_key=restore_overlay_key,
+        )
+        result = self.eval(expression)
+        if result.get("ok"):
+            result.setdefault("restored_overlay_key", restore_overlay_key)
+        return result
+
+    def inspect_floating_window(self, overlay_key: str) -> dict[str, Any]:
+        if not overlay_key:
+            return {"ok": False, "error": "overlay_key is required"}
+        expression = _INSPECT_JS + "(" + json.dumps({"targetKey": overlay_key}, separators=(",", ":")) + ")"
+        return self.eval(expression)
+
+
 def _eval_on_systemui(expression: str, port: int | None = None, timeout_s: float = 3.0) -> dict[str, Any]:
     resolved = resolve_vrwebhelper_port(port)
     try:
@@ -784,6 +919,14 @@ def move_floating_window(
     if result.get("ok"):
         result.setdefault("restored_overlay_key", restore_overlay_key)
     return result
+
+
+def inspect_floating_window(overlay_key: str, *, port: int | None = None) -> dict[str, Any]:
+    """Read the live xfTransform and dock enum for a floating Gamescope window."""
+    if not overlay_key:
+        return {"ok": False, "error": "overlay_key is required"}
+    expression = _INSPECT_JS + "(" + json.dumps({"targetKey": overlay_key}, separators=(",", ":")) + ")"
+    return _eval_on_systemui(expression, port=port)
 
 
 def switch_dashboard_overlay(overlay_key: str, *, port: int | None = None) -> dict[str, Any]:

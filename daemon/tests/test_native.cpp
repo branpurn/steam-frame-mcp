@@ -2612,6 +2612,265 @@ static void test_ei_dry_run() {
   CHECK(sf::linux_button_code(1) > 0);
 }
 
+static const sf::Json* find_sg_node(const sf::Json& node, const char* type) {
+  if (node.at("type").as_string() == type) return &node;
+  if (!node.at("children").is_array()) return nullptr;
+  for (const auto& child : node.at("children").items()) {
+    const sf::Json* found = find_sg_node(child, type);
+    if (found) return found;
+  }
+  return nullptr;
+}
+
+static void test_hmd_welding() {
+  unsetenv("SF_ELASTIC_HEAD_TRANSFORM");
+
+  // Anchor validation + physics rejection.
+  sf::SceneGraphManager sg;
+  sf::Json bad_anchor = sf::Json::object();
+  bad_anchor.set("source", sf::Json("unit_cube"));
+  bad_anchor.set("anchor", sf::Json("belt"));
+  sf::Json bad = sg.spawn_3d_model(bad_anchor);
+  CHECK(!bad.at("ok").as_bool());
+  CHECK(bad.at("error").as_string().find("anchor") != std::string::npos);
+
+  sf::Json phys = sf::Json::object();
+  phys.set("source", sf::Json("unit_cube"));
+  phys.set("anchor", sf::Json("hmd"));
+  phys.set("physics", sf::Json(true));
+  sf::Json phys_r = sg.spawn_3d_model(phys);
+  CHECK(!phys_r.at("ok").as_bool());
+  CHECK(phys_r.at("error").as_string().find("physics") != std::string::npos);
+
+  // parent-path for rigid HMD / controllers; Standing for world.
+  sf::Json hmd_spawn = sf::Json::object();
+  hmd_spawn.set("source", sf::Json("unit_cube"));
+  hmd_spawn.set("id", sf::Json("hud"));
+  hmd_spawn.set("anchor", sf::Json("hmd"));
+  hmd_spawn.set("x", sf::Json(0.0));
+  hmd_spawn.set("y", sf::Json(-0.1));
+  hmd_spawn.set("z", sf::Json(-0.5));
+  CHECK(sg.spawn_3d_model(hmd_spawn).at("ok").as_bool());
+  CHECK(sg.list_models().items()[0].at("anchor").as_string() == "hmd");
+  std::string err;
+  sf::Json payload = sf::Json::parse(sg.last_payload(), &err);
+  CHECK(err.empty());
+  const sf::Json& xf = payload.at("scene_graph").at("children").items()[0];
+  CHECK(xf.at("type").as_string() == "transform");
+  CHECK(xf.at("properties").at("parent-path").as_string() == "/user/head");
+  CHECK(!xf.at("properties").has("parent-origin"));
+  CHECK(std::fabs(xf.at("properties").at("translation").items()[2].as_number() + 0.5) < 1e-5);
+
+  sf::Json left_sp = sf::Json::object();
+  left_sp.set("source", sf::Json("unit_sphere"));
+  left_sp.set("id", sf::Json("left-hud"));
+  left_sp.set("anchor", sf::Json("left_controller"));
+  CHECK(sg.spawn_3d_model(left_sp).at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  const sf::Json* left_xf = nullptr;
+  for (const auto& child : payload.at("scene_graph").at("children").items()) {
+    if (child.at("properties").at("parent-path").as_string() == "/user/hand/left") left_xf = &child;
+  }
+  CHECK(left_xf != nullptr);
+
+  sf::Json right_sp = sf::Json::object();
+  right_sp.set("source", sf::Json("arrow"));
+  right_sp.set("id", sf::Json("right-hud"));
+  right_sp.set("anchor", sf::Json("right_controller"));
+  CHECK(sg.spawn_3d_model(right_sp).at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  bool saw_right = false;
+  for (const auto& child : payload.at("scene_graph").at("children").items()) {
+    if (child.at("properties").at("parent-path").as_string() == "/user/hand/right") saw_right = true;
+  }
+  CHECK(saw_right);
+
+  // Default HUD offset when position is omitted.
+  sf::Json def = sf::Json::object();
+  def.set("source", sf::Json("unit_disk"));
+  def.set("id", sf::Json("hud-default"));
+  def.set("anchor", sf::Json("hmd"));
+  CHECK(sg.spawn_3d_model(def).at("ok").as_bool());
+  const sf::Json listed_def = sg.list_models();
+  const sf::Json* def_m = nullptr;
+  for (const auto& m : listed_def.items()) {
+    if (m.at("id").as_string() == "hud-default") def_m = &m;
+  }
+  CHECK(def_m != nullptr);
+  CHECK(std::fabs(def_m->at("z").as_number() - sf::kDefaultHmdHudOffset.z) < 1e-5);
+  CHECK(std::fabs(def_m->at("y").as_number() - sf::kDefaultHmdHudOffset.y) < 1e-5);
+
+  // elasticheadtransform wrap for hmd_lazy (compositor schema).
+  sg.clear_3d_models();
+  sf::Json lazy_sp = sf::Json::object();
+  lazy_sp.set("source", sf::Json("unit_cube"));
+  lazy_sp.set("id", sf::Json("lazy-hud"));
+  lazy_sp.set("anchor", sf::Json("hmd_lazy"));
+  lazy_sp.set("x", sf::Json(0.0));
+  lazy_sp.set("y", sf::Json(-0.12));
+  lazy_sp.set("z", sf::Json(-0.55));
+  CHECK(sg.spawn_3d_model(lazy_sp).at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  const sf::Json* elastic = find_sg_node(payload.at("scene_graph"), "elasticheadtransform");
+  CHECK(elastic != nullptr);
+  CHECK(elastic->at("properties").at("parent-path").as_string() == "/user/head");
+  CHECK(elastic->at("properties").at("lock-to-horizon").as_bool());
+  CHECK(std::fabs(elastic->at("properties").at("start-angle").as_number() - 30.0) < 1e-4);
+  CHECK(std::fabs(elastic->at("properties").at("stop-angle").as_number() - 10.0) < 1e-4);
+  CHECK(!elastic->at("properties").has("parent-origin"));
+  const sf::Json* nested_xf = find_sg_node(*elastic, "transform");
+  CHECK(nested_xf != nullptr);
+  CHECK(!nested_xf->at("properties").has("parent-path"));
+  CHECK(!nested_xf->at("properties").has("parent-origin"));
+
+  // Toggle: yaw-only daemon fallback publishes Standing world pose.
+  setenv("SF_ELASTIC_HEAD_TRANSFORM", "0", 1);
+  auto backend = sf::make_mock_backend();
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::Json fb = sf::Json::object();
+  fb.set("source", sf::Json("unit_cube"));
+  fb.set("id", sf::Json("lazy-fb"));
+  fb.set("anchor", sf::Json("hmd_lazy"));
+  fb.set("x", sf::Json(0.0));
+  fb.set("y", sf::Json(-0.12));
+  fb.set("z", sf::Json(-0.55));
+  CHECK(scene.spawn_3d_model(fb).at("ok").as_bool());
+  scene.tick(1.f / 60.f);
+  payload = sf::Json::parse(scene.scenegraph().last_payload(), &err);
+  CHECK(find_sg_node(payload.at("scene_graph"), "elasticheadtransform") == nullptr);
+  const sf::Json& fb_xf = payload.at("scene_graph").at("children").items()[0];
+  CHECK(fb_xf.at("type").as_string() == "transform");
+  CHECK(fb_xf.at("properties").at("parent-origin").as_string() == "Standing");
+  // Identity HMD at (0,1.6,0) * offset (0,-0.12,-0.55) => (0, 1.48, -0.55)
+  CHECK(std::fabs(fb_xf.at("properties").at("translation").items()[1].as_number() - 1.48) < 0.02);
+  CHECK(std::fabs(fb_xf.at("properties").at("translation").items()[2].as_number() + 0.55) < 0.02);
+  unsetenv("SF_ELASTIC_HEAD_TRANSFORM");
+
+  // Scene-level physics rejection and set_object_physics.
+  sf::Json hud = sf::Json::object();
+  hud.set("source", sf::Json("unit_cube"));
+  hud.set("id", sf::Json("scene-hud"));
+  hud.set("anchor", sf::Json("hmd"));
+  hud.set("x", sf::Json(0.0));
+  hud.set("y", sf::Json(-0.1));
+  hud.set("z", sf::Json(-0.4));
+  CHECK(scene.spawn_3d_model(hud).at("ok").as_bool());
+  sf::Json enable = sf::Json::object();
+  enable.set("object_id", sf::Json("scene-hud"));
+  enable.set("physics", sf::Json(true));
+  sf::Json enabled = scene.set_object_physics(enable);
+  CHECK(!enabled.at("ok").as_bool());
+  CHECK(enabled.at("error").as_string().find("physics") != std::string::npos);
+
+  // spatial_state / list_3d_models report anchor.
+  sf::Json listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "scene-hud").at("anchor").as_string() == "hmd");
+  sf::Json state = scene.spatial_state();
+  bool saw_anchor = false;
+  for (const auto& m : state.at("models").items()) {
+    if (m.at("id").as_string() == "scene-hud") {
+      CHECK(m.at("anchor").as_string() == "hmd");
+      saw_anchor = true;
+    }
+  }
+  CHECK(saw_anchor);
+
+  // Detach to world on analog proximity grab, preserving world pose.
+  sf::PoseSample hmd;
+  hmd.valid = true;
+  hmd.position = {0.f, 1.6f, 0.f};
+  hmd.matrix = sf::identity_at(hmd.position);
+  hmd.orientation = sf::mat_to_quat(hmd.matrix);
+  CHECK(sf::mock_set_hmd(backend.get(), hmd));
+  scene.tick(1.f / 60.f);
+  listed = scene.list_3d_models();
+  const sf::Json& before = model_by_id(listed, "scene-hud");
+  const double world_x = before.has("world_x") ? before.at("world_x").as_number() : 0.0;
+  const double world_y = before.has("world_y") ? before.at("world_y").as_number() : 1.5;
+  const double world_z = before.has("world_z") ? before.at("world_z").as_number() : -0.4;
+  sf::ControllerSample idle = resting_hand("left", {-0.8f, 1.4f, 0.4f});
+  sf::ControllerSample grab = resting_hand("right", {static_cast<float>(world_x),
+                                                    static_cast<float>(world_y),
+                                                    static_cast<float>(world_z)});
+  grab.grip_value = 0.75f;
+  sf::mock_set_controllers(backend.get(), {idle, grab});
+  for (int i = 0; i < 4; ++i) scene.tick(1.f / 60.f);
+  listed = scene.list_3d_models();
+  const sf::Json& held = model_by_id(listed, "scene-hud");
+  CHECK(held.at("anchor").as_string() == "world");
+  CHECK(held.at("grabbed_by").as_string() == "right");
+  CHECK(std::fabs(held.at("x").as_number() - world_x) < 0.15);
+  CHECK(std::fabs(held.at("z").as_number() - world_z) < 0.15);
+
+  grab.grip_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {idle, grab});
+  for (int i = 0; i < 3; ++i) scene.tick(1.f / 60.f);
+
+  // Ray grab (analog grip) also detaches.
+  sf::Json ray_sp = sf::Json::object();
+  ray_sp.set("source", sf::Json("unit_cube"));
+  ray_sp.set("id", sf::Json("ray-hud"));
+  ray_sp.set("anchor", sf::Json("hmd"));
+  ray_sp.set("x", sf::Json(0.0));
+  ray_sp.set("y", sf::Json(0.0));
+  ray_sp.set("z", sf::Json(-0.8));
+  CHECK(scene.spawn_3d_model(ray_sp).at("ok").as_bool());
+  scene.tick(1.f / 60.f);
+  listed = scene.list_3d_models();
+  const sf::Json& ray_m = model_by_id(listed, "ray-hud");
+  const double rx = ray_m.has("world_x") ? ray_m.at("world_x").as_number() : 0.0;
+  const double ry = ray_m.has("world_y") ? ray_m.at("world_y").as_number() : 1.6;
+  const double rz = ray_m.has("world_z") ? ray_m.at("world_z").as_number() : -0.8;
+  sf::ControllerSample far = resting_hand("left", {-1.f, 1.2f, 0.5f});
+  sf::ControllerSample ray = aiming_hand("right", {static_cast<float>(rx), static_cast<float>(ry), 0.2f},
+                                         {static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz)},
+                                         0.f);
+  ray.grip_value = 0.8f;
+  sf::mock_set_controllers(backend.get(), {far, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(1.f / 60.f);
+  listed = scene.list_3d_models();
+  const sf::Json& ray_held = model_by_id(listed, "ray-hud");
+  CHECK(ray_held.at("anchor").as_string() == "world");
+  CHECK(ray_held.at("ray_grabbed").as_bool() || ray_held.at("grabbed_by").as_string() == "right");
+
+  // Play-space reset republishes anchored models.
+  sf::Json stay = sf::Json::object();
+  stay.set("source", sf::Json("unit_sphere"));
+  stay.set("id", sf::Json("stay-hud"));
+  stay.set("anchor", sf::Json("hmd"));
+  CHECK(scene.spawn_3d_model(stay).at("ok").as_bool());
+  const int sends_before = scene.scenegraph().mock_mailbox().send_count();
+  CHECK(sf::mock_queue_playspace_reset(backend.get()));
+  scene.tick(1.f / 60.f);
+  CHECK(scene.scenegraph().mock_mailbox().send_count() > sends_before);
+
+  // SetOverlayTransformTrackedDeviceRelative mock coverage (HMD index 0).
+  std::string oerr;
+  CHECK(backend->create_overlay("steam.frame.mcp.hud", "HUD", 0.3f, &oerr));
+  sf::Mat34 local = sf::identity_at({0.f, -0.15f, -0.6f});
+  CHECK(backend->set_overlay_transform_tracked_device_relative("steam.frame.mcp.hud", 0, local, &oerr));
+  uint32_t device = 99;
+  sf::Mat34 got{};
+  CHECK(sf::mock_overlay_tracked_relative(backend.get(), "steam.frame.mcp.hud", &device, &got));
+  CHECK(device == 0);
+  CHECK(std::fabs(got.m[1][3] + 0.15f) < 1e-5);
+  CHECK(std::fabs(got.m[2][3] + 0.6f) < 1e-5);
+  sf::MockVrStats stats;
+  CHECK(sf::mock_vr_stats(backend.get(), &stats));
+  CHECK(stats.overlay_tracked_relative_sets >= 1);
+  bool saw_rel = false;
+  for (const auto& o : backend->overlays()) {
+    if (o.key == "steam.frame.mcp.hud") {
+      CHECK(o.transform_type == "TrackedDeviceRelative");
+      saw_rel = true;
+    }
+  }
+  CHECK(saw_rel);
+
+  backend->shutdown();
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -2629,6 +2888,7 @@ int main() {
   test_bubble_never_shows_without_cursor();
   test_ray_trigger_model_and_cursor_drag();
   test_analog_grip_gesture_grab();
+  test_hmd_welding();
   test_scenegraph_manager();
   test_scenegraph_via_scene();
   test_png_crop_and_uniform();

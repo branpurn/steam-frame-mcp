@@ -163,6 +163,18 @@ class VrBackend {
                                    std::string* error) = 0;
   virtual bool set_overlay_transform(const std::string& key, const Mat34& transform,
                                      std::string* error) = 0;
+  // IVROverlay::SetOverlayTransformTrackedDeviceRelative. device_index 0 is the HMD
+  // (vr::k_unTrackedDeviceIndex_Hmd). local is the device-to-overlay offset.
+  virtual bool set_overlay_transform_tracked_device_relative(const std::string& key,
+                                                             uint32_t device_index,
+                                                             const Mat34& local,
+                                                             std::string* error) {
+    (void)key;
+    (void)device_index;
+    (void)local;
+    if (error) *error = "tracked-device-relative overlay transform unsupported";
+    return false;
+  }
   virtual bool show_overlay(const std::string& key, bool visible, std::string* error) = 0;
   virtual bool set_overlay_alpha(const std::string& key, float alpha, std::string* error) = 0;
   virtual bool set_overlay_width(const std::string& key, float width_m, std::string* error) {
@@ -204,6 +216,7 @@ struct MockVrStats {
   int overlay_destroys = 0;
   int overlay_texture_uploads = 0;
   int overlay_transform_sets = 0;
+  int overlay_tracked_relative_sets = 0;
   int overlay_show_calls = 0;
   int overlay_alpha_sets = 0;
   int overlay_width_sets = 0;
@@ -216,6 +229,8 @@ struct MockVrStats {
 
 bool mock_vr_stats(VrBackend* backend, MockVrStats* out);
 bool mock_reset_vr_stats(VrBackend* backend);
+bool mock_overlay_tracked_relative(VrBackend* backend, const std::string& key, uint32_t* device_out,
+                                   Mat34* local_out);
 
 // Parse chaperone_info.vrchap JSON text into standing-space AABB.
 bool parse_vrchap(const std::string& text, ChaperoneBounds* out, std::string* error);

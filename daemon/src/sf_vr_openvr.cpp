@@ -482,6 +482,25 @@ class OpenVrBackend : public VrBackend {
     return true;
   }
 
+  bool set_overlay_transform_tracked_device_relative(const std::string& key, uint32_t device_index,
+                                                     const Mat34& local,
+                                                     std::string* error) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = handles_.find(key);
+    if (it == handles_.end()) {
+      if (error) *error = "unknown overlay";
+      return false;
+    }
+    auto mat = to_hmd(local);
+    auto err = vr::VROverlay()->SetOverlayTransformTrackedDeviceRelative(
+        it->second, static_cast<vr::TrackedDeviceIndex_t>(device_index), &mat);
+    if (err != vr::VROverlayError_None) {
+      if (error) *error = vr::VROverlay()->GetOverlayErrorNameFromEnum(err);
+      return false;
+    }
+    return true;
+  }
+
   bool show_overlay(const std::string& key, bool visible, std::string* error) override {
     std::lock_guard<std::mutex> lock(mu_);
     auto it = handles_.find(key);
