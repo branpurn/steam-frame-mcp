@@ -426,42 +426,58 @@ class MockDaemon:
                 result = {"ok": False, "error": surface_error}
             else:
                 rotation = params.get("rotation") or [1.0, 0.0, 0.0, 0.0]
-                model = {
-                    "id": model_id,
-                    "source": source,
-                    "x": x_val,
-                    "y": y_val,
-                    "z": z_val,
-                    "scale": scale_v,
-                    "rotation": list(rotation),
-                    "solid": bool(params.get("solid", False)),
-                    "opacity": float(params.get("opacity", 1.0)),
-                    "wireframe": bool(params.get("wireframe", False)),
-                    "half_extents": half_extents,
-                    "bottom_offset_y": bottom_offset_y,
-                }
-                if params.get("color"):
-                    model["color"] = params["color"]
-                model["physics"] = bool(params.get("physics", False))
-                model["grabbed_by"] = None
-                if model["physics"]:
-                    model["mass"] = float(params.get("mass", 1.0))
-                    model["restitution"] = float(params.get("restitution", 0.45))
-                    model["friction"] = float(params.get("friction", 0.6))
-                    vel = params.get("velocity") or [0.0, 0.0, 0.0]
-                    model["velocity"] = [float(v) for v in vel]
-                    model["sleeping"] = False
-                self.models[model_id] = model
-                result = {"ok": True, "id": model_id, "model": model, "published": True}
-                if resolved_surface_id is not None:
-                    result["surface_id"] = resolved_surface_id
+                anchor = str(params.get("anchor") or "world").strip().lower() or "world"
+                if anchor == "head":
+                    anchor = "hmd"
+                allowed = {"world", "hmd", "hmd_lazy", "left_controller", "right_controller"}
+                if anchor not in allowed:
+                    result = {
+                        "ok": False,
+                        "error": "anchor must be one of world, hmd, hmd_lazy, left_controller, right_controller",
+                    }
+                elif params.get("physics") and anchor not in {"", "world"}:
+                    result = {
+                        "ok": False,
+                        "error": "physics is only supported for world-anchored models",
+                    }
+                else:
+                    model = {
+                        "id": model_id,
+                        "source": source,
+                        "anchor": anchor,
+                        "x": x_val,
+                        "y": y_val,
+                        "z": z_val,
+                        "scale": scale_v,
+                        "rotation": list(rotation),
+                        "solid": bool(params.get("solid", False)),
+                        "opacity": float(params.get("opacity", 1.0)),
+                        "wireframe": bool(params.get("wireframe", False)),
+                        "half_extents": half_extents,
+                        "bottom_offset_y": bottom_offset_y,
+                    }
+                    if params.get("color"):
+                        model["color"] = params["color"]
+                    model["physics"] = bool(params.get("physics", False))
+                    model["grabbed_by"] = None
+                    if model["physics"]:
+                        model["mass"] = float(params.get("mass", 1.0))
+                        model["restitution"] = float(params.get("restitution", 0.45))
+                        model["friction"] = float(params.get("friction", 0.6))
+                        vel = params.get("velocity") or [0.0, 0.0, 0.0]
+                        model["velocity"] = [float(v) for v in vel]
+                        model["sleeping"] = False
+                    self.models[model_id] = model
+                    result = {"ok": True, "id": model_id, "model": model, "published": True}
+                    if resolved_surface_id is not None:
+                        result["surface_id"] = resolved_surface_id
         elif method == "update_3d_model":
             model_id = str(params.get("id") or "")
             model = self.models.get(model_id)
             if not model:
                 result = {"ok": False, "error": "unknown model id"}
             else:
-                for key in ("x", "y", "z", "source", "solid", "opacity", "wireframe", "color"):
+                for key in ("x", "y", "z", "source", "solid", "opacity", "wireframe", "color", "anchor"):
                     if key in params:
                         model[key] = params[key]
                 if "scale" in params:

@@ -17,12 +17,61 @@ constexpr const char* kSceneGraphMailboxName = "steam_frame_mcp_sg";
 constexpr const char* kSceneGraphCompositorMailbox = "vrcompositor_systemlayer";
 constexpr int kSceneGraphRootSgid = 910001;
 
+constexpr const char* kAnchorWorld = "world";
+constexpr const char* kAnchorHmd = "hmd";
+constexpr const char* kAnchorHmdLazy = "hmd_lazy";
+constexpr const char* kAnchorLeftController = "left_controller";
+constexpr const char* kAnchorRightController = "right_controller";
+constexpr const char* kParentPathHead = "/user/head";
+constexpr const char* kParentPathHandLeft = "/user/hand/left";
+constexpr const char* kParentPathHandRight = "/user/hand/right";
+constexpr float kElasticStartAngleDeg = 30.f;
+constexpr float kElasticStopAngleDeg = 10.f;
+constexpr float kLazyHeadTauS = 0.18f;
+constexpr float kLazyPosDeadzoneM = 0.30f;
+constexpr Vec3 kDefaultHmdHudOffset{0.f, -0.12f, -0.55f};
+constexpr Vec3 kDefaultControllerOffset{0.f, 0.f, -0.05f};
+
+inline bool anchor_is_world(const std::string& anchor) {
+  return anchor.empty() || anchor == kAnchorWorld;
+}
+
+inline const char* parent_path_for_anchor(const std::string& anchor) {
+  if (anchor == kAnchorHmd || anchor == kAnchorHmdLazy) return kParentPathHead;
+  if (anchor == kAnchorLeftController) return kParentPathHandLeft;
+  if (anchor == kAnchorRightController) return kParentPathHandRight;
+  return nullptr;
+}
+
+inline Vec3 default_offset_for_anchor(const std::string& anchor) {
+  if (anchor == kAnchorHmd || anchor == kAnchorHmdLazy) return kDefaultHmdHudOffset;
+  if (anchor == kAnchorLeftController || anchor == kAnchorRightController) {
+    return kDefaultControllerOffset;
+  }
+  return {0.f, 1.4f, -1.f};
+}
+
+bool parse_model_anchor(const std::string& raw, std::string* out, std::string* error);
+bool elastic_head_transform_enabled();
+
+struct LazyHeadState {
+  bool initialized = false;
+  float yaw = 0.f;
+  Vec3 origin{};
+};
+
 struct Model3D {
   std::string id;
   std::string source;
   Vec3 position{0.f, 1.4f, -1.f};
   Vec3 scale{0.2f, 0.2f, 0.2f};
   Quat rotation{};
+  std::string anchor{kAnchorWorld};
+  Vec3 world_position{};
+  Quat world_rotation{};
+  bool world_pose_valid = false;
+  LazyHeadState lazy;
+  int elastic_sgid = 0;
   std::string color;
   bool solid = false;
   float opacity = 1.f;
@@ -55,6 +104,7 @@ struct ModelSpawnSpec {
   Vec3 position{0.f, 1.4f, -1.f};
   Vec3 scale{0.2f, 0.2f, 0.2f};
   Quat rotation{};
+  std::string anchor{kAnchorWorld};
   std::string color;
   bool solid = false;
   float opacity = 1.f;
@@ -74,6 +124,7 @@ struct ModelSpawnSpec {
   bool has_wireframe = false;
   bool has_source = false;
   bool has_helper = false;
+  bool has_anchor = false;
   bool has_physics = false;
   bool has_mass = false;
   bool has_restitution = false;
@@ -142,6 +193,10 @@ class SceneGraphManager {
   bool using_fallback() const { return !mailbox_ok_; }
   int last_send_rc() const { return last_send_rc_; }
 
+  void resolve_anchor_world_poses(const PoseSample& hmd, const PoseSample& left,
+                                  const PoseSample& right, float dt);
+  bool detach_model_to_world(Model3D* model);
+  bool has_anchored_models() const;
   void shutdown();
 
  private:
@@ -155,6 +210,9 @@ class SceneGraphManager {
   Json build_payload(const std::vector<int>& retired) const;
   Json transform_node(const Model3D& model) const;
   Json rendermodel_node(const Model3D& model) const;
+  bool model_uses_elastic(const Model3D& model) const;
+  bool model_uses_parent_path(const Model3D& model) const;
+  void ensure_elastic_sgid(Model3D* model);
   bool ensure_ready(std::string* error);
   bool publish(std::string* error);
   void retire_model_sgids(const Model3D& model);

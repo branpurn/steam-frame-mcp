@@ -150,6 +150,31 @@ def test_spawn_and_remove_3d_model(mock_client: DaemonClient) -> None:
     assert state.get("models") == []
 
 
+def test_spawn_3d_model_hmd_anchor(mock_client: DaemonClient) -> None:
+    spawned = tools.spawn_3d_model(
+        "unit_cube",
+        anchor="hmd",
+        x=0.0,
+        y=-0.12,
+        z=-0.5,
+        move_cursor=False,
+        physics=False,
+    )
+    assert spawned["ok"] is True
+    assert spawned["model"]["anchor"] == "hmd"
+    blocked = tools.spawn_3d_model(
+        "unit_cube",
+        anchor="hmd",
+        physics=True,
+        move_cursor=False,
+    )
+    assert blocked["ok"] is False
+    assert "physics" in blocked["error"]
+    invalid = tools.spawn_3d_model("unit_cube", anchor="belt", move_cursor=False)
+    assert invalid["ok"] is False
+    assert "anchor" in invalid["error"]
+
+
 def test_spawn_3d_model_explicit_xyz(mock_client: DaemonClient) -> None:
     spawned = tools.spawn_3d_model(
         "unit_sphere",
