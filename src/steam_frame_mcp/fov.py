@@ -93,6 +93,37 @@ def world_to_eye(
     )
 
 
+def eye_to_world(
+    eye_xyz: VecLike,
+    hmd_matrix: Sequence[Sequence[float]] | None,
+    eye_to_head_x: float,
+) -> tuple[float, float, float]:
+    """Eye space -> standing-space. Inverse of ``world_to_eye``."""
+    ex, ey, ez = _vec3(eye_xyz)
+    m = _as_mat34(hmd_matrix)
+    ox = m[0][3] + m[0][0] * eye_to_head_x
+    oy = m[1][3] + m[1][0] * eye_to_head_x
+    oz = m[2][3] + m[2][0] * eye_to_head_x
+    return (
+        ox + m[0][0] * ex + m[0][1] * ey + m[0][2] * ez,
+        oy + m[1][0] * ex + m[1][1] * ey + m[1][2] * ez,
+        oz + m[2][0] * ex + m[2][1] * ey + m[2][2] * ez,
+    )
+
+
+def camera_origin_world(
+    hmd_matrix: Sequence[Sequence[float]] | None,
+    eye_to_head_x: float = 0.0,
+) -> tuple[float, float, float]:
+    """Standing-space origin of the projection camera (HMD pose plus IPD offset)."""
+    m = _as_mat34(hmd_matrix)
+    return (
+        m[0][3] + m[0][0] * eye_to_head_x,
+        m[1][3] + m[1][0] * eye_to_head_x,
+        m[2][3] + m[2][0] * eye_to_head_x,
+    )
+
+
 def cropped_16_9_for_source(source: str | None) -> bool:
     """HeadsetView and V4L2 are 16:9 crops; IVRScreenshots preview is 960x1080 single-eye."""
     return str(source or "") in ("headset_view", "v4l2")
@@ -159,6 +190,51 @@ def _crop_uv_16_9(u: float, v: float, tan_w: float, tan_h: float) -> tuple[float
         v0 = (1.0 - frac) / 2.0
         v = (v - v0) / frac
     return u, v
+
+
+def _uncrop_uv_16_9(u: float, v: float, tan_w: float, tan_h: float) -> tuple[float, float]:
+    """Inverse of ``_crop_uv_16_9``: cropped-image uv -> full-frustum uv."""
+    if tan_h <= 1e-8 or tan_w <= 1e-8:
+        return u, v
+    full_aspect = tan_w / tan_h
+    target = 16.0 / 9.0
+    if full_aspect > target:
+        frac = target / full_aspect
+        u0 = (1.0 - frac) / 2.0
+        u = u0 + u * frac
+    elif full_aspect < target:
+        frac = full_aspect / target
+        v0 = (1.0 - frac) / 2.0
+        v = v0 + v * frac
+    return u, v
+
+
+def resolve_image_uv(
+    u: float,
+    v: float,
+    width: int,
+    height: int,
+    normalized: bool | None = None,
+) -> tuple[float, float, float, float]:
+    """Map ``(u, v)`` to ``(u_norm, v_norm, x_px, y_px)``.
+
+    When ``normalized`` is None, values inside ``[0, 1]`` are treated as
+    normalized image coordinates and anything outside that range as pixels.
+    """
+    w = max(1, int(width))
+    h = max(1, int(height))
+    uu, vv = float(u), float(v)
+    if normalized is True:
+        un, vn = uu, vv
+    elif normalized is False:
+        un = uu / max(1, w - 1)
+        vn = vv / max(1, h - 1)
+    elif 0.0 <= uu <= 1.0 and 0.0 <= vv <= 1.0:
+        un, vn = uu, vv
+    else:
+        un = uu / max(1, w - 1)
+        vn = vv / max(1, h - 1)
+    return un, vn, un * (w - 1), vn * (h - 1)
 
 
 def project_world_point_to_fov(
@@ -229,6 +305,122 @@ def project_world_point_to_fov(
         "depth_m": depth_m,
         "on_screen": on_screen,
         "eye": "right" if str(eye).lower() == "right" else "left",
+    }
+
+
+def unproject_fov_to_world(
+    u: float,
+    v: float,
+    depth_m: float,
+    hmd_matrix: Sequence[Sequence[float]] | None,
+    projection: Mapping[str, Any] | None,
+    width: int,
+    height: int,
+    eye: str = "left",
+    cropped_16_9: bool = True,
+    use_screenshot_fov: bool = False,
+    *,
+    pixel: bool = False,
+) -> dict[str, Any]:
+    """Inverse of ``project_world_point_to_fov``.
+
+    ``u, v`` are normalized ``[0, 1]`` unless ``pixel`` is true (then they match
+    ``laser_2d['x']`` / ``['y']``). ``depth_m`` is eye-space ``-z`` in metres.
+    """
+    w = max(1, int(width))
+    h = max(1, int(height))
+    if pixel:
+        u_n = float(u) / max(1, w - 1)
+        v_n = float(v) / max(1, h - 1)
+    else:
+        u_n, v_n = float(u), float(v)
+    if use_screenshot_fov:
+        bounds = screenshot_pinhole_bounds(projection, w, h, eye)
+        cropped_16_9 = False
+    else:
+        bounds = _eye_bounds(projection, eye)
+    left = float(bounds["left"])
+    right = float(bounds["right"])
+    top = float(bounds["top"])
+    bottom = float(bounds["bottom"])
+    eye_x = float(bounds["eye_to_head_x"])
+    span_x = right - left
+    span_y = bottom - top
+    if cropped_16_9:
+        u_n, v_n = _uncrop_uv_16_9(u_n, v_n, abs(span_x), abs(span_y))
+    z = float(depth_m)
+    if z <= 1e-8 or abs(span_x) < 1e-8 or abs(span_y) < 1e-8:
+        ox, oy, oz = camera_origin_world(hmd_matrix, eye_x)
+        return {
+            "x": ox,
+            "y": oy,
+            "z": oz,
+            "u": u_n,
+            "v": v_n,
+            "depth_m": z,
+            "valid": False,
+            "eye": "right" if str(eye).lower() == "right" else "left",
+        }
+    x_ndc = left + u_n * span_x
+    y_dx = top + v_n * span_y
+    ez = -z
+    ex = x_ndc * z
+    ey = y_dx * ez
+    wx, wy, wz = eye_to_world((ex, ey, ez), hmd_matrix, eye_x)
+    return {
+        "x": wx,
+        "y": wy,
+        "z": wz,
+        "u": u_n,
+        "v": v_n,
+        "depth_m": z,
+        "valid": True,
+        "eye": "right" if str(eye).lower() == "right" else "left",
+    }
+
+
+def fov_ray_world(
+    u: float,
+    v: float,
+    hmd_matrix: Sequence[Sequence[float]] | None,
+    projection: Mapping[str, Any] | None,
+    width: int,
+    height: int,
+    eye: str = "left",
+    cropped_16_9: bool = True,
+    use_screenshot_fov: bool = False,
+    *,
+    pixel: bool = False,
+) -> dict[str, Any] | None:
+    """Standing-space camera origin and unit ray through image ``(u, v)``."""
+    hit = unproject_fov_to_world(
+        u,
+        v,
+        1.0,
+        hmd_matrix,
+        projection,
+        width,
+        height,
+        eye=eye,
+        cropped_16_9=cropped_16_9,
+        use_screenshot_fov=use_screenshot_fov,
+        pixel=pixel,
+    )
+    if not hit.get("valid"):
+        return None
+    if use_screenshot_fov:
+        eye_x = 0.0
+    else:
+        eye_x = float(_eye_bounds(projection, eye)["eye_to_head_x"])
+    ox, oy, oz = camera_origin_world(hmd_matrix, eye_x)
+    dx, dy, dz = hit["x"] - ox, hit["y"] - oy, hit["z"] - oz
+    length = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if length < 1e-8:
+        return None
+    return {
+        "origin": {"x": ox, "y": oy, "z": oz},
+        "direction": {"x": dx / length, "y": dy / length, "z": dz / length},
+        "eye": hit["eye"],
     }
 
 

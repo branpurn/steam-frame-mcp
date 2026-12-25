@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import shutil
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -34,6 +35,16 @@ from steam_frame_mcp.runtime import run_cmd, vrcmd_path
 from steam_frame_mcp.settings import resolve_capture_preferences
 from steam_frame_mcp.settings import set_capture_preferences as store_prefs
 from steam_frame_mcp.shutter import HAPTIC_DURATION_US, play_shutter_sound
+from steam_frame_mcp.snapshots import (
+    MAX_SNAPSHOTS,
+    build_frozen_snapshot,
+    coerce_uv_points,
+    extract_hmd_pose,
+    get_store,
+    new_snapshot_id,
+)
+from steam_frame_mcp.snapshots import project_points as project_snapshot_points_impl
+from steam_frame_mcp.snapshots import project_region as project_snapshot_region_impl
 from steam_frame_mcp.spatial import (
     CURSOR_STATUS,
     Chaperone,
@@ -562,6 +573,31 @@ async def _try_v4l2(out: Path, notes: list[str], video_device: str) -> dict[str,
     return None
 
 
+async def _capture_mr_source(
+    out: Path,
+    notes: list[str],
+    *,
+    prefer_v4l2: bool,
+    video_device: str,
+    keep_stereo: bool,
+) -> tuple[str | None, dict[str, Any]]:
+    order = (
+        ("v4l2", "vr_screenshot", "headset_view")
+        if prefer_v4l2
+        else ("vr_screenshot", "headset_view", "v4l2")
+    )
+    for method in order:
+        if method == "vr_screenshot":
+            got = _try_vr_screenshot(out, notes, keep_stereo=keep_stereo)
+        elif method == "headset_view":
+            got = _try_headset_view(out, notes)
+        else:
+            got = await _try_v4l2(out, notes, video_device)
+        if got:
+            return str(got.get("source") or method), got
+    return None, {}
+
+
 def _fire_capture_cues(
     controller_role: str | None,
     shutter_sound: bool | None,
@@ -623,24 +659,9 @@ async def capture_fov(
 
     want_depth = bool(annotate_laser) if measure_depth is None else bool(measure_depth)
 
-    source = None
-    captured: dict[str, Any] = {}
-    order = (
-        ("v4l2", "vr_screenshot", "headset_view")
-        if prefer_v4l2
-        else ("vr_screenshot", "headset_view", "v4l2")
+    source, captured = await _capture_mr_source(
+        out, notes, prefer_v4l2=prefer_v4l2, video_device=video_device, keep_stereo=want_depth
     )
-    for method in order:
-        if method == "vr_screenshot":
-            got = _try_vr_screenshot(out, notes, keep_stereo=want_depth)
-        elif method == "headset_view":
-            got = _try_headset_view(out, notes)
-        else:
-            got = await _try_v4l2(out, notes, video_device)
-        if got:
-            source = str(got.get("source") or method)
-            captured = got
-            break
 
     if source is None:
         payload: dict[str, Any] = {
@@ -767,6 +788,186 @@ async def capture_fov(
     if crop_path:
         payload["crop_path"] = crop_path
     return _attach_image_fields(payload, out, include_base64)
+
+
+async def capture_spatial_snapshot(
+    include_base64: bool = True,
+    prefer_v4l2: bool = False,
+    video_device: str = "/dev/video99",
+    shutter_sound: bool | None = None,
+) -> dict[str, Any]:
+    """Freeze a mixed-reality still plus shutter-time HMD pose for later 2D→3D projection."""
+    t0 = time.monotonic()
+    store = get_store()
+    if store.count() >= MAX_SNAPSHOTS:
+        return {
+            "ok": False,
+            "error": f"snapshot limit ({MAX_SNAPSHOTS}); delete one with delete_spatial_snapshot",
+        }
+    sid = new_snapshot_id()
+    folder = store.root / sid
+    folder.mkdir(parents=True, exist_ok=True)
+    preview = folder / "preview.png"
+    notes: list[str] = []
+
+    state_before = _daemon_call("get_spatial_state")
+    if state_before.get("error"):
+        notes.append(str(state_before.get("error")))
+    pose_before = extract_hmd_pose(state_before)
+
+    source, captured = await _capture_mr_source(
+        preview,
+        notes,
+        prefer_v4l2=prefer_v4l2,
+        video_device=video_device,
+        keep_stereo=True,
+    )
+
+    state_after = _daemon_call("get_spatial_state")
+    pose_after = extract_hmd_pose(state_after)
+
+    if source is None:
+        shutil.rmtree(folder, ignore_errors=True)
+        return {
+            "ok": False,
+            "error": "no live mixed-reality frame",
+            "notes": notes + ["no live mixed-reality frame"],
+            "latency_ms": (time.monotonic() - t0) * 1000.0,
+        }
+
+    try:
+        width, height, _rgba = read_png_rgba(preview)
+    except (OSError, ValueError) as exc:
+        shutil.rmtree(folder, ignore_errors=True)
+        return {
+            "ok": False,
+            "error": str(exc),
+            "notes": notes + [str(exc)],
+            "latency_ms": (time.monotonic() - t0) * 1000.0,
+        }
+
+    stereo_path: Path | None = None
+    stereo_dest = folder / "stereo.png"
+    stereo_src = captured.get("stereo_path")
+    if stereo_src:
+        src_path = Path(str(stereo_src))
+        if src_path.is_file():
+            if src_path.resolve() != stereo_dest.resolve():
+                stereo_dest.write_bytes(src_path.read_bytes())
+                unlink_quiet(src_path)
+            stereo_path = stereo_dest
+    sidecar = preview.with_name(preview.stem + "_stereo.png")
+    if stereo_path is None and sidecar.is_file():
+        sidecar.replace(stereo_dest)
+        stereo_path = stereo_dest
+
+    latency_ms = captured.get("latency_ms")
+    if not isinstance(latency_ms, (int, float)):
+        latency_ms = (time.monotonic() - t0) * 1000.0
+
+    snap = build_frozen_snapshot(
+        snapshot_id=sid,
+        source=source,
+        preview_path=preview,
+        stereo_path=stereo_path,
+        width=width,
+        height=height,
+        pose_before=pose_before,
+        pose_after=pose_after,
+        notes=notes,
+        latency_ms=float(latency_ms),
+        cache_depth_grid=True,
+    )
+    store.put(snap)
+    payload = snap.public_dict()
+    payload["ok"] = True
+    if snap.motion.get("warning"):
+        payload["motion_warning"] = snap.motion["warning"]
+        notes.append(str(snap.motion["warning"]))
+        payload["notes"] = notes
+    payload.update(_fire_capture_cues(None, shutter_sound))
+    return _attach_image_fields(payload, preview, include_base64)
+
+
+def list_spatial_snapshots() -> dict[str, Any]:
+    snaps = get_store().list()
+    return {
+        "ok": True,
+        "count": len(snaps),
+        "snapshots": [item.public_dict() for item in snaps],
+        "persistent": True,
+    }
+
+
+def delete_spatial_snapshot(snapshot_id: str) -> dict[str, Any]:
+    """Remove one frozen snapshot, or pass snapshot_id='all' to clear the store."""
+    store = get_store()
+    sid = str(snapshot_id or "").strip()
+    if not sid:
+        return {"ok": False, "error": "snapshot_id is required"}
+    if sid.lower() in {"all", "*", "clear"}:
+        removed = store.delete_all()
+        return {"ok": True, "removed": removed, "count": len(removed)}
+    existed = store.delete(sid)
+    if not existed:
+        return {"ok": False, "error": f"unknown snapshot_id {sid}", "snapshot_id": sid}
+    return {"ok": True, "snapshot_id": sid, "removed": True}
+
+
+def project_snapshot_points(
+    snapshot_id: str,
+    points: list[list[float]] | list[float] | None = None,
+    u: float | None = None,
+    v: float | None = None,
+    normalized: bool | None = None,
+    fallback_distance_m: float | None = None,
+) -> dict[str, Any]:
+    """Project frozen snapshot pixel(s) into Standing world (x, y, z). Independent of live HMD pose."""
+    snap = get_store().get(str(snapshot_id))
+    if snap is None:
+        return {"ok": False, "error": f"unknown snapshot_id {snapshot_id}"}
+    uv = coerce_uv_points(points, u, v)
+    if not uv:
+        return {"ok": False, "error": "pass u,v or points=[[u,v], ...]"}
+    projected = project_snapshot_points_impl(
+        snap, uv, normalized=normalized, fallback_distance_m=fallback_distance_m
+    )
+    return {
+        "ok": True,
+        "snapshot_id": snap.snapshot_id,
+        "points": projected,
+        "hmd_position": snap.hmd_pose.get("position"),
+        "frozen": True,
+        "persistent": True,
+    }
+
+
+def project_snapshot_region(
+    snapshot_id: str,
+    box: list[float] | None = None,
+    polygon: list[list[float]] | None = None,
+    normalized: bool | None = None,
+    fallback_distance_m: float | None = None,
+    sample_count: int = 64,
+    ransac_threshold_m: float = 0.03,
+) -> dict[str, Any]:
+    """Fit a world-space plane to a 2D box or polygon on a frozen snapshot."""
+    snap = get_store().get(str(snapshot_id))
+    if snap is None:
+        return {"ok": False, "error": f"unknown snapshot_id {snapshot_id}"}
+    result = project_snapshot_region_impl(
+        snap,
+        box=box,
+        polygon=polygon,
+        normalized=normalized,
+        fallback_distance_m=fallback_distance_m,
+        sample_count=sample_count,
+        ransac_threshold_m=ransac_threshold_m,
+    )
+    result["snapshot_id"] = snap.snapshot_id
+    result["frozen"] = True
+    result["persistent"] = True
+    return result
 
 
 def set_capture_preferences(

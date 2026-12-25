@@ -174,6 +174,160 @@ def disparity_to_depth_m(disparity_px: float, f_px: float, baseline_m: float) ->
     return z
 
 
+def measure_stereo_depth_rgba(
+    left: bytes,
+    right: bytes,
+    width: int,
+    height: int,
+    pixel: Sequence[float] | None = None,
+    projection: Mapping[str, Any] | None = None,
+    v_fov_deg: float | None = None,
+) -> dict[str, Any] | None:
+    """Estimate metric depth at ``pixel`` from already-split left/right RGBA buffers."""
+    if width < 8 or height < 8:
+        return None
+    if pixel is None:
+        u, v = (width - 1) / 2.0, (height - 1) / 2.0
+    else:
+        u, v = float(pixel[0]), float(pixel[1])
+    src = projection if isinstance(projection, Mapping) else STEAM_FRAME_DEFAULT_PROJECTION
+    fov = float(v_fov_deg) if v_fov_deg is not None else float(src.get("screenshot_fov_v_deg", 85.0))
+    f_px = focal_px(height, fov)
+    baseline = stereo_baseline_m(projection)
+    d_max = int(min(width - 1, math.ceil((f_px * baseline) / DEPTH_MIN_M)))
+    match = estimate_disparity(
+        left, right, width, height, int(round(u)), int(round(v)), max_disp=d_max
+    )
+    if not match:
+        return None
+    z = disparity_to_depth_m(match["disparity_px"], f_px, baseline)
+    if z is None:
+        return None
+    return {
+        "distance_m": z,
+        "disparity_px": match["disparity_px"],
+        "confidence": match["confidence"],
+        "method": "stereo_disparity",
+        "pixel": match["pixel"],
+        "focal_px": f_px,
+        "baseline_m": baseline,
+        "ncc": match.get("ncc"),
+    }
+
+
+def _spiral_pixels(cx: int, cy: int, radius: int, width: int, height: int):
+    yield cx, cy
+    for r in range(1, max(0, int(radius)) + 1):
+        for oy in range(-r, r + 1):
+            for ox in range(-r, r + 1):
+                if max(abs(ox), abs(oy)) != r:
+                    continue
+                x, y = cx + ox, cy + oy
+                if 0 <= x < width and 0 <= y < height:
+                    yield x, y
+
+
+def sample_stereo_depth(
+    left: bytes,
+    right: bytes,
+    width: int,
+    height: int,
+    u: float,
+    v: float,
+    *,
+    projection: Mapping[str, Any] | None = None,
+    v_fov_deg: float | None = None,
+    radius_px: int = 2,
+) -> dict[str, Any] | None:
+    """Depth at ``(u, v)`` with a small neighborhood fallback for invalid disparity."""
+    cx = int(round(float(u)))
+    cy = int(round(float(v)))
+    best: dict[str, Any] | None = None
+    for x, y in _spiral_pixels(cx, cy, radius_px, width, height):
+        hit = measure_stereo_depth_rgba(
+            left,
+            right,
+            width,
+            height,
+            pixel=(x, y),
+            projection=projection,
+            v_fov_deg=v_fov_deg,
+        )
+        if hit is None:
+            continue
+        if best is None or float(hit["confidence"]) > float(best["confidence"]):
+            best = hit
+            if x == cx and y == cy and float(hit["confidence"]) >= 0.45:
+                return hit
+    return best
+
+
+def build_depth_grid(
+    left: bytes,
+    right: bytes,
+    width: int,
+    height: int,
+    *,
+    grid_w: int = 8,
+    grid_h: int = 8,
+    projection: Mapping[str, Any] | None = None,
+    v_fov_deg: float | None = None,
+) -> list[dict[str, Any]]:
+    """Sparse cached depth map sampled on a uniform grid of the left eye."""
+    gw = max(2, int(grid_w))
+    gh = max(2, int(grid_h))
+    cells: list[dict[str, Any]] = []
+    for iy in range(gh):
+        v = (iy + 0.5) / gh * (height - 1)
+        for ix in range(gw):
+            u = (ix + 0.5) / gw * (width - 1)
+            hit = measure_stereo_depth_rgba(
+                left,
+                right,
+                width,
+                height,
+                pixel=(u, v),
+                projection=projection,
+                v_fov_deg=v_fov_deg,
+            )
+            if hit is None:
+                continue
+            cells.append(
+                {
+                    "u": float(u) / max(1, width - 1),
+                    "v": float(v) / max(1, height - 1),
+                    "pixel": hit["pixel"],
+                    "distance_m": hit["distance_m"],
+                    "confidence": hit["confidence"],
+                    "disparity_px": hit["disparity_px"],
+                }
+            )
+    return cells
+
+
+def nearest_grid_depth(
+    grid: Sequence[Mapping[str, Any]] | None,
+    u_norm: float,
+    v_norm: float,
+    max_dist: float = 0.12,
+) -> dict[str, Any] | None:
+    """Pick the nearest valid cell in a sparse depth grid (normalized uv)."""
+    if not grid:
+        return None
+    best = None
+    best_d = float("inf")
+    for cell in grid:
+        du = float(cell.get("u", 0.0)) - u_norm
+        dv = float(cell.get("v", 0.0)) - v_norm
+        dist = math.hypot(du, dv)
+        if dist < best_d:
+            best_d = dist
+            best = cell
+    if best is None or best_d > max_dist:
+        return None
+    return dict(best)
+
+
 def measure_stereo_depth(
     stereo_path: Path | str | None,
     pixel: Sequence[float] | None = None,
@@ -200,30 +354,15 @@ def measure_stereo_depth(
     if split is None:
         return None
     left, right, half_w, half_h = split
-    if pixel is None:
-        u, v = (half_w - 1) / 2.0, (half_h - 1) / 2.0
-    else:
-        u, v = float(pixel[0]), float(pixel[1])
-    src = projection if isinstance(projection, Mapping) else STEAM_FRAME_DEFAULT_PROJECTION
-    fov = float(v_fov_deg) if v_fov_deg is not None else float(src.get("screenshot_fov_v_deg", 85.0))
-    f_px = focal_px(half_h, fov)
-    baseline = stereo_baseline_m(projection)
-    d_max = int(min(half_w - 1, math.ceil((f_px * baseline) / DEPTH_MIN_M)))
-    match = estimate_disparity(left, right, half_w, half_h, int(round(u)), int(round(v)), max_disp=d_max)
-    if not match:
-        return None
-    z = disparity_to_depth_m(match["disparity_px"], f_px, baseline)
-    if z is None:
-        return None
-    return {
-        "distance_m": z,
-        "disparity_px": match["disparity_px"],
-        "confidence": match["confidence"],
-        "method": "stereo_disparity",
-        "pixel": match["pixel"],
-        "focal_px": f_px,
-        "baseline_m": baseline,
-    }
+    return measure_stereo_depth_rgba(
+        left,
+        right,
+        half_w,
+        half_h,
+        pixel=pixel,
+        projection=projection,
+        v_fov_deg=v_fov_deg,
+    )
 
 
 def unlink_quiet(path: Path | str | None) -> None:

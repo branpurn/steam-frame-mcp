@@ -40,6 +40,34 @@ class MockDaemon:
         self.outline_surface_id = ""
         self.haptics: list[dict[str, Any]] = []
         self.impulses: list[dict[str, Any]] = []
+        self.hmd: dict[str, Any] = {
+            "valid": True,
+            "position": {"x": 0.0, "y": 1.6, "z": 0.0},
+            "orientation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+            "matrix": [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 1.6],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            "projection": {
+                "left_eye": {
+                    "left": -1.670,
+                    "right": 1.206,
+                    "top": -1.722,
+                    "bottom": 1.175,
+                    "eye_to_head_x": -0.03478,
+                },
+                "right_eye": {
+                    "left": -1.206,
+                    "right": 1.670,
+                    "top": -1.722,
+                    "bottom": 1.175,
+                    "eye_to_head_x": 0.03478,
+                },
+                "screenshot_fov_h_deg": 85.0,
+                "screenshot_fov_v_deg": 85.0,
+            },
+        }
 
     @staticmethod
     def _pattern_rgba(width: int, height: int, blank: bool) -> bytes:
@@ -157,34 +185,7 @@ class MockDaemon:
         elif method == "get_spatial_state":
             result = {
                 "backend": "mock",
-                "hmd": {
-                    "valid": True,
-                    "position": {"x": 0.0, "y": 1.6, "z": 0.0},
-                    "orientation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
-                    "matrix": [
-                        [1.0, 0.0, 0.0, 0.0],
-                        [0.0, 1.0, 0.0, 1.6],
-                        [0.0, 0.0, 1.0, 0.0],
-                    ],
-                    "projection": {
-                        "left_eye": {
-                            "left": -1.670,
-                            "right": 1.206,
-                            "top": -1.722,
-                            "bottom": 1.175,
-                            "eye_to_head_x": -0.03478,
-                        },
-                        "right_eye": {
-                            "left": -1.206,
-                            "right": 1.670,
-                            "top": -1.722,
-                            "bottom": 1.175,
-                            "eye_to_head_x": 0.03478,
-                        },
-                        "screenshot_fov_h_deg": 85.0,
-                        "screenshot_fov_v_deg": 85.0,
-                    },
-                },
+                "hmd": self.hmd,
                 "controllers": {
                     "left": {
                         "role": "left",
