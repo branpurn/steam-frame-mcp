@@ -558,6 +558,9 @@ static void test_mock_scene() {
   CHECK(std::fabs(left.at("hit").at("distance_m").as_number() - 1.0) < 1e-3);
   CHECK(left.at("hit").at("uv").at("u").is_number());
   CHECK(left.at("buttons").at("trigger").as_bool());
+  CHECK(left.at("buttons").at("grip").as_bool() == false);
+  CHECK(left.at("buttons").at("grip_touched").as_bool() == false);
+  CHECK(std::fabs(left.at("buttons").at("grip_value").as_number()) < 1e-6);
   CHECK(left.at("aim_point").is_object());
   CHECK(right.at("connected").as_bool());
   CHECK(right.at("valid").as_bool());
@@ -2172,6 +2175,339 @@ static void test_ray_trigger_model_and_cursor_drag() {
   std::filesystem::remove_all(cfg, ec);
 }
 
+static sf::Json spawn_cube(sf::Scene* scene, const char* id, sf::Vec3 pos, bool physics) {
+  sf::Json spawn = sf::Json::object();
+  spawn.set("source", sf::Json("unit_cube"));
+  spawn.set("id", sf::Json(id));
+  spawn.set("x", sf::Json(pos.x));
+  spawn.set("y", sf::Json(pos.y));
+  spawn.set("z", sf::Json(pos.z));
+  spawn.set("scale", sf::Json(0.2));
+  spawn.set("physics", sf::Json(physics));
+  return scene->spawn_3d_model(spawn);
+}
+
+static const sf::Json& model_by_id(const sf::Json& listed, const char* id) {
+  for (const auto& m : listed.at("models").items()) {
+    if (m.at("id").as_string() == id) return m;
+  }
+  return listed.at("models").items()[0];
+}
+
+static void test_analog_grip_gesture_grab() {
+  const float dt = 1.f / 60.f;
+
+  // Helper: analog engage/release hysteresis with no chatter in the dead band.
+  sf::GripGestureState analog;
+  CHECK(!sf::update_grip_gesture(&analog, 0.5f, false));
+  CHECK(!analog.held);
+  CHECK(sf::update_grip_gesture(&analog, 0.6f, false));
+  CHECK(analog.held);
+  CHECK(!analog.used_binary_fallback);
+  CHECK(analog.saw_analog);
+  CHECK(sf::update_grip_gesture(&analog, 0.45f, true));
+  CHECK(analog.held);
+  CHECK(sf::update_grip_gesture(&analog, 0.41f, true));
+  CHECK(analog.held);
+  CHECK(!sf::update_grip_gesture(&analog, 0.4f, true));
+  CHECK(!analog.held);
+  CHECK(!sf::update_grip_gesture(&analog, 0.55f, true));
+  CHECK(!analog.held);
+  CHECK(sf::update_grip_gesture(&analog, 0.6f, true));
+  CHECK(analog.held);
+  CHECK(!sf::update_grip_gesture(&analog, 0.2f, true));
+  CHECK(!analog.held);
+  // Click remaining after analog squeeze must not re-engage binary fallback.
+  CHECK(!sf::update_grip_gesture(&analog, 0.0f, true));
+  CHECK(!analog.held);
+
+  // Helper: per-hand state does not cross-talk.
+  sf::GripGestureState left_g;
+  sf::GripGestureState right_g;
+  CHECK(sf::update_grip_gesture(&left_g, 0.7f, false));
+  CHECK(sf::update_grip_gesture(&left_g, 0.5f, false));
+  CHECK(!sf::update_grip_gesture(&right_g, 0.5f, false));
+  CHECK(left_g.held);
+  CHECK(!right_g.held);
+  CHECK(!sf::update_grip_gesture(&right_g, 0.3f, false));
+  CHECK(sf::update_grip_gesture(&left_g, 0.5f, false));
+
+  // Helper: binary click fallback for mocks / non-analog controllers.
+  sf::GripGestureState binary;
+  CHECK(!sf::update_grip_gesture(&binary, 0.0f, false));
+  CHECK(sf::update_grip_gesture(&binary, 0.0f, true));
+  CHECK(binary.held);
+  CHECK(binary.used_binary_fallback);
+  CHECK(!binary.saw_analog);
+  CHECK(sf::update_grip_gesture(&binary, 0.0f, true));
+  CHECK(binary.held);
+  CHECK(!sf::update_grip_gesture(&binary, 0.0f, false));
+  CHECK(!binary.held);
+
+  // physics_step: analog squeeze grabs, binary click still works, analog below
+  // engage does not.
+  sf::PhysicsWorld world;
+  world.floor_y = 0.f;
+  world.chaperone = sf::chaperone_from_play_area(4.f, 4.f);
+  auto make_body = []() {
+    sf::PhysicsBody b;
+    b.enabled = true;
+    b.position = {0.f, 1.0f, 0.f};
+    b.half_extents = {0.1f, 0.1f, 0.1f};
+    b.rotation = {1.f, 0.f, 0.f, 0.f};
+    return b;
+  };
+  auto make_hand = []() {
+    sf::ControllerKinematic h;
+    h.connected = true;
+    h.role = "right";
+    h.position = {0.02f, 1.0f, 0.0f};
+    h.orientation = {1.f, 0.f, 0.f, 0.f};
+    return h;
+  };
+
+  sf::PhysicsBody analog_body = make_body();
+  sf::ControllerKinematic analog_hand = make_hand();
+  analog_hand.grip_value = 0.7f;
+  analog_hand.grip = false;
+  CHECK(sf::controller_wants_grab(analog_hand));
+  sf::physics_step(&analog_body, dt, world, {analog_hand});
+  CHECK(analog_body.grabbed_by == "right");
+  analog_hand.grip_value = 0.5f;
+  analog_hand.grip_held = true;
+  sf::physics_step(&analog_body, dt, world, {analog_hand});
+  CHECK(analog_body.grabbed_by == "right");
+  analog_hand.grip_value = 0.3f;
+  analog_hand.grip_held = false;
+  analog_hand.grip = true;  // Frame click stays down past analog release.
+  CHECK(!sf::controller_wants_grab(analog_hand));
+  sf::physics_step(&analog_body, dt, world, {analog_hand});
+  CHECK(analog_body.grabbed_by.empty());
+
+  sf::PhysicsBody mid = make_body();
+  sf::ControllerKinematic mid_hand = make_hand();
+  mid_hand.grip_value = 0.5f;
+  mid_hand.grip = true;
+  CHECK(!sf::controller_wants_grab(mid_hand));
+  sf::physics_step(&mid, dt, world, {mid_hand});
+  CHECK(mid.grabbed_by.empty());
+
+  sf::PhysicsBody click_body = make_body();
+  sf::ControllerKinematic click_hand = make_hand();
+  click_hand.grip = true;
+  click_hand.grip_value = 0.f;
+  CHECK(sf::controller_wants_grab(click_hand));
+  sf::physics_step(&click_body, dt, world, {click_hand});
+  CHECK(click_body.grabbed_by == "right");
+  click_hand.grip = false;
+  sf::physics_step(&click_body, dt, world, {click_hand});
+  CHECK(click_body.grabbed_by.empty());
+
+  const std::string cfg = std::string("/tmp/sf-mcp-native-grip-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::ControllerSample idle = resting_hand("left", {-0.5f, 1.4f, 0.3f});
+
+  // Analog proximity grab + throw, and hysteresis through Scene ticks.
+  CHECK(spawn_cube(&scene, "grip-near", {0.f, 1.0f, 0.f}, true).at("ok").as_bool());
+  sf::ControllerSample hand = resting_hand("right", {0.0f, 1.0f, 0.0f});
+  hand.grip_value = 0.5f;
+  hand.grip = true;
+  sf::mock_set_controllers(backend.get(), {idle, hand});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  sf::Json listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "grip-near").at("grabbed_by").is_null());
+
+  hand.grip_value = 0.75f;
+  hand.grip = true;
+  sf::mock_set_controllers(backend.get(), {idle, hand});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "grip-near").at("grabbed_by").as_string() == "right");
+  CHECK(model_by_id(listed, "grip-near").at("ray_grabbed").as_bool() == false);
+  CHECK(sf::mock_haptic_count(backend.get()) >= 1);
+
+  hand.grip_value = 0.5f;
+  hand.grip = true;
+  hand.pose.position = {0.2f, 1.1f, 0.0f};
+  hand.pose.matrix = sf::identity_at(hand.pose.position);
+  hand.origin = hand.pose.position;
+  sf::mock_set_controllers(backend.get(), {idle, hand});
+  for (int i = 0; i < 8; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "grip-near").at("grabbed_by").as_string() == "right");
+  CHECK(model_by_id(listed, "grip-near").at("x").as_number() > 0.08);
+
+  hand.grip_value = 0.25f;
+  hand.grip = true;
+  sf::mock_set_controllers(backend.get(), {idle, hand});
+  scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "grip-near").at("grabbed_by").is_null());
+  CHECK(model_by_id(listed, "grip-near").at("sleeping").as_bool() == false);
+
+  sf::Json rem = sf::Json::object();
+  rem.set("id", sf::Json("grip-near"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+
+  // Analog grip ray-grabs a distant spawned model; cursor stays trigger-only.
+  CHECK(spawn_cube(&scene, "grip-far", {0.f, 1.4f, -1.0f}, false).at("ok").as_bool());
+  sf::Json place = sf::Json::object();
+  place.set("x", sf::Json(0.6));
+  place.set("y", sf::Json(1.4));
+  place.set("z", sf::Json(-0.7));
+  place.set("duration_s", sf::Json(0.0));
+  CHECK(scene.cursor_glide(place).at("ok").as_bool());
+  const double cursor_x0 = scene.cursor_state().at("position").at("x").as_number();
+
+  sf::Vec3 cube_pos{0.f, 1.4f, -1.f};
+  sf::ControllerSample ray = aiming_hand("right", {0.f, 1.4f, 0.f}, cube_pos, 0.f);
+  ray.grip_value = 0.8f;
+  ray.grip = false;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "grip-far").at("grabbed_by").as_string() == "right");
+  CHECK(model_by_id(listed, "grip-far").at("ray_grabbed").as_bool());
+  CHECK(std::fabs(scene.cursor_state().at("position").at("x").as_number() - cursor_x0) < 0.02);
+
+  const sf::Vec3 moved_origin{0.3f, 1.5f, 0.1f};
+  ray = aiming_hand("right", moved_origin, moved_origin + sf::Vec3{0.f, 0.f, -1.f}, 0.f);
+  ray.grip_value = 0.8f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 8; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "grip-far").at("x").as_number() > 0.15);
+  CHECK(model_by_id(listed, "grip-far").at("grabbed_by").as_string() == "right");
+
+  ray.grip_value = 0.2f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "grip-far").at("grabbed_by").is_null());
+  CHECK(model_by_id(listed, "grip-far").at("ray_grabbed").as_bool() == false);
+
+  // Grip aimed at the cursor overlay must not start a cursor drag.
+  const sf::Json cursor_json = scene.cursor_state();
+  const sf::Json& live = cursor_json.at("position");
+  const sf::Vec3 cursor_now{static_cast<float>(live.at("x").as_number()),
+                            static_cast<float>(live.at("y").as_number()),
+                            static_cast<float>(live.at("z").as_number())};
+  ray = aiming_hand("right", cursor_now + sf::Vec3{0.f, 0.f, 0.9f}, cursor_now, 0.f);
+  ray.grip_value = 0.85f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  CHECK(std::fabs(scene.cursor_state().at("position").at("x").as_number() - cursor_now.x) < 0.03);
+
+  rem.set("id", sf::Json("grip-far"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+
+  // Input-matched release: trigger-started drag ignores later grip, and vice versa.
+  CHECK(spawn_cube(&scene, "match-cube", {0.f, 1.3f, -0.9f}, false).at("ok").as_bool());
+  sf::Vec3 match_pos{0.f, 1.3f, -0.9f};
+  ray = aiming_hand("right", {0.f, 1.3f, 0.2f}, match_pos, 1.f);
+  ray.grip_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "match-cube").at("grabbed_by").as_string() == "right");
+  CHECK(model_by_id(listed, "match-cube").at("ray_grabbed").as_bool());
+
+  ray.grip_value = 0.9f;
+  ray.trigger_value = 1.f;
+  ray.trigger = true;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+  // Release the initiating trigger while grip stays squeezed, but aim away so
+  // the remaining grip cannot immediately start a new drag.
+  ray = aiming_hand("right", {0.f, 1.3f, 0.2f}, {0.f, 1.3f, 2.f}, 0.f);
+  ray.grip_value = 0.9f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "match-cube").at("grabbed_by").is_null());
+
+  ray = aiming_hand("right", {0.f, 1.3f, 0.2f}, match_pos, 0.f);
+  ray.grip_value = 0.85f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "match-cube").at("grabbed_by").as_string() == "right");
+
+  ray.trigger_value = 1.f;
+  ray.trigger = true;
+  ray.grip_value = 0.85f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+  ray = aiming_hand("right", {0.f, 1.3f, 0.2f}, {0.f, 1.3f, 2.f}, 1.f);
+  ray.grip_value = 0.15f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "match-cube").at("grabbed_by").is_null());
+
+  rem.set("id", sf::Json("match-cube"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+
+  // Direct proximity grab wins over ray grab when the hand is inside reach.
+  CHECK(spawn_cube(&scene, "near-phys", {0.f, 1.0f, 0.f}, true).at("ok").as_bool());
+  CHECK(spawn_cube(&scene, "far-ray", {0.f, 1.0f, -1.0f}, false).at("ok").as_bool());
+  hand = resting_hand("right", {0.0f, 1.0f, 0.0f});
+  hand.direction = {0.f, 0.f, -1.f};
+  hand.grip_value = 0.8f;
+  hand.grip = false;
+  hand.trigger_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {idle, hand});
+  for (int i = 0; i < 6; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "near-phys").at("grabbed_by").as_string() == "right");
+  CHECK(model_by_id(listed, "near-phys").at("ray_grabbed").as_bool() == false);
+  CHECK(model_by_id(listed, "far-ray").at("grabbed_by").is_null());
+
+  hand.direction = {1.f, 0.f, 0.f};
+  hand.pose.matrix = sf::controller_aim_pose(hand.origin, hand.direction);
+  hand.pose.orientation = sf::mat_to_quat(hand.pose.matrix);
+  sf::mock_set_controllers(backend.get(), {idle, hand});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "near-phys").at("grabbed_by").as_string() == "right");
+  CHECK(std::fabs(model_by_id(listed, "near-phys").at("x").as_number()) < 0.05);
+  CHECK(model_by_id(listed, "far-ray").at("grabbed_by").is_null());
+
+  rem.set("id", sf::Json("near-phys"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+  rem.set("id", sf::Json("far-ray"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+
+  // Binary c.grip fallback still grabs through Scene when analog is idle.
+  // Disconnect first so per-hand analog history from earlier cases cannot
+  // suppress the click fallback.
+  hand = resting_hand("right", {0.0f, 1.0f, 0.0f});
+  hand.connected = false;
+  sf::mock_set_controllers(backend.get(), {idle, hand});
+  scene.tick(dt);
+  CHECK(spawn_cube(&scene, "binary-cube", {0.f, 1.0f, 0.f}, true).at("ok").as_bool());
+  hand = resting_hand("right", {0.0f, 1.0f, 0.0f});
+  hand.grip = true;
+  hand.grip_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {idle, hand});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "binary-cube").at("grabbed_by").as_string() == "right");
+  hand.grip = false;
+  sf::mock_set_controllers(backend.get(), {idle, hand});
+  scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(model_by_id(listed, "binary-cube").at("grabbed_by").is_null());
+
+  backend->shutdown();
+  std::error_code grip_ec;
+  std::filesystem::remove_all(cfg, grip_ec);
+}
+
 static void test_bubble_never_shows_without_cursor() {
   auto backend = sf::make_mock_backend();
   std::string err;
@@ -2292,6 +2628,7 @@ int main() {
   test_overlay_dirty_flags();
   test_bubble_never_shows_without_cursor();
   test_ray_trigger_model_and_cursor_drag();
+  test_analog_grip_gesture_grab();
   test_scenegraph_manager();
   test_scenegraph_via_scene();
   test_png_crop_and_uniform();

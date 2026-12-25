@@ -16,6 +16,8 @@ constexpr float kControllerPokeSpeed = 0.05f;
 constexpr float kGrabReachM = 0.14f;
 constexpr float kGrabTrigger = 0.65f;
 constexpr float kGrabVelTauS = 0.05f;
+constexpr float kGripGestureEngage = 0.6f;
+constexpr float kGripGestureRelease = 0.4f;
 constexpr float kPhysicsPublishPosEpsM = 0.0005f;
 constexpr float kPhysicsPublishAngEpsRad = 0.5f * 0.017453292519943295f;
 constexpr float kPhysicsPublishMinDt = 1.f / 60.f;
@@ -56,9 +58,19 @@ struct ControllerKinematic {
   Vec3 direction{0.f, 0.f, -1.f};
   Quat orientation{};
   bool grip = false;
+  float grip_value = 0.f;
+  bool grip_held = false;
   float trigger_value = 0.f;
   bool outline_dragging = false;
   bool ray_dragging = false;
+};
+
+// Per-hand analog squeeze hysteresis. Analog engage/release on axis 2; binary
+// `grip` click is a fallback only for controllers that never report analog pull.
+struct GripGestureState {
+  bool held = false;
+  bool used_binary_fallback = false;
+  bool saw_analog = false;
 };
 
 struct PhysicsWorld {
@@ -75,6 +87,7 @@ void physics_step(PhysicsBody* body, float dt, const PhysicsWorld& world,
 bool point_in_play_area(Vec3 p, const ChaperoneBounds& bounds);
 float aabb_surface_distance(Vec3 center, Vec3 half, Vec3 point);
 bool controller_wants_grab(const ControllerKinematic& c);
+bool update_grip_gesture(GripGestureState* state, float grip_value, bool grip_pressed);
 
 std::string resolve_obj_path(
     const std::string& source,

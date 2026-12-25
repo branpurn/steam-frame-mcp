@@ -200,8 +200,10 @@ class MockDaemon:
                         "buttons": {
                             "trigger": True,
                             "grip": False,
+                            "grip_touched": False,
                             "menu": False,
                             "trigger_value": 1.0,
+                            "grip_value": 0.0,
                         },
                         "hit": {
                             "overlay_key": "valve.steam.gamepadui.main",
@@ -227,8 +229,10 @@ class MockDaemon:
                         "buttons": {
                             "trigger": False,
                             "grip": False,
+                            "grip_touched": False,
                             "menu": False,
                             "trigger_value": 0.0,
+                            "grip_value": 0.0,
                         },
                         "hit": None,
                         "aim_point": {"x": 1.3, "y": 1.5, "z": -0.2},

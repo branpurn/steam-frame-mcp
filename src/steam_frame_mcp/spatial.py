@@ -290,8 +290,10 @@ _DISCONNECTED_CONTROLLER = {
     "buttons": {
         "trigger": False,
         "grip": False,
+        "grip_touched": False,
         "menu": False,
         "trigger_value": 0.0,
+        "grip_value": 0.0,
     },
 }
 
@@ -341,8 +343,10 @@ def _controller_entry(raw: dict | None, role: str) -> dict:
     entry["buttons"] = {
         "trigger": bool(buttons.get("trigger", raw.get("trigger", False))),
         "grip": bool(buttons.get("grip", False)),
+        "grip_touched": bool(buttons.get("grip_touched", False)),
         "menu": bool(buttons.get("menu", False)),
         "trigger_value": float(buttons.get("trigger_value", 0.0)),
+        "grip_value": float(buttons.get("grip_value", 0.0)),
     }
     aim = controller_aim_point(entry)
     entry["aim_point"] = aim.as_dict() if aim is not None else None

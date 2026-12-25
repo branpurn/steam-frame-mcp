@@ -27,8 +27,10 @@ struct ControllerSample {
   OverlayHit hit;
   bool trigger = false;
   bool grip = false;
+  bool grip_touched = false;
   bool menu = false;
   float trigger_value = 0.f;
+  float grip_value = 0.f;
 };
 
 constexpr const char* kControllerTipComponent = "tip";

@@ -96,7 +96,9 @@ class Scene {
 
   struct RayDragState {
     enum class Target { None, Cursor, Model };
+    enum class Input { None, Trigger, Grip };
     Target target = Target::None;
+    Input input = Input::None;
     std::string hand;
     std::string model_id;
     float distance_m = 0.f;
@@ -113,14 +115,20 @@ class Scene {
   void tick_outline(float dt, const std::vector<ControllerSample>& controllers);
   void tick_ray_drag(float dt, const std::vector<ControllerSample>& controllers);
   void tick_physics(float dt, const std::vector<ControllerSample>& controllers);
+  void sync_grip_gestures(const std::vector<ControllerSample>& controllers);
   void ensure_cursor_for_bubbles(const PoseSample& hmd);
   bool cursor_is_ray_held() const;
   bool hand_is_ray_dragging(const std::string& role) const;
   bool corner_handle_blocks_hand(const ControllerSample& c) const;
+  bool grip_gesture_held(const std::string& role) const;
+  bool hand_in_direct_physics_model_reach(const ControllerSample& c) const;
+  bool ray_drag_input_held(const ControllerSample& c, RayDragState::Input input) const;
   ModelRayBounds model_ray_bounds(const Model3D& model) const;
   int ray_drag_slot(const std::string& role) const;
+  GripGestureState* grip_state_for(const std::string& role);
   void begin_ray_drag(int slot, const ControllerSample& c, RayDragState::Target target,
-                      const std::string& model_id, float distance_m, Vec3 pos);
+                      const std::string& model_id, float distance_m, Vec3 pos,
+                      RayDragState::Input input);
   void update_ray_drag(RayDragState* drag, const ControllerSample& c, float dt, bool* pose_changed);
   void release_ray_drag(RayDragState* drag, bool* pose_changed);
   void publish_dragged_models();
@@ -182,6 +190,8 @@ class Scene {
   float bubble_width_m_ = 0.32f;
   bool cursor_ever_shown_ = false;
   RayDragState ray_drags_[2];
+  GripGestureState grip_left_;
+  GripGestureState grip_right_;
 
   struct OverlayPresentCache {
     Mat34 transform{};
