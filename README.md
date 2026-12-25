@@ -15,10 +15,11 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 24 tools)
+  steam-frame-mcp (Python FastMCP, 29 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
+    |-- Frozen Spatial Snapshots  : shutter-time pose + stereo depth, 2D→3D world unproject
     |-- Mesh Conversion           : .glb / .gltf / .stl --> .obj + .mtl + .png
     |
     |  Unix JSON-RPC 2.0 ($XDG_RUNTIME_DIR/steam-frame-mcp.sock)
@@ -41,6 +42,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   - Primary capture uses SteamVR's `IVRScreenshots` (~220 ms), falling back to a visible `system.HeadsetView` or V4L2 (`/dev/video99`).
   - Projects the controller's live `/user/hand/{left,right}/pose/tip` pointer ray into the screenshot using SteamVR's symmetric **85° screenshot FOV** so the annotated ray aligns with the OEM pointer. Raw frames remain completely unannotated when `annotate_laser=false`.
   - Pure-Python **stereo-disparity depth** (`measure_depth=true`) computes real metric depth at the laser reticle directly from `TakeStereoScreenshot`'s side-by-side stereo PNG (`960×1080` per eye, calibrated IPD baseline) with zero extra camera contention.
+- **Frozen Spatial Snapshots (`capture_spatial_snapshot`):** Freeze what the wearer is looking at — stereo still, 85° screenshot intrinsics, shutter-time HMD 6DoF pose, and a cached stereo depth grid — under a `snapshot_id`. The wearer can walk away or turn their head while the model thinks. `project_snapshot_points` unprojects any 2D pixel (normalized `[0,1]` or pixels) through that frozen pose into SteamVR Standing `(x, y, z)`. `project_snapshot_region` samples a 2D box or polygon, fits a RANSAC plane, and returns world center, surface normal, axes, physical size, and 3D corners for persistent overlays. Snapshots (and any 3D markers placed from them) stay until `delete_spatial_snapshot` / `clear_drawings` / `remove_3d_model` — never auto-removed on head movement.
 - **Native 3D Models with Automatic `.obj` AABB & Pivot-Aware Placement:**
   - Spawns stock SteamVR rendermodels, custom `.obj` meshes, or auto-converted `.glb`/`.gltf`/`.stl` files natively into SteamVR's `IVRMailbox_002` SceneGraph with general `tint` support.
   - Scans `.obj` vertex bounds once on spawn to compute exact scaled `half_extents` and `bottom_offset_y` (falling back cleanly to `scale * 0.5` if unreadable). Both center-pivoted meshes (origin at center) and bottom-pivoted meshes (origin at base) rest flush on desks and floors regardless of `scale`.
@@ -61,7 +63,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ---
 
-## Tool Reference (24 MCP Tools)
+## Tool Reference (29 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
@@ -83,6 +85,11 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | Tool | Description |
 | --- | --- |
 | `capture_fov` | Capture mixed-reality FOV (`IVRScreenshots` primary, `HeadsetView` / V4L2 fallback) with optional 85° laser annotation (`annotate_laser`), reticle crop (`include_crop`), and stereo-disparity metric depth (`measure_depth`). |
+| `capture_spatial_snapshot` | Freeze a mixed-reality still plus shutter-time HMD pose, stereo depth, and 85° intrinsics under `snapshot_id`. Samples pose before/after capture and warns if the head moved. Persists until `delete_spatial_snapshot`. |
+| `list_spatial_snapshots` | List frozen spatial snapshots still stored (session memory + runtime-dir files). |
+| `delete_spatial_snapshot` | Delete one snapshot by id, or pass `snapshot_id="all"` to clear them. Does not remove 3D models already placed from a snapshot. |
+| `project_snapshot_points` | Unproject one or more 2D `(u, v)` coordinates from a frozen snapshot into Standing world `(x, y, z)` using cached stereo depth. Independent of live HMD pose. Optional `fallback_distance_m` when disparity is invalid or the snapshot is mono. |
+| `project_snapshot_region` | Sample a 2D box `[x_min, y_min, x_max, y_max]` or polygon, fit a RANSAC 3D plane, and return world center, normal, axes, physical width/height, inlier ratio, and 3D corners. |
 | `capture_screen` | Capture the Gamescope display via `gamescopectl screenshot` (fallback: `xwd`). |
 | `set_capture_preferences` | Persist capture `shutter_sound` and `shutter_haptic` preferences. |
 
@@ -151,7 +158,8 @@ steam-frame-mcp --transport stdio
 2. Call `health_check` — confirm daemon socket, SteamVR, `DISPLAY=:0`, and `gamescope-0-ei`.
 3. Call `get_spatial_state` — confirm live HMD pose, controller laser rays, and overlays.
 4. Call `capture_fov(annotate_laser=true, measure_depth=true)` — confirm aligned 85° laser ray and stereo-disparity depth reading.
-5. Call `spawn_3d_model(source="unit_cube", scale=0.1, physics=true, surface_id="nearest")` — confirm flush placement, bounce, and grip/trigger grab-and-throw.
+5. Call `capture_spatial_snapshot` then `project_snapshot_points` / `project_snapshot_region` after looking away — confirm world `(x, y, z)` still matches the frozen shutter pose.
+6. Call `spawn_3d_model(source="unit_cube", scale=0.1, physics=true, surface_id="nearest")` — confirm flush placement, bounce, and grip/trigger grab-and-throw.
 
 ---
 

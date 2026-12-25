@@ -13,10 +13,13 @@ mcp = FastMCP(
     "steam-frame-mcp",
     instructions=(
         "Host-native Steam Frame spatial tools. Reads SteamVR poses, controller lasers, "
-        "and overlays; captures mixed-reality FOV via IVRScreenshots (capture_fov); launches floating "
+        "and overlays; captures mixed-reality FOV via IVRScreenshots (capture_fov); freezes "
+        "spatial snapshots (capture_spatial_snapshot) so 2D pixels/boxes can be projected into "
+        "persistent Standing world coordinates after the wearer looks away; launches floating "
         "X11 apps on DISPLAY=:0 with optional 3D placement; drives on-demand Gamescope input; and "
         "spawns native 3D meshes via IVRMailbox_002 SceneGraph. The Grok cursor is the agent avatar "
-        "on mutating actions."
+        "on mutating actions. Frozen snapshots and world-space markers placed from them stay until "
+        "explicitly deleted — never auto-removed on head movement."
     ),
 )
 
@@ -172,6 +175,95 @@ async def capture_fov(
         include_base64=include_base64,
         shutter_sound=shutter_sound,
         measure_depth=measure_depth,
+    )
+
+
+@mcp.tool
+async def capture_spatial_snapshot(
+    include_base64: bool = True,
+    prefer_v4l2: bool = False,
+    video_device: str = "/dev/video99",
+    shutter_sound: bool | None = None,
+) -> dict[str, Any]:
+    """Freeze a mixed-reality still plus shutter-time HMD pose for later 2D→3D world projection.
+
+    Samples HMD pose before and after the stereo screenshot, caches stereo depth and
+    85° screenshot intrinsics under snapshot_id, and keeps the snapshot until
+    delete_spatial_snapshot is called. Head movement after capture does not unproject
+    or remove the snapshot or any world-space markers placed from it.
+    """
+    return await tools.capture_spatial_snapshot(
+        include_base64=include_base64,
+        prefer_v4l2=prefer_v4l2,
+        video_device=video_device,
+        shutter_sound=shutter_sound,
+    )
+
+
+@mcp.tool
+def list_spatial_snapshots() -> dict[str, Any]:
+    """List frozen spatial snapshots still stored in this session (and on disk)."""
+    return tools.list_spatial_snapshots()
+
+
+@mcp.tool
+def delete_spatial_snapshot(snapshot_id: str) -> dict[str, Any]:
+    """Delete one frozen snapshot by id, or pass snapshot_id='all' to clear them.
+
+    Does not remove 3D models/callouts already placed from a snapshot; those stay
+    until remove_3d_model / clear_drawings.
+    """
+    return tools.delete_spatial_snapshot(snapshot_id)
+
+
+@mcp.tool
+def project_snapshot_points(
+    snapshot_id: str,
+    points: list[list[float]] | list[float] | None = None,
+    u: float | None = None,
+    v: float | None = None,
+    normalized: bool | None = None,
+    fallback_distance_m: float | None = None,
+) -> dict[str, Any]:
+    """Project 2D snapshot pixel(s) into SteamVR Standing world (x, y, z).
+
+    Coordinates may be normalized [0, 1] or pixels. Uses frozen shutter-time pose
+    and cached stereo depth, independent of where the HMD is now. Invalid disparity
+    returns depth_valid=false unless fallback_distance_m is set.
+    """
+    return tools.project_snapshot_points(
+        snapshot_id,
+        points=points,
+        u=u,
+        v=v,
+        normalized=normalized,
+        fallback_distance_m=fallback_distance_m,
+    )
+
+
+@mcp.tool
+def project_snapshot_region(
+    snapshot_id: str,
+    box: list[float] | None = None,
+    polygon: list[list[float]] | None = None,
+    normalized: bool | None = None,
+    fallback_distance_m: float | None = None,
+    sample_count: int = 64,
+    ransac_threshold_m: float = 0.03,
+) -> dict[str, Any]:
+    """Fit a 3D plane to a 2D box [x_min,y_min,x_max,y_max] or polygon on a frozen snapshot.
+
+    Returns world center, surface normal, orientation axes, physical width/height,
+    inlier ratio, and 3D corners for persistent world-space overlays.
+    """
+    return tools.project_snapshot_region(
+        snapshot_id,
+        box=box,
+        polygon=polygon,
+        normalized=normalized,
+        fallback_distance_m=fallback_distance_m,
+        sample_count=sample_count,
+        ransac_threshold_m=ransac_threshold_m,
     )
 
 

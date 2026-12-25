@@ -6,9 +6,12 @@ from steam_frame_mcp.fov import (
     STEAM_FRAME_DEFAULT_PROJECTION,
     annotate_fov_png,
     cropped_16_9_for_source,
+    eye_to_world,
     project_world_point_to_fov,
     screenshot_pinhole_bounds,
+    unproject_fov_to_world,
     uses_screenshot_fov,
+    world_to_eye,
 )
 
 IDENTITY = [
@@ -294,3 +297,84 @@ def test_annotation_skips_offscreen(tmp_path: Path) -> None:
     center = (60 * 200 + 100) * 4
     assert rgba[center] > 100
     assert before.startswith(b"\x89PNG")
+
+
+def _yaw_matrix(yaw_rad: float, x: float = 0.0, y: float = 1.6, z: float = 0.0) -> list[list[float]]:
+    c, s = math.cos(yaw_rad), math.sin(yaw_rad)
+    return [
+        [c, 0.0, s, x],
+        [0.0, 1.0, 0.0, y],
+        [-s, 0.0, c, z],
+    ]
+
+
+def test_eye_world_round_trip() -> None:
+    matrix = _yaw_matrix(math.radians(35.0), x=0.4, y=1.55, z=-0.2)
+    original = (0.15, 0.4, -1.3)
+    eye = world_to_eye(original, matrix, -0.03478)
+    back = eye_to_world(eye, matrix, -0.03478)
+    assert abs(back[0] - original[0]) < 1e-9
+    assert abs(back[1] - original[1]) < 1e-9
+    assert abs(back[2] - original[2]) < 1e-9
+
+
+def test_unproject_inverts_screenshot_pinhole() -> None:
+    w, h = 960, 1080
+    matrix = _yaw_matrix(math.radians(28.0), x=0.25, y=1.7, z=0.4)
+    point = {"x": 0.25 - math.sin(math.radians(28.0)) * 1.4, "y": 1.85, "z": 0.4 - math.cos(math.radians(28.0)) * 1.4}
+    projected = project_world_point_to_fov(
+        point,
+        matrix,
+        STEAM_FRAME_DEFAULT_PROJECTION,
+        w,
+        h,
+        cropped_16_9=False,
+        use_screenshot_fov=True,
+    )
+    assert projected["on_screen"] is True
+    recovered = unproject_fov_to_world(
+        projected["u"],
+        projected["v"],
+        projected["depth_m"],
+        matrix,
+        STEAM_FRAME_DEFAULT_PROJECTION,
+        w,
+        h,
+        cropped_16_9=False,
+        use_screenshot_fov=True,
+    )
+    assert recovered["valid"] is True
+    assert abs(recovered["x"] - point["x"]) < 1e-9
+    assert abs(recovered["y"] - point["y"]) < 1e-9
+    assert abs(recovered["z"] - point["z"]) < 1e-9
+
+
+def test_unproject_pixel_matches_normalized() -> None:
+    w, h = 200, 180
+    matrix = IDENTITY
+    hit = unproject_fov_to_world(
+        0.25,
+        0.75,
+        2.0,
+        matrix,
+        STEAM_FRAME_DEFAULT_PROJECTION,
+        w,
+        h,
+        cropped_16_9=False,
+        use_screenshot_fov=True,
+    )
+    px = unproject_fov_to_world(
+        0.25 * (w - 1),
+        0.75 * (h - 1),
+        2.0,
+        matrix,
+        STEAM_FRAME_DEFAULT_PROJECTION,
+        w,
+        h,
+        cropped_16_9=False,
+        use_screenshot_fov=True,
+        pixel=True,
+    )
+    assert abs(hit["x"] - px["x"]) < 1e-9
+    assert abs(hit["y"] - px["y"]) < 1e-9
+    assert abs(hit["z"] - px["z"]) < 1e-9
