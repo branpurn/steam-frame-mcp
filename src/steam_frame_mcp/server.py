@@ -14,8 +14,9 @@ mcp = FastMCP(
     instructions=(
         "Host-native Steam Frame spatial tools. Reads SteamVR poses, controller lasers, "
         "and overlays; captures mixed-reality FOV via IVRScreenshots (capture_fov); launches floating "
-        "X11 apps on DISPLAY=:0; drives on-demand Gamescope input; and spawns native 3D meshes via "
-        "IVRMailbox_002 SceneGraph. The Grok cursor is the agent avatar on mutating actions."
+        "X11 apps on DISPLAY=:0 with optional 3D placement; drives on-demand Gamescope input; and "
+        "spawns native 3D meshes via IVRMailbox_002 SceneGraph. The Grok cursor is the agent avatar "
+        "on mutating actions."
     ),
 )
 
@@ -44,10 +45,66 @@ def launch_floating_app(
     timeout_s: float = 8.0,
     dock_location: str = "world",
     move_cursor: bool = True,
+    position: Literal["right", "left", "above", "below"] | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    gap_m: float = 0.20,
+    relative_to: str | None = None,
+    restore_previous_window: bool = True,
 ) -> dict[str, Any]:
-    """Launch a GUI command on DISPLAY=:0 and float the new Gamescope overlay into world space."""
+    """Launch a GUI command on DISPLAY=:0 and float its Gamescope overlay into world space.
+
+    Optional position (right/left/above/below) or explicit x/y/z places the window via
+    SteamVR dashboard CDP. When floating to world, the previously visible docked window
+    is restored on the dashboard tab unless restore_previous_window is false.
+    """
     return tools.launch_floating_app(
-        command, timeout_s=timeout_s, dock_location=dock_location, move_cursor=move_cursor
+        command,
+        timeout_s=timeout_s,
+        dock_location=dock_location,
+        move_cursor=move_cursor,
+        position=position,
+        x=x,
+        y=y,
+        z=z,
+        gap_m=gap_m,
+        relative_to=relative_to,
+        restore_previous_window=restore_previous_window,
+    )
+
+
+@mcp.tool
+def move_floating_window(
+    overlay_key: str,
+    position: Literal["right", "left", "above", "below"] | None = None,
+    relative_to: str | None = None,
+    gap_m: float = 0.20,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    dx: float | None = None,
+    dy: float | None = None,
+    dz: float | None = None,
+    restore_overlay_key: str | None = None,
+) -> dict[str, Any]:
+    """Move an already-floating Gamescope window in standing space via dashboard CDP.
+
+    Explicit x/y/z overrides position. dx/dy/dz is a standing-space delta from the
+    current xfTransform. Returns the before/after transform.
+    """
+    return tools.move_floating_window(
+        overlay_key,
+        position=position,
+        relative_to=relative_to,
+        gap_m=gap_m,
+        x=x,
+        y=y,
+        z=z,
+        dx=dx,
+        dy=dy,
+        dz=dz,
+        restore_overlay_key=restore_overlay_key,
     )
 
 
