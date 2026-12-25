@@ -1,0 +1,887 @@
+"""SteamVR vrwebhelper CEF DevTools (loopback CDP) for floating Gamescope windows.
+
+When VRWebHelper.DebuggerEnabled is set, vrwebhelper listens on 127.0.0.1:8089
+and exposes systemui.html (vrwebui_dashboard). Floating window pose lives in
+React state as xfTransform; writing it through CDP is the hardware-verified
+way to place a window in standing space without SteamVR's float nudge.
+
+This module is stdlib-only (socket, urllib.request, hashlib, base64, struct).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Mapping, Sequence
+from math import sqrt
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from steam_frame_mcp.parsers import is_gamescope_window_overlay
+from steam_frame_mcp.spatial import Vec3, quat_rotate
+
+DEFAULT_PORT = 8089
+ENV_PORT = "STEAM_FRAME_VRWEBHELPER_PORT"
+LOOPBACK = "127.0.0.1"
+JSON_LIST_PATH = "/json/list"
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+OP_CONT = 0x0
+OP_TEXT = 0x1
+OP_BINARY = 0x2
+OP_CLOSE = 0x8
+OP_PING = 0x9
+OP_PONG = 0xA
+
+POSITIONS = ("right", "left", "above", "below")
+DEFAULT_GAP_M = 0.20
+# DashboardTab Gamescope windows under-report visual width via OpenVR overlay
+# width_m; keep a floor so relative left/right placement does not overlap.
+MIN_DOCKED_HORIZONTAL_SHIFT_M = 1.15
+DEFAULT_ASPECT_H_OVER_W = 9.0 / 16.0
+PLACEMENT_RETRY_S = 2.0
+PLACEMENT_POLL_S = 0.15
+
+_IDENTITY_ROTATION = {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0}
+_IDENTITY_SCALE = {"x": 1.0, "y": 1.0, "z": 1.0}
+_IDENTITY_TRANSLATION = {"x": 0.0, "y": 0.0, "z": 0.0}
+
+HINT_DEBUGGER_OFF = (
+    "vrwebhelper DevTools is not listening on 127.0.0.1:{port}. "
+    "Set VRWebHelper.DebuggerEnabled in ~/.config/openvr/config/steamvr.vrsettings "
+    "(loopback-only) and restart SteamVR."
+)
+
+# Fiber walk + MobX nudge-race fix. SetJustFloatedFromDashboard(false) and
+# switchToOverlayInternal(ref, false) MUST run before setState(xfTransform).
+# If switchToOverlayInternal runs after setState, m_NudgeReactionHandle reads
+# stale state.xfTransform and overwrites the pose with (0, +0.06, -0.06).
+_MOVE_JS = """(function(p) {
+  var rootEl = document.getElementById('root');
+  if (!rootEl) return {ok: false, error: 'no dashboard root'};
+  var fiberKey = null;
+  var keys = Object.keys(rootEl);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k.indexOf('__reactContainer$') === 0 || k.indexOf('__reactFiber$') === 0) {
+      fiberKey = k;
+      break;
+    }
+  }
+  if (!fiberKey) return {ok: false, error: 'no react fiber on dashboard root'};
+  var fiber = rootEl[fiberKey];
+  if (fiber && fiber.current) fiber = fiber.current;
+  var targetKey = p.targetKey;
+  var targetComp = null;
+  var dashInst = null;
+  var seen = [];
+  function seenHas(n) {
+    for (var s = 0; s < seen.length; s++) { if (seen[s] === n) return true; }
+    return false;
+  }
+  function walk(node) {
+    if (!node || seenHas(node)) return;
+    seen.push(node);
+    var sn = node.stateNode;
+    if (sn) {
+      if (!targetComp && sn.state && ('xfTransform' in sn.state) && sn.props && sn.props.frame &&
+          (sn.props.frame.associatedSummonOverlayKeys || []).indexOf(targetKey) !== -1) {
+        targetComp = sn;
+      }
+      if (!dashInst && typeof sn.switchToOverlayInternal === 'function') {
+        dashInst = sn;
+      }
+    }
+    walk(node.child);
+    walk(node.sibling);
+  }
+  walk(fiber);
+  if (!targetComp) return {ok: false, error: 'floating component not found'};
+  var oldXf = targetComp.state.xfTransform || {};
+  var translation = {
+    x: (oldXf.translation && oldXf.translation.x) || 0,
+    y: (oldXf.translation && oldXf.translation.y) || 0,
+    z: (oldXf.translation && oldXf.translation.z) || 0
+  };
+  if (p.delta) {
+    translation.x += p.delta.x || 0;
+    translation.y += p.delta.y || 0;
+    translation.z += p.delta.z || 0;
+  }
+  if (p.translation) {
+    translation.x = p.translation.x;
+    translation.y = p.translation.y;
+    translation.z = p.translation.z;
+  }
+  var newXf = {
+    rotation: p.rotation || oldXf.rotation || {w: 1, x: 0, y: 0, z: 0},
+    scale: oldXf.scale || {x: 1, y: 1, z: 1},
+    translation: translation
+  };
+  var docking = targetComp.props.frame.docking;
+  if (docking && typeof docking.SetJustFloatedFromDashboard === 'function') {
+    docking.SetJustFloatedFromDashboard(false);
+  }
+  if (p.refKey && dashInst && typeof dashInst.switchToOverlayInternal === 'function') {
+    dashInst.switchToOverlayInternal(p.refKey, false);
+  }
+  targetComp.setState({ xfTransform: newXf });
+  return {
+    ok: true,
+    old_xf: oldXf,
+    new_xf: newXf,
+    restored_overlay_key: p.refKey || null
+  };
+})"""
+
+_SWITCH_JS = """(function(p) {
+  var rootEl = document.getElementById('root');
+  if (!rootEl) return {ok: false, error: 'no dashboard root'};
+  var fiberKey = null;
+  var keys = Object.keys(rootEl);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k.indexOf('__reactContainer$') === 0 || k.indexOf('__reactFiber$') === 0) {
+      fiberKey = k;
+      break;
+    }
+  }
+  if (!fiberKey) return {ok: false, error: 'no react fiber on dashboard root'};
+  var fiber = rootEl[fiberKey];
+  if (fiber && fiber.current) fiber = fiber.current;
+  var dashInst = null;
+  var seen = [];
+  function seenHas(n) {
+    for (var s = 0; s < seen.length; s++) { if (seen[s] === n) return true; }
+    return false;
+  }
+  function walk(node) {
+    if (!node || seenHas(node)) return;
+    seen.push(node);
+    var sn = node.stateNode;
+    if (sn && typeof sn.switchToOverlayInternal === 'function') {
+      dashInst = sn;
+      return;
+    }
+    walk(node.child);
+    walk(node.sibling);
+  }
+  walk(fiber);
+  if (!dashInst) return {ok: false, error: 'dashboard instance not found'};
+  dashInst.switchToOverlayInternal(p.overlayKey, false);
+  return {ok: true, overlay_key: p.overlayKey};
+})"""
+
+
+def steamvr_vrsettings_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg) / "openvr" / "config" / "steamvr.vrsettings"
+    return Path.home() / ".config" / "openvr" / "config" / "steamvr.vrsettings"
+
+
+def _debugger_port_from_vrsettings(path: Path | None = None) -> int | None:
+    settings_path = path or steamvr_vrsettings_path()
+    try:
+        raw = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    helper = raw.get("VRWebHelper")
+    if not isinstance(helper, dict):
+        return None
+    port = helper.get("DebuggerPort")
+    try:
+        value = int(port)
+    except (TypeError, ValueError):
+        return None
+    if 1 <= value <= 65535:
+        return value
+    return None
+
+
+def resolve_vrwebhelper_port(port: int | None = None) -> int:
+    """Explicit port > STEAM_FRAME_VRWEBHELPER_PORT > vrsettings > 8089."""
+    if port is not None:
+        return int(port)
+    env = os.environ.get(ENV_PORT)
+    if env is not None and str(env).strip() != "":
+        try:
+            return int(env)
+        except ValueError:
+            pass
+    from_settings = _debugger_port_from_vrsettings()
+    if from_settings is not None:
+        return from_settings
+    return DEFAULT_PORT
+
+
+def debugger_unavailable_hint(port: int) -> str:
+    return HINT_DEBUGGER_OFF.format(port=int(port))
+
+
+def _vec3(value: Mapping[str, Any] | Sequence[Any] | None) -> dict[str, float] | None:
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        return {
+            "x": float(value.get("x", 0.0)),
+            "y": float(value.get("y", 0.0)),
+            "z": float(value.get("z", 0.0)),
+        }
+    if isinstance(value, Sequence) and len(value) >= 3:
+        return {"x": float(value[0]), "y": float(value[1]), "z": float(value[2])}
+    raise TypeError("translation/delta must be a mapping or a 3-sequence")
+
+
+def _quat(value: Mapping[str, Any] | Sequence[Any] | None) -> dict[str, float] | None:
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        return {
+            "w": float(value.get("w", 1.0)),
+            "x": float(value.get("x", 0.0)),
+            "y": float(value.get("y", 0.0)),
+            "z": float(value.get("z", 0.0)),
+        }
+    if isinstance(value, Sequence) and len(value) >= 4:
+        return {
+            "w": float(value[0]),
+            "x": float(value[1]),
+            "y": float(value[2]),
+            "z": float(value[3]),
+        }
+    raise TypeError("rotation must be a mapping or a 4-sequence {w,x,y,z}")
+
+
+def normalize_position(position: str | None) -> str | None:
+    if position is None or str(position).strip() == "":
+        return None
+    value = str(position).strip().lower()
+    if value not in POSITIONS:
+        raise ValueError(f"position must be one of {', '.join(POSITIONS)}")
+    return value
+
+
+def is_docked_desktop_overlay(overlay: Mapping[str, Any] | None) -> bool:
+    if not overlay:
+        return False
+    ttype = str(overlay.get("transform_type") or "")
+    if ttype == "DashboardTab":
+        return True
+    flags = overlay.get("flags")
+    try:
+        return bool(int(flags) & 0x8000)
+    except (TypeError, ValueError):
+        return False
+
+
+def overlay_axis_scale(pose: Mapping[str, Any] | None) -> float:
+    """Length of the pose matrix X axis; 1.0 when orthonormal / missing."""
+    if not pose:
+        return 1.0
+    matrix = pose.get("matrix")
+    if isinstance(matrix, list) and len(matrix) >= 3:
+        try:
+            rx = float(matrix[0][0])
+            ry = float(matrix[1][0])
+            rz = float(matrix[2][0])
+        except (TypeError, ValueError, IndexError):
+            return 1.0
+        length = sqrt(rx * rx + ry * ry + rz * rz)
+        return length if length > 1e-4 else 1.0
+    return 1.0
+
+
+def effective_overlay_width_m(overlay: Mapping[str, Any] | None) -> float:
+    if not overlay:
+        return 1.0
+    try:
+        width = float(overlay.get("width_m") or 0.0)
+    except (TypeError, ValueError):
+        width = 0.0
+    scale = overlay_axis_scale(overlay.get("pose") if isinstance(overlay.get("pose"), dict) else None)
+    effective = width * scale if width > 0.0 else 0.0
+    return effective if effective > 1e-4 else 1.0
+
+
+def overlay_local_axes(pose: Mapping[str, Any] | None) -> tuple[Vec3, Vec3]:
+    orientation = None
+    if pose:
+        orientation = pose.get("orientation")
+    right = quat_rotate(orientation, Vec3(1.0, 0.0, 0.0))
+    up = quat_rotate(orientation, Vec3(0.0, 1.0, 0.0))
+    return right, up
+
+
+def overlay_translation(overlay: Mapping[str, Any] | None) -> dict[str, float]:
+    pose = overlay.get("pose") if isinstance(overlay, Mapping) else None
+    pos = pose.get("position") if isinstance(pose, dict) else None
+    if isinstance(pos, dict):
+        return {
+            "x": float(pos.get("x", 0.0)),
+            "y": float(pos.get("y", 1.4)),
+            "z": float(pos.get("z", -1.0)),
+        }
+    return dict(_IDENTITY_TRANSLATION)
+
+
+def overlay_rotation(overlay: Mapping[str, Any] | None) -> dict[str, float]:
+    pose = overlay.get("pose") if isinstance(overlay, Mapping) else None
+    ori = pose.get("orientation") if isinstance(pose, dict) else None
+    parsed = _quat(ori) if ori is not None else None
+    return parsed or dict(_IDENTITY_ROTATION)
+
+
+def find_overlay(state: Mapping[str, Any] | None, overlay_key: str | None) -> dict[str, Any] | None:
+    if not overlay_key or not state:
+        return None
+    for raw in state.get("overlays") or []:
+        if isinstance(raw, dict) and str(raw.get("key") or "") == overlay_key:
+            return raw
+    return None
+
+
+def pick_visible_gamescope_overlay(
+    state: Mapping[str, Any] | None,
+    windows: Sequence[Mapping[str, Any]] | None = None,
+    relative_to: str | None = None,
+) -> dict[str, Any] | None:
+    """Currently visible Gamescope window, preferring the focused docked desktop."""
+    if relative_to:
+        found = find_overlay(state, relative_to)
+        if found is not None:
+            return found
+        return {"key": relative_to}
+
+    focused_key: str | None = None
+    for window in windows or []:
+        key = window.get("overlay_key")
+        if window.get("focused") and isinstance(key, str) and is_gamescope_window_overlay(key):
+            focused_key = key
+            break
+
+    gamescope: list[dict[str, Any]] = []
+    for raw in (state or {}).get("overlays") or []:
+        if not isinstance(raw, dict):
+            continue
+        key = str(raw.get("key") or "")
+        if not is_gamescope_window_overlay(key):
+            continue
+        if raw.get("visible", True) is False:
+            continue
+        gamescope.append(raw)
+
+    if focused_key:
+        for item in gamescope:
+            if str(item.get("key") or "") == focused_key:
+                return item
+        return {"key": focused_key}
+
+    for item in gamescope:
+        if is_docked_desktop_overlay(item):
+            return item
+    return gamescope[0] if gamescope else None
+
+
+def compute_relative_translation(
+    ref_overlay: Mapping[str, Any],
+    position: str,
+    gap_m: float = DEFAULT_GAP_M,
+) -> dict[str, float]:
+    """Standing-space translation sitting beside a reference overlay, no overlap."""
+    pos = normalize_position(position)
+    if pos is None:
+        raise ValueError("position is required")
+    origin = overlay_translation(ref_overlay)
+    right, up = overlay_local_axes(ref_overlay.get("pose") if isinstance(ref_overlay.get("pose"), dict) else None)
+    width = effective_overlay_width_m(ref_overlay)
+    gap = float(gap_m)
+    if pos in {"right", "left"}:
+        shift = width + gap
+        if is_docked_desktop_overlay(ref_overlay):
+            shift = max(shift, MIN_DOCKED_HORIZONTAL_SHIFT_M)
+        axis = right if pos == "right" else Vec3(-right.x, -right.y, -right.z)
+    else:
+        height = width * DEFAULT_ASPECT_H_OVER_W
+        shift = height + gap
+        axis = up if pos == "above" else Vec3(-up.x, -up.y, -up.z)
+    delta = axis.scale(shift)
+    return {"x": origin["x"] + delta.x, "y": origin["y"] + delta.y, "z": origin["z"] + delta.z}
+
+
+def ws_accept_key(sec_websocket_key: str) -> str:
+    digest = hashlib.sha1((sec_websocket_key + WS_GUID).encode("ascii")).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def encode_ws_frame(payload: bytes, opcode: int = OP_TEXT, *, mask: bool = True) -> bytes:
+    """RFC 6455 frame. Clients must mask; servers must not."""
+    header = bytearray()
+    header.append(0x80 | (opcode & 0x0F))
+    length = len(payload)
+    mask_bit = 0x80 if mask else 0x00
+    if length < 126:
+        header.append(mask_bit | length)
+    elif length < 65536:
+        header.append(mask_bit | 126)
+        header.extend(struct.pack("!H", length))
+    else:
+        header.append(mask_bit | 127)
+        header.extend(struct.pack("!Q", length))
+    if mask:
+        key = os.urandom(4)
+        header.extend(key)
+        masked = bytes(b ^ key[i % 4] for i, b in enumerate(payload))
+        return bytes(header) + masked
+    return bytes(header) + payload
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    chunks = bytearray()
+    while len(chunks) < n:
+        piece = sock.recv(n - len(chunks))
+        if not piece:
+            raise ConnectionError("websocket closed while reading")
+        chunks.extend(piece)
+    return bytes(chunks)
+
+
+def _decode_ws_frame(recv_exact: Any) -> tuple[int, bytes]:
+    header = recv_exact(2)
+    opcode = header[0] & 0x0F
+    masked = bool(header[1] & 0x80)
+    length = header[1] & 0x7F
+    if length == 126:
+        length = struct.unpack("!H", recv_exact(2))[0]
+    elif length == 127:
+        length = struct.unpack("!Q", recv_exact(8))[0]
+    mask_key = recv_exact(4) if masked else b""
+    payload = recv_exact(length) if length else b""
+    if masked:
+        payload = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+    return opcode, payload
+
+
+def decode_ws_frame(sock: socket.socket) -> tuple[int, bytes]:
+    return _decode_ws_frame(lambda n: _recv_exact(sock, n))
+
+
+def _loopback_ws_addr(ws_url: str) -> tuple[str, int, str]:
+    parsed = urlparse(ws_url)
+    host = parsed.hostname or LOOPBACK
+    if host not in {LOOPBACK, "localhost", "::1"}:
+        raise ValueError("vrwebhelper DevTools is loopback-only")
+    port = parsed.port or DEFAULT_PORT
+    path = parsed.path or "/"
+    if parsed.query:
+        path = path + "?" + parsed.query
+    return LOOPBACK, int(port), path
+
+
+def get_systemui_ws_url(port: int | None = None, timeout_s: float = 1.5) -> str | None:
+    resolved = resolve_vrwebhelper_port(port)
+    url = f"http://{LOOPBACK}:{resolved}{JSON_LIST_PATH}"
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except (OSError, urllib.error.URLError, TimeoutError, ValueError):
+        return None
+    try:
+        pages = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(pages, dict):
+        pages = [pages]
+    if not isinstance(pages, list):
+        return None
+
+    def ws_of(page: Any) -> str | None:
+        if not isinstance(page, dict):
+            return None
+        ws = page.get("webSocketDebuggerUrl")
+        return str(ws) if ws else None
+
+    for page in pages:
+        if isinstance(page, dict) and "systemui.html" in str(page.get("url") or ""):
+            found = ws_of(page)
+            if found:
+                return found
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        blob = str(page.get("url") or "") + " " + str(page.get("title") or "")
+        if "vrwebui_dashboard" in blob:
+            found = ws_of(page)
+            if found:
+                return found
+    return None
+
+
+class CDPClient:
+    """Minimal Chromium DevTools Protocol client over a loopback WebSocket."""
+
+    def __init__(self, ws_url: str, timeout_s: float = 3.0) -> None:
+        self.ws_url = ws_url
+        self.timeout_s = timeout_s
+        self._sock: socket.socket | None = None
+        self._buf = bytearray()
+        self._next_id = 1
+        self._connect()
+
+    def _connect(self) -> None:
+        host, port, path = _loopback_ws_addr(self.ws_url)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        sock = socket.create_connection((host, port), timeout=self.timeout_s)
+        sock.settimeout(self.timeout_s)
+        request = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            "\r\n"
+        )
+        sock.sendall(request.encode("ascii"))
+        buf = bytearray()
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                sock.close()
+                raise ConnectionError("websocket handshake closed")
+            buf.extend(chunk)
+        header, rest = bytes(buf).split(b"\r\n\r\n", 1)
+        status_line = header.split(b"\r\n", 1)[0].decode("ascii", "replace")
+        if "101" not in status_line:
+            sock.close()
+            raise ConnectionError(f"websocket handshake failed: {status_line}")
+        expected = ws_accept_key(key)
+        accept = ""
+        for line in header.decode("iso-8859-1").split("\r\n")[1:]:
+            if line.lower().startswith("sec-websocket-accept:"):
+                accept = line.split(":", 1)[1].strip()
+                break
+        if accept != expected:
+            sock.close()
+            raise ConnectionError("websocket accept mismatch")
+        self._sock = sock
+        self._buf = bytearray(rest)
+
+    def _send(self, opcode: int, payload: bytes) -> None:
+        if self._sock is None:
+            raise ConnectionError("websocket is closed")
+        self._sock.sendall(encode_ws_frame(payload, opcode, mask=True))
+
+    def _recv_exact(self, n: int) -> bytes:
+        if self._sock is None:
+            raise ConnectionError("websocket is closed")
+        while len(self._buf) < n:
+            piece = self._sock.recv(max(4096, n - len(self._buf)))
+            if not piece:
+                raise ConnectionError("websocket closed while reading")
+            self._buf.extend(piece)
+        data = bytes(self._buf[:n])
+        del self._buf[:n]
+        return data
+
+    def _recv(self) -> tuple[int, bytes]:
+        return _decode_ws_frame(self._recv_exact)
+
+    def eval_js(self, expression: str, timeout_s: float | None = None) -> Any:
+        if self._sock is None:
+            raise ConnectionError("websocket is closed")
+        if timeout_s is not None:
+            self._sock.settimeout(timeout_s)
+        msg_id = self._next_id
+        self._next_id += 1
+        payload = json.dumps(
+            {
+                "id": msg_id,
+                "method": "Runtime.evaluate",
+                "params": {"expression": expression, "returnByValue": True},
+            }
+        )
+        self._send(OP_TEXT, payload.encode("utf-8"))
+        deadline = time.monotonic() + (timeout_s if timeout_s is not None else self.timeout_s)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("cdp evaluate timed out")
+            self._sock.settimeout(remaining)
+            opcode, data = self._recv()
+            if opcode == OP_PING:
+                self._send(OP_PONG, data)
+                continue
+            if opcode == OP_PONG:
+                continue
+            if opcode == OP_CLOSE:
+                raise ConnectionError("cdp websocket closed")
+            if opcode in {OP_CONT, OP_BINARY}:
+                continue
+            if opcode != OP_TEXT:
+                continue
+            try:
+                message = json.loads(data.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(message, dict) or message.get("id") != msg_id:
+                continue
+            return _cdp_eval_value(message)
+
+    def close(self) -> None:
+        sock = self._sock
+        self._sock = None
+        if sock is None:
+            return
+        try:
+            sock.sendall(encode_ws_frame(b"", OP_CLOSE, mask=True))
+        except OSError:
+            pass
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        sock.close()
+
+    def __enter__(self) -> CDPClient:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+def _cdp_eval_value(message: Mapping[str, Any]) -> Any:
+    if message.get("error"):
+        err = message["error"]
+        if isinstance(err, dict):
+            return {"ok": False, "error": str(err.get("message") or err)}
+        return {"ok": False, "error": str(err)}
+    result = message.get("result")
+    if not isinstance(result, dict):
+        return None
+    if result.get("exceptionDetails"):
+        details = result["exceptionDetails"]
+        text = ""
+        if isinstance(details, dict):
+            text = str(details.get("text") or details.get("exception") or details)
+        return {"ok": False, "error": text or "Runtime.evaluate exception"}
+    inner = result.get("result")
+    if isinstance(inner, dict):
+        if "value" in inner:
+            return inner.get("value")
+        if inner.get("type") == "undefined":
+            return None
+    return inner
+
+
+def _unavailable_result(port: int, exc: BaseException) -> dict[str, Any]:
+    why = str(exc) or exc.__class__.__name__
+    return {
+        "ok": False,
+        "error": why,
+        "hint": debugger_unavailable_hint(port),
+        "port": port,
+    }
+
+
+def _is_unavailable_error(exc: BaseException) -> bool:
+    if isinstance(exc, (ConnectionRefusedError, TimeoutError, socket.timeout)):
+        return True
+    if isinstance(exc, ConnectionError):
+        return True
+    if isinstance(exc, OSError):
+        return True
+    return False
+
+
+def _eval_on_systemui(expression: str, port: int | None = None, timeout_s: float = 3.0) -> dict[str, Any]:
+    resolved = resolve_vrwebhelper_port(port)
+    try:
+        ws_url = get_systemui_ws_url(port=resolved, timeout_s=min(1.5, timeout_s))
+    except Exception as exc:
+        if _is_unavailable_error(exc):
+            return _unavailable_result(resolved, exc)
+        raise
+    if not ws_url:
+        return _unavailable_result(
+            resolved,
+            ConnectionRefusedError(f"no systemui.html page on {LOOPBACK}:{resolved}"),
+        )
+    try:
+        with CDPClient(ws_url, timeout_s=timeout_s) as client:
+            value = client.eval_js(expression, timeout_s=timeout_s)
+    except Exception as exc:
+        if _is_unavailable_error(exc):
+            return _unavailable_result(resolved, exc)
+        return {"ok": False, "error": str(exc), "port": resolved}
+    if isinstance(value, dict):
+        value.setdefault("ok", "error" not in value)
+        return value
+    return {"ok": False, "error": "unexpected cdp result", "result": value, "port": resolved}
+
+
+def _build_move_expression(
+    overlay_key: str,
+    *,
+    translation: Mapping[str, Any] | Sequence[Any] | None = None,
+    delta: Mapping[str, Any] | Sequence[Any] | None = None,
+    rotation: Mapping[str, Any] | Sequence[Any] | None = None,
+    restore_overlay_key: str | None = None,
+) -> str:
+    payload = {
+        "targetKey": overlay_key,
+        "refKey": restore_overlay_key or None,
+        "translation": _vec3(translation),
+        "delta": _vec3(delta),
+        "rotation": _quat(rotation),
+    }
+    return _MOVE_JS + "(" + json.dumps(payload, separators=(",", ":")) + ")"
+
+
+def move_js_nudge_order(expression: str) -> dict[str, int]:
+    """Indexes of the MobX-nudge-critical *calls* in evaluated JS. For tests."""
+    return {
+        "set_just_floated": expression.find("SetJustFloatedFromDashboard(false)"),
+        "switch_overlay": expression.find("switchToOverlayInternal(p.refKey"),
+        "set_state": expression.find("targetComp.setState"),
+    }
+
+
+def move_floating_window(
+    overlay_key: str,
+    *,
+    translation: Mapping[str, Any] | Sequence[Any] | None = None,
+    delta: Mapping[str, Any] | Sequence[Any] | None = None,
+    rotation: Mapping[str, Any] | Sequence[Any] | None = None,
+    restore_overlay_key: str | None = None,
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Set a floating Gamescope window xfTransform via systemui CDP.
+
+    Returns {ok, old_xf, new_xf, restored_overlay_key} or {ok: False, error, hint}.
+    """
+    if not overlay_key:
+        return {"ok": False, "error": "overlay_key is required"}
+    expression = _build_move_expression(
+        overlay_key,
+        translation=translation,
+        delta=delta,
+        rotation=rotation,
+        restore_overlay_key=restore_overlay_key,
+    )
+    result = _eval_on_systemui(expression, port=port)
+    if result.get("ok"):
+        result.setdefault("restored_overlay_key", restore_overlay_key)
+    return result
+
+
+def switch_dashboard_overlay(overlay_key: str, *, port: int | None = None) -> dict[str, Any]:
+    """Show a docked overlay on the dashboard tab bar via switchToOverlayInternal."""
+    if not overlay_key:
+        return {"ok": False, "error": "overlay_key is required"}
+    expression = _SWITCH_JS + "(" + json.dumps({"overlayKey": overlay_key}, separators=(",", ":")) + ")"
+    return _eval_on_systemui(expression, port=port)
+
+
+def place_floated_window(
+    overlay_key: str,
+    *,
+    translation: Mapping[str, Any] | Sequence[Any] | None = None,
+    rotation: Mapping[str, Any] | Sequence[Any] | None = None,
+    restore_overlay_key: str | None = None,
+    port: int | None = None,
+    retry_s: float = PLACEMENT_RETRY_S,
+    poll_s: float = PLACEMENT_POLL_S,
+) -> dict[str, Any]:
+    """Retry move_floating_window until the React float component mounts."""
+    last: dict[str, Any] = {"ok": False, "error": "placement not attempted"}
+    deadline = time.monotonic() + max(0.0, retry_s)
+    while True:
+        last = move_floating_window(
+            overlay_key,
+            translation=translation,
+            rotation=rotation,
+            restore_overlay_key=restore_overlay_key,
+            port=port,
+        )
+        if last.get("ok"):
+            return last
+        if last.get("hint"):
+            return last
+        error = str(last.get("error") or "")
+        if "floating component not found" not in error and "no react fiber" not in error:
+            return last
+        if time.monotonic() >= deadline:
+            return last
+        time.sleep(poll_s)
+
+
+def resolve_placement_pose(
+    *,
+    state: Mapping[str, Any] | None,
+    position: str | None = None,
+    relative_to: str | None = None,
+    gap_m: float = DEFAULT_GAP_M,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    dx: float | None = None,
+    dy: float | None = None,
+    dz: float | None = None,
+    windows: Sequence[Mapping[str, Any]] | None = None,
+    default_ref: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve MCP placement args into CDP translation/delta/rotation + restore key."""
+    explicit = x is not None and y is not None and z is not None
+    pos = normalize_position(position)
+    ref = None
+    if relative_to:
+        ref = find_overlay(state, relative_to) or {"key": relative_to}
+    elif default_ref is not None:
+        ref = dict(default_ref)
+    elif pos or not explicit:
+        ref = pick_visible_gamescope_overlay(state, windows)
+    restore_key = None
+    if isinstance(ref, dict):
+        key = ref.get("key")
+        restore_key = str(key) if key else None
+
+    out: dict[str, Any] = {
+        "relative_to": restore_key,
+        "translation": None,
+        "delta": None,
+        "rotation": None,
+    }
+    if explicit:
+        out["translation"] = {"x": float(x), "y": float(y), "z": float(z)}
+        if ref is not None:
+            out["rotation"] = overlay_rotation(ref)
+        return out
+    if pos:
+        if ref is None:
+            raise ValueError("relative_to overlay not found for position placement")
+        out["translation"] = compute_relative_translation(ref, pos, gap_m=gap_m)
+        out["rotation"] = overlay_rotation(ref)
+        out["position"] = pos
+        return out
+    if dx is not None or dy is not None or dz is not None:
+        out["delta"] = {
+            "x": float(dx or 0.0),
+            "y": float(dy or 0.0),
+            "z": float(dz or 0.0),
+        }
+        return out
+    if ref is not None:
+        out["rotation"] = overlay_rotation(ref)
+    return out

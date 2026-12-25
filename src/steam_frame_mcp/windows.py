@@ -11,6 +11,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
+from steam_frame_mcp.dashboard_cdp import (
+    DEFAULT_GAP_M,
+    normalize_position,
+    overlay_rotation,
+    pick_visible_gamescope_overlay,
+    place_floated_window,
+    resolve_placement_pose,
+)
 from steam_frame_mcp.parsers import (
     GamescopeWindow,
     OverlayInfo,
@@ -42,6 +50,9 @@ class LaunchResult:
     dock_location: str = DOCK_WORLD
     docked: bool = False
     notes: list[str] = field(default_factory=list)
+    previous_overlay_key: str | None = None
+    placement: dict[str, Any] | None = None
+    placement_warning: str | None = None
 
 
 def live_overlays() -> list[OverlayInfo]:
@@ -259,15 +270,31 @@ def _snapshot_window_overlay_keys(windows: Sequence[dict[str, Any]]) -> set[str]
     return keys
 
 
+def _spatial_state() -> dict[str, Any]:
+    try:
+        state = DaemonClient().call("get_spatial_state")
+    except DaemonError:
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
 def launch_floating_app(
     command: Sequence[str],
     timeout_s: float = 8.0,
     poll_interval_s: float = 0.25,
     dock_location: str = DOCK_WORLD,
+    position: str | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    gap_m: float = DEFAULT_GAP_M,
+    relative_to: str | None = None,
+    restore_previous_window: bool = True,
 ) -> LaunchResult:
     if not command:
         raise ValueError("command is required")
     loc = normalize_dock_location(dock_location)
+    pos = normalize_position(position)
     argv = resolve_launch_command(command)
     env = os.environ.copy()
     env["DISPLAY"] = ":0"
@@ -275,6 +302,10 @@ def launch_floating_app(
     before_windows = list_windows()
     before_ids = {item["window_id"] for item in before_windows}
     before_keys = _snapshot_window_overlay_keys(before_windows)
+    before_state = _spatial_state()
+    reference = pick_visible_gamescope_overlay(
+        before_state, before_windows, relative_to=relative_to
+    )
     proc = subprocess.Popen(  # noqa: S603
         argv,
         env=env,
@@ -283,7 +314,15 @@ def launch_floating_app(
         start_new_session=True,
     )
     TRACKED_PIDS[proc.pid] = {"command": argv, "window_id": None}
-    result = LaunchResult(pid=proc.pid, command=argv, dock_location=loc)
+    previous_key = None
+    if isinstance(reference, dict) and reference.get("key"):
+        previous_key = str(reference["key"])
+    result = LaunchResult(
+        pid=proc.pid,
+        command=argv,
+        dock_location=loc,
+        previous_overlay_key=previous_key,
+    )
     if argv != list(command):
         result.notes.append("resolved via flatpak")
     deadline = time.time() + timeout_s
@@ -343,9 +382,82 @@ def launch_floating_app(
         result.docked = bool(dock.get("docked"))
         if not dock.get("ok"):
             result.notes.append(str(dock.get("error") or "dock overlay failed"))
+        elif loc == DOCK_WORLD:
+            _apply_world_placement(
+                result,
+                reference=reference,
+                position=pos,
+                x=x,
+                y=y,
+                z=z,
+                gap_m=gap_m,
+                relative_to=relative_to,
+                restore_previous_window=restore_previous_window,
+                state=before_state,
+                windows=before_windows,
+            )
     elif loc == DOCK_DASHBOARD:
         result.notes.append("left in dashboard")
     return result
+
+
+def _apply_world_placement(
+    result: LaunchResult,
+    *,
+    reference: dict[str, Any] | None,
+    position: str | None,
+    x: float | None,
+    y: float | None,
+    z: float | None,
+    gap_m: float,
+    relative_to: str | None,
+    restore_previous_window: bool,
+    state: dict[str, Any],
+    windows: Sequence[dict[str, Any]],
+) -> None:
+    overlay_key = result.overlay_key
+    if not overlay_key:
+        return
+    restore_key = None
+    if restore_previous_window:
+        restore_key = result.previous_overlay_key
+        if restore_key == overlay_key:
+            restore_key = None
+    try:
+        pose = resolve_placement_pose(
+            state=state,
+            position=position,
+            relative_to=relative_to,
+            gap_m=gap_m,
+            x=x,
+            y=y,
+            z=z,
+            windows=windows,
+            default_ref=reference,
+        )
+    except ValueError as exc:
+        result.placement_warning = str(exc)
+        result.notes.append(str(exc))
+        return
+    translation = pose.get("translation")
+    rotation = pose.get("rotation")
+    if rotation is None and reference is not None:
+        rotation = overlay_rotation(reference)
+    placed = place_floated_window(
+        overlay_key,
+        translation=translation,
+        rotation=rotation,
+        restore_overlay_key=restore_key,
+    )
+    result.placement = placed
+    if placed.get("ok"):
+        restored = placed.get("restored_overlay_key")
+        if restored:
+            result.notes.append(f"restored dashboard overlay {restored}")
+        return
+    warning = str(placed.get("hint") or placed.get("error") or "cdp placement unavailable")
+    result.placement_warning = warning
+    result.notes.append(warning)
 
 
 def close_window(
