@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace sf {
@@ -56,6 +57,33 @@ std::string normalize_hex_color(std::string s) {
 }  // namespace
 
 bool is_scenegraph_overlay_key(const std::string& key) { return key == kSceneGraphOverlayKey; }
+
+bool parse_model_anchor(const std::string& raw, std::string* out, std::string* error) {
+  std::string a = raw;
+  for (char& c : a) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  if (a.empty()) a = kAnchorWorld;
+  if (a == "head") a = kAnchorHmd;
+  if (a == kAnchorWorld || a == kAnchorHmd || a == kAnchorHmdLazy || a == kAnchorLeftController ||
+      a == kAnchorRightController) {
+    if (out) *out = a;
+    return true;
+  }
+  if (error) {
+    *error =
+        "anchor must be one of world, hmd, hmd_lazy, left_controller, right_controller";
+  }
+  return false;
+}
+
+bool elastic_head_transform_enabled() {
+  const char* env = std::getenv("SF_ELASTIC_HEAD_TRANSFORM");
+  if (!env || !*env) return true;
+  if (env[0] == '0' && env[1] == '\0') return false;
+  if (env[0] == 'f' || env[0] == 'F' || env[0] == 'n' || env[0] == 'N') return false;
+  return true;
+}
 
 int MockMailbox::RegisterMailbox(const char* name, uint64_t* handleOut, char* resolvedNameOut,
                                  uint32_t len) {
@@ -232,6 +260,10 @@ ModelSpawnSpec SceneGraphManager::parse_spawn(const Json& params, bool for_updat
     spec.helper = params.at("helper").as_bool(false);
     spec.has_helper = true;
   }
+  if (params.has("anchor") && params.at("anchor").is_string()) {
+    spec.anchor = params.at("anchor").as_string();
+    spec.has_anchor = true;
+  }
   if (params.has("physics")) {
     spec.physics = params.at("physics").as_bool(false);
     spec.has_physics = true;
@@ -264,11 +296,18 @@ Json SceneGraphManager::model_json(const Model3D& model) const {
   Json o = Json::object();
   o.set("id", Json(model.id));
   o.set("source", Json(model.source));
+  o.set("anchor", Json(model.anchor.empty() ? kAnchorWorld : model.anchor));
   o.set("x", jnum(model.position.x));
   o.set("y", jnum(model.position.y));
   o.set("z", jnum(model.position.z));
   o.set("scale", vec3_array(model.scale));
   o.set("rotation", quat_array(model.rotation));
+  if (model.world_pose_valid && !anchor_is_world(model.anchor)) {
+    o.set("world_x", jnum(model.world_position.x));
+    o.set("world_y", jnum(model.world_position.y));
+    o.set("world_z", jnum(model.world_position.z));
+    o.set("world_rotation", quat_array(model.world_rotation));
+  }
   o.set("solid", Json(model.solid));
   o.set("opacity", jnum(model.opacity));
   o.set("wireframe", Json(model.wireframe));
@@ -320,20 +359,66 @@ Json SceneGraphManager::rendermodel_node(const Model3D& model) const {
   return node;
 }
 
+bool SceneGraphManager::model_uses_elastic(const Model3D& model) const {
+  return model.anchor == kAnchorHmdLazy && elastic_head_transform_enabled() &&
+         model.grabbed_by.empty() && !model.ray_grabbed;
+}
+
+bool SceneGraphManager::model_uses_parent_path(const Model3D& model) const {
+  if (anchor_is_world(model.anchor) || !model.grabbed_by.empty() || model.ray_grabbed) return false;
+  if (model.anchor == kAnchorHmdLazy) return model_uses_elastic(model);
+  return parent_path_for_anchor(model.anchor) != nullptr;
+}
+
+void SceneGraphManager::ensure_elastic_sgid(Model3D* model) {
+  if (!model) return;
+  if (model_uses_elastic(*model)) {
+    if (model->elastic_sgid == 0) model->elastic_sgid = next_sgid_++;
+  } else if (model->elastic_sgid != 0) {
+    pending_retired_.push_back(model->elastic_sgid);
+    model->elastic_sgid = 0;
+  }
+}
+
 Json SceneGraphManager::transform_node(const Model3D& model) const {
+  const bool parent_path = model_uses_parent_path(model);
+  const bool elastic = model_uses_elastic(model);
+  const bool publish_world = !parent_path && !anchor_is_world(model.anchor) && model.world_pose_valid;
+  const Vec3 translation = publish_world ? model.world_position : model.position;
+  const Quat rotation = publish_world ? model.world_rotation : model.rotation;
+
   Json props = Json::object();
   props.set("sgid", Json(model.transform_sgid));
-  props.set("translation", vec3_array(model.position));
-  props.set("rotation", quat_array(model.rotation));
+  props.set("translation", vec3_array(translation));
+  props.set("rotation", quat_array(rotation));
   props.set("scale", vec3_array(model.scale));
-  props.set("parent-origin", Json("Standing"));
+  if (parent_path && !elastic) {
+    const char* path = parent_path_for_anchor(model.anchor);
+    if (path) props.set("parent-path", Json(path));
+  } else if (!elastic) {
+    props.set("parent-origin", Json("Standing"));
+  }
   Json children = Json::array();
   children.push(rendermodel_node(model));
   Json node = Json::object();
   node.set("type", Json("transform"));
   node.set("properties", std::move(props));
   node.set("children", std::move(children));
-  return node;
+  if (!elastic) return node;
+
+  Json eprops = Json::object();
+  eprops.set("sgid", Json(model.elastic_sgid ? model.elastic_sgid : model.transform_sgid));
+  eprops.set("parent-path", Json(kParentPathHead));
+  eprops.set("lock-to-horizon", Json(true));
+  eprops.set("start-angle", jnum(kElasticStartAngleDeg));
+  eprops.set("stop-angle", jnum(kElasticStopAngleDeg));
+  Json echildren = Json::array();
+  echildren.push(std::move(node));
+  Json elastic_node = Json::object();
+  elastic_node.set("type", Json("elasticheadtransform"));
+  elastic_node.set("properties", std::move(eprops));
+  elastic_node.set("children", std::move(echildren));
+  return elastic_node;
 }
 
 Json SceneGraphManager::build_payload(const std::vector<int>& retired) const {
@@ -398,6 +483,7 @@ bool SceneGraphManager::ensure_ready(std::string* error) {
 
 bool SceneGraphManager::publish(std::string* error) {
   if (!ensure_ready(error)) return false;
+  for (auto& model : models_) ensure_elastic_sgid(&model);
   last_retired_ = pending_retired_;
   Json payload = build_payload(pending_retired_);
   last_payload_ = payload.dump();
@@ -416,8 +502,116 @@ bool SceneGraphManager::publish(std::string* error) {
 }
 
 void SceneGraphManager::retire_model_sgids(const Model3D& model) {
+  if (model.elastic_sgid) pending_retired_.push_back(model.elastic_sgid);
   if (model.transform_sgid) pending_retired_.push_back(model.transform_sgid);
   if (model.rendermodel_sgid) pending_retired_.push_back(model.rendermodel_sgid);
+}
+
+namespace {
+
+PoseSample pose_from_mat(const Mat34& m, bool valid) {
+  PoseSample s;
+  s.valid = valid;
+  s.matrix = m;
+  s.position = mat_translation(m);
+  s.orientation = mat_to_quat(m);
+  return s;
+}
+
+PoseSample parent_pose_for_anchor(const std::string& anchor, const PoseSample& hmd,
+                                  const PoseSample& left, const PoseSample& right) {
+  if (anchor == kAnchorHmd || anchor == kAnchorHmdLazy) return hmd;
+  if (anchor == kAnchorLeftController) return left;
+  if (anchor == kAnchorRightController) return right;
+  PoseSample world;
+  world.valid = true;
+  world.matrix = identity_at({0.f, 0.f, 0.f});
+  world.orientation = {};
+  return world;
+}
+
+void step_lazy_head(LazyHeadState* lazy, const PoseSample& hmd, float dt) {
+  if (!lazy || !hmd.valid) return;
+  const float yaw = yaw_from_forward(hmd_forward(hmd.matrix));
+  const Vec3 pos = hmd.position;
+  if (!lazy->initialized) {
+    lazy->initialized = true;
+    lazy->yaw = yaw;
+    lazy->origin = pos;
+    return;
+  }
+  const float dyaw = std::fabs(angle_diff_rad(yaw, lazy->yaw));
+  const float start = kElasticStartAngleDeg * kDegToRad;
+  const float stop = kElasticStopAngleDeg * kDegToRad;
+  const float a = 1.f - std::exp(-std::max(dt, 0.f) / std::max(kLazyHeadTauS, 1e-4f));
+  if (dyaw >= start) {
+    lazy->yaw = lerp_angle_rad(lazy->yaw, yaw, a);
+  } else if (dyaw > stop) {
+    const float t = (dyaw - stop) / std::max(start - stop, 1e-4f);
+    lazy->yaw = lerp_angle_rad(lazy->yaw, yaw, a * clampf(t, 0.f, 1.f));
+  }
+  const Vec3 d = pos - lazy->origin;
+  const float dxz = std::sqrt(d.x * d.x + d.z * d.z);
+  if (dxz > kLazyPosDeadzoneM) {
+    lazy->origin.x = lerpf(lazy->origin.x, pos.x, a);
+    lazy->origin.z = lerpf(lazy->origin.z, pos.z, a);
+  }
+  lazy->origin.y = pos.y;
+}
+
+}  // namespace
+
+void SceneGraphManager::resolve_anchor_world_poses(const PoseSample& hmd, const PoseSample& left,
+                                                   const PoseSample& right, float dt) {
+  for (auto& model : models_) {
+    if (anchor_is_world(model.anchor) || !model.grabbed_by.empty() || model.ray_grabbed) {
+      model.world_position = model.position;
+      model.world_rotation = model.rotation;
+      model.world_pose_valid = true;
+      continue;
+    }
+    PoseSample parent = parent_pose_for_anchor(model.anchor, hmd, left, right);
+    if (model.anchor == kAnchorHmdLazy) {
+      step_lazy_head(&model.lazy, hmd, dt);
+      if (model.lazy.initialized) {
+        parent = pose_from_mat(yaw_horizon_mat(model.lazy.origin, model.lazy.yaw), true);
+      }
+    }
+    if (!parent.valid) {
+      model.world_pose_valid = false;
+      continue;
+    }
+    const Mat34 local = quat_to_mat(model.rotation, model.position);
+    const Mat34 world = mat_mul(parent.matrix, local);
+    model.world_position = mat_translation(world);
+    model.world_rotation = mat_to_quat(world);
+    model.world_pose_valid = true;
+  }
+}
+
+bool SceneGraphManager::detach_model_to_world(Model3D* model) {
+  if (!model || anchor_is_world(model->anchor)) return false;
+  if (model->world_pose_valid) {
+    model->position = model->world_position;
+    model->rotation = model->world_rotation;
+  }
+  model->anchor = kAnchorWorld;
+  model->lazy = LazyHeadState{};
+  if (model->elastic_sgid) {
+    pending_retired_.push_back(model->elastic_sgid);
+    model->elastic_sgid = 0;
+  }
+  model->world_position = model->position;
+  model->world_rotation = model->rotation;
+  model->world_pose_valid = true;
+  return true;
+}
+
+bool SceneGraphManager::has_anchored_models() const {
+  for (const auto& m : models_) {
+    if (!m.helper && !anchor_is_world(m.anchor)) return true;
+  }
+  return false;
 }
 
 Json SceneGraphManager::spawn_3d_model(const ModelSpawnSpec& spec) {
@@ -444,7 +638,18 @@ Json SceneGraphManager::spawn_3d_model(const ModelSpawnSpec& spec) {
     model.rendermodel_sgid = next_sgid_++;
   }
   if (!spec.source.empty()) model.source = spec.source;
-  if (spec.has_position || !existing) model.position = spec.position;
+  if (spec.has_anchor || !existing) {
+    std::string anchor_err;
+    if (!parse_model_anchor(spec.anchor, &model.anchor, &anchor_err)) {
+      r.set("ok", Json(false));
+      r.set("error", Json(anchor_err));
+      return r;
+    }
+  }
+  const bool use_hud_default = !spec.has_position && !existing && !anchor_is_world(model.anchor);
+  if (spec.has_position || !existing) {
+    model.position = use_hud_default ? default_offset_for_anchor(model.anchor) : spec.position;
+  }
   if (spec.has_scale || !existing) model.scale = spec.scale;
   if (spec.has_rotation || !existing) model.rotation = spec.rotation;
   if (spec.has_color) model.color = spec.color;
@@ -453,6 +658,11 @@ Json SceneGraphManager::spawn_3d_model(const ModelSpawnSpec& spec) {
   if (spec.has_wireframe || !existing) model.wireframe = spec.wireframe;
   if (spec.has_helper || !existing) model.helper = spec.helper;
   if (spec.has_physics || !existing) model.physics = spec.physics;
+  if (model.physics && !anchor_is_world(model.anchor)) {
+    r.set("ok", Json(false));
+    r.set("error", Json("physics is only supported for world-anchored models"));
+    return r;
+  }
   if (spec.has_mass || !existing) model.mass = spec.mass;
   if (spec.has_restitution || !existing) model.restitution = spec.restitution;
   if (spec.has_friction || !existing) model.friction = spec.friction;
@@ -471,11 +681,19 @@ Json SceneGraphManager::spawn_3d_model(const ModelSpawnSpec& spec) {
     compute_model_collider(model.source, model.scale, &model.half_extents, &model.bottom_offset_y);
     model.has_bounds = true;
   }
+  if (anchor_is_world(model.anchor)) {
+    model.world_position = model.position;
+    model.world_rotation = model.rotation;
+    model.world_pose_valid = true;
+    model.lazy = LazyHeadState{};
+  }
 
   if (existing) {
     *existing = model;
+    ensure_elastic_sgid(existing);
   } else {
     models_.push_back(model);
+    ensure_elastic_sgid(&models_.back());
   }
 
   std::string err;
@@ -493,7 +711,10 @@ Json SceneGraphManager::spawn_3d_model(const Json& params) {
   ModelSpawnSpec spec = parse_spawn(params, false);
   if (!params.has("x") && !params.has("y") && !params.has("z") &&
       !params.at("position").is_object()) {
-    spec.has_position = true;  // defaults
+    std::string anchor = kAnchorWorld;
+    parse_model_anchor(spec.has_anchor ? spec.anchor : kAnchorWorld, &anchor, nullptr);
+    // World keeps the standing-space default; device anchors use HUD/controller offsets.
+    spec.has_position = anchor_is_world(anchor);
   }
   if (!params.has("scale")) spec.has_scale = true;
   if (!spec.has_rotation) spec.has_rotation = true;
@@ -520,6 +741,7 @@ Json SceneGraphManager::update_3d_model(const Json& params) {
   if (!spec.has_position) spec.position = existing->position;
   if (!spec.has_scale) spec.scale = existing->scale;
   if (!spec.has_rotation) spec.rotation = existing->rotation;
+  if (!spec.has_anchor) spec.anchor = existing->anchor;
   if (!spec.has_color) spec.color = existing->color;
   if (!spec.has_solid) spec.solid = existing->solid;
   if (!spec.has_opacity) spec.opacity = existing->opacity;
@@ -531,6 +753,7 @@ Json SceneGraphManager::update_3d_model(const Json& params) {
   if (!spec.has_friction) spec.friction = existing->friction;
   if (!spec.has_velocity) spec.velocity = existing->velocity;
   spec.has_helper = true;
+  spec.has_anchor = true;
   spec.has_physics = true;
   spec.has_mass = true;
   spec.has_restitution = true;

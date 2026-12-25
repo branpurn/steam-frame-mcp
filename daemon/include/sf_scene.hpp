@@ -81,6 +81,8 @@ class Scene {
   void tick_bubbles(float dt, const std::chrono::steady_clock::time_point& now,
                     const PoseSample& hmd);
   bool present_overlay(const std::string& key, const Mat34& transform, float alpha, bool visible);
+  bool present_overlay_hmd_relative(const std::string& key, const Mat34& local, float alpha,
+                                    bool visible);
   bool present_overlay_width(const std::string& key, float width_m);
   void forget_overlay_present(const std::string& key);
   bool overlay_is_shown(const std::string& key) const;
@@ -115,6 +117,10 @@ class Scene {
   void tick_outline(float dt, const std::vector<ControllerSample>& controllers);
   void tick_ray_drag(float dt, const std::vector<ControllerSample>& controllers);
   void tick_physics(float dt, const std::vector<ControllerSample>& controllers);
+  void tick_anchored_models(float dt, const PoseSample& hmd,
+                            const std::vector<ControllerSample>& controllers);
+  PoseSample controller_pose(const std::vector<ControllerSample>& controllers,
+                             const std::string& role) const;
   void sync_grip_gestures(const std::vector<ControllerSample>& controllers);
   void ensure_cursor_for_bubbles(const PoseSample& hmd);
   bool cursor_is_ray_held() const;
@@ -199,6 +205,7 @@ class Scene {
     float width_m = -1.f;
     int visible = -1;
     bool have_transform = false;
+    int tracked_relative = 0;  // 0 unknown, 1 device-relative, 2 absolute
   };
   std::map<std::string, OverlayPresentCache> overlay_present_;
 };

@@ -36,7 +36,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ## Key Capabilities
 
-- **Floating Wayland/X11 Windows:** Launch any GUI binary on `DISPLAY=:0` and automatically float its `gamescope.gamescope-0.window.<id>` overlay into world space (`dock_location="world"`, or `"dashboard"` to leave docked). Optional `position` (`right`/`left`/`above`/`below`) or explicit standing-space `x,y,z` places the floated window via SteamVR's loopback `vrwebhelper` DevTools (`127.0.0.1:8089`) and restores the previously docked desktop on the dashboard tab. Inspect `GAMESCOPE_FOCUSABLE_WINDOWS`, capture the Gamescope screen, and close windows cleanly.
+- **Floating Wayland/X11 Windows:** Launch any GUI binary on `DISPLAY=:0` and automatically float its `gamescope.gamescope-0.window.<id>` overlay into world space (`dock_location="world"`, or `"dashboard"` to leave docked). Optional `position` (`right`/`left`/`above`/`below`) or explicit standing-space `x,y,z` places the floated window via SteamVR's loopback `vrwebhelper` DevTools (`127.0.0.1:8089`) and restores the previously docked desktop on the dashboard tab. `follow="hmd"` / `"hmd_lazy"` welds a floated window to the headset (vrwebui_dashboard has no native HMD dock; the window is floated to world first, then `xfTransform` is written at ~25 Hz). Inspect `GAMESCOPE_FOCUSABLE_WINDOWS`, capture the Gamescope screen, and close windows cleanly.
 - **Mixed-Reality FOV, Aligned 85° Laser Ray & Metric Depth (`capture_fov`):**
   - Primary capture uses SteamVR's `IVRScreenshots` (~220 ms), falling back to a visible `system.HeadsetView` or V4L2 (`/dev/video99`).
   - Projects the controller's live `/user/hand/{left,right}/pose/tip` pointer ray into the screenshot using SteamVR's symmetric **85° screenshot FOV** so the annotated ray aligns with the OEM pointer. Raw frames remain completely unannotated when `annotate_laser=false`.
@@ -48,6 +48,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 - **30–60 Hz Rigid-Body Physics & Grab-and-Throw:**
   - Cached Chaperone bounds, delta-only SceneGraph publishing, and stationary-controller sleep preservation eliminate idle compositor spam.
   - Squeeze **grip** or **trigger** near any physics-enabled model to grab it, carry it smoothly with the controller pose, and release to throw it with smoothed controller velocity and haptic feedback on grab/release.
+  - HMD/controller-anchored models (`anchor="hmd"` / `"hmd_lazy"` / `"left_controller"` / `"right_controller"`) are parented in the SceneGraph (`parent-path`) so `vrcompositor` tracks them at display rate. Grabbing one detaches it to `anchor="world"` at its current world pose. Physics is rejected on non-world anchors.
 - **Tabletop Surfaces (Manual + Passive Resting Detection):**
   - Explicit `mark_surface` registers a persisted horizontal tabletop surface with optional wireframe outline and 4 draggable corner handles.
   - Passive resting-controller detection silently registers temporary, session-only surfaces (never written to disk, capped automatically) with no unrequested visual clutter.
@@ -72,8 +73,8 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | Tool | Description |
 | --- | --- |
 | `list_windows` | List `GAMESCOPE_FOCUSABLE_WINDOWS` matched to Gamescope SteamVR overlay keys. |
-| `launch_floating_app` | Launch a GUI command on `DISPLAY=:0` and float its overlay into `world` (default) or `dashboard`. Optional `position` / `x,y,z` place it in standing space; `restore_previous_window` (default true) brings the prior docked desktop back on the dashboard tab. |
-| `move_floating_window` | Move an already-floating Gamescope window via dashboard CDP (`position`, explicit `x,y,z`, or delta `dx,dy,dz`). Returns the before/after `xfTransform`. |
+| `launch_floating_app` | Launch a GUI command on `DISPLAY=:0` and float its overlay into `world` (default) or `dashboard`. Optional `position` / `x,y,z` place it in standing space; `restore_previous_window` (default true) brings the prior docked desktop back on the dashboard tab. `follow="hmd"` / `"hmd_lazy"` plus optional `offset_x/y/z` (default 1.2 m ahead, slightly below eye level) pins it to the headset. |
+| `move_floating_window` | Move an already-floating Gamescope window via dashboard CDP (`position`, explicit `x,y,z`, or delta `dx,dy,dz`). `follow="hmd"` / `"hmd_lazy"` starts a 25 Hz HMD weld; `follow="world"` stops it. Returns the before/after `xfTransform`. |
 | `close_window` | Close a tracked window by `pid` or X11 `window_id` via `WM_DELETE_WINDOW` / `SIGTERM`. |
 
 3D placement talks to SteamVR's loopback-only `vrwebhelper` CEF DevTools (`127.0.0.1:8089`, override with `STEAM_FRAME_VRWEBHELPER_PORT` or `VRWebHelper.DebuggerPort`). Enable `VRWebHelper.DebuggerEnabled` in `~/.config/openvr/config/steamvr.vrsettings`. If port 8089 is closed, launch still succeeds and returns `placement_warning`.
@@ -96,7 +97,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 ### 3D Models, Callouts & Physics
 | Tool | Description |
 | --- | --- |
-| `spawn_3d_model` | Spawn a native SceneGraph mesh (stock rendermodel, `.obj`, or `.glb`/`.gltf`/`.stl`) with optional `tint`/`color`, `physics`, automatic `.obj` AABB bounds, and `surface_id` (`"nearest"` or explicit id) placement. |
+| `spawn_3d_model` | Spawn a native SceneGraph mesh (stock rendermodel, `.obj`, or `.glb`/`.gltf`/`.stl`) with optional `tint`/`color`, `physics`, automatic `.obj` AABB bounds, `surface_id` (`"nearest"` or explicit id) placement, and `anchor` (`world` / `hmd` / `hmd_lazy` / `left_controller` / `right_controller`). Anchored poses are offsets in device space; grabbing detaches to world. |
 | `remove_3d_model` | Remove a spawned native 3D model by `model_id`. |
 | `apply_impulse` | Apply a world-space linear impulse `[ix, iy, iz]` to a physics-enabled model. |
 | `set_object_physics` | Enable or update rigid-body physics (`mass`, `restitution`, `friction`, `velocity`) on a spawned model. |

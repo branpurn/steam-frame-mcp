@@ -52,12 +52,20 @@ def launch_floating_app(
     gap_m: float = 0.20,
     relative_to: str | None = None,
     restore_previous_window: bool = True,
+    follow: Literal["world", "hmd", "hmd_lazy"] = "world",
+    offset_x: float | None = None,
+    offset_y: float | None = None,
+    offset_z: float | None = None,
 ) -> dict[str, Any]:
     """Launch a GUI command on DISPLAY=:0 and float its Gamescope overlay into world space.
 
     Optional position (right/left/above/below) or explicit x/y/z places the window via
     SteamVR dashboard CDP. When floating to world, the previously visible docked window
     is restored on the dashboard tab unless restore_previous_window is false.
+
+    follow=hmd welds the window to the headset (head-space offset, default 1.2 m ahead).
+    follow=hmd_lazy is a yaw-only horizon-locked HUD. vrwebui_dashboard has no native
+    HMD dock, so both modes float to world first then write xfTransform over CDP.
     """
     return tools.launch_floating_app(
         command,
@@ -71,6 +79,10 @@ def launch_floating_app(
         gap_m=gap_m,
         relative_to=relative_to,
         restore_previous_window=restore_previous_window,
+        follow=follow,
+        offset_x=offset_x,
+        offset_y=offset_y,
+        offset_z=offset_z,
     )
 
 
@@ -87,11 +99,18 @@ def move_floating_window(
     dy: float | None = None,
     dz: float | None = None,
     restore_overlay_key: str | None = None,
+    follow: Literal["world", "hmd", "hmd_lazy"] | None = None,
+    offset_x: float | None = None,
+    offset_y: float | None = None,
+    offset_z: float | None = None,
 ) -> dict[str, Any]:
     """Move an already-floating Gamescope window in standing space via dashboard CDP.
 
     Explicit x/y/z overrides position. dx/dy/dz is a standing-space delta from the
     current xfTransform. Returns the before/after transform.
+
+    follow=hmd / hmd_lazy starts a 25 Hz HMD weld; follow=world stops it.
+    Head-space offset uses offset_x/y/z, or x/y/z when follow is active.
     """
     return tools.move_floating_window(
         overlay_key,
@@ -105,6 +124,10 @@ def move_floating_window(
         dy=dy,
         dz=dz,
         restore_overlay_key=restore_overlay_key,
+        follow=follow,
+        offset_x=offset_x,
+        offset_y=offset_y,
+        offset_z=offset_z,
     )
 
 
@@ -304,8 +327,15 @@ def spawn_3d_model(
     friction: float = 0.6,
     velocity: list[float] | None = None,
     surface_id: str | None = None,
+    anchor: Literal["world", "hmd", "hmd_lazy", "left_controller", "right_controller"] = "world",
 ) -> dict[str, Any]:
-    """Spawn a native SteamVR SceneGraph mesh (stock name, .obj path, or .glb/.gltf)."""
+    """Spawn a native SteamVR SceneGraph mesh (stock name, .obj path, or .glb/.gltf).
+
+    anchor=world (default) is standing space. hmd is rigid head-locked via parent-path
+    /user/head; hmd_lazy is a horizon-locked elastic HUD; left_controller / right_controller
+    parent to /user/hand/{left,right}. position/rotation are offsets in anchor space.
+    physics is rejected on any non-world anchor.
+    """
     return tools.spawn_3d_model(
         source,
         x=x,
@@ -327,6 +357,7 @@ def spawn_3d_model(
         friction=friction,
         velocity=velocity,
         surface_id=surface_id,
+        anchor=anchor,
     )
 
 

@@ -207,6 +207,16 @@ class MockCDPServer:
         self.payloads.append(payload)
         if "switchToOverlayInternal(p.overlayKey" in expression:
             return {"ok": True, "overlay_key": payload.get("overlayKey")}
+        if "dock_location" in expression and "setState" not in expression:
+            return {
+                "ok": True,
+                "xf": {
+                    "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+                    "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
+                    "translation": {"x": 0.0, "y": 0.06, "z": -0.06},
+                },
+                "dock_location": 4,
+            }
         if self.missing_until > 0:
             self.missing_until -= 1
             return {"ok": False, "error": "floating component not found"}
@@ -395,6 +405,27 @@ def test_get_systemui_ws_url_and_move(mock_cdp, monkeypatch) -> None:
     payload = mock_cdp.payloads[-1]
     assert payload["targetKey"] == SPAWNED_KEY
     assert payload["refKey"] == DESKTOP_KEY
+
+
+def test_persistent_cdp_reuses_websocket(mock_cdp, monkeypatch) -> None:
+    monkeypatch.setenv(cdp.ENV_PORT, str(mock_cdp.port))
+    session = cdp.PersistentCDPSession(port=mock_cdp.port)
+    try:
+        first = session.move_floating_window(
+            SPAWNED_KEY, translation={"x": 0.1, "y": 1.4, "z": -1.2}
+        )
+        second = session.inspect_floating_window(SPAWNED_KEY)
+        third = session.move_floating_window(
+            SPAWNED_KEY, translation={"x": 0.2, "y": 1.4, "z": -1.1}
+        )
+    finally:
+        session.close()
+    assert first["ok"] is True
+    assert second["ok"] is True
+    assert "xf" in second
+    assert third["ok"] is True
+    assert session.connects == 1
+    assert len(mock_cdp.evaluated) == 3
 
 
 def test_cdp_ping_pong_before_eval_result(mock_cdp) -> None:
@@ -608,6 +639,32 @@ def test_move_floating_window_tool_is_registered() -> None:
     names = {tool.name for tool in listed}
     assert "move_floating_window" in names
     assert "launch_floating_app" in names
+
+
+def test_tools_launch_hmd_follow_docks_world(mock_cdp, monkeypatch) -> None:
+    monkeypatch.setenv(cdp.ENV_PORT, str(mock_cdp.port))
+    listed = [{"window_id": 2, "pid": 1, "overlay_key": DESKTOP_KEY, "focused": True}]
+    keys = [DESKTOP_KEY]
+    docked = _stub_launch(monkeypatch, listed, keys)
+    started: list[tuple[str, str]] = []
+    monkeypatch.setattr(tools, "_avatar_glide", lambda *a, **k: None)
+    monkeypatch.setattr(
+        tools.follow_controller,
+        "start",
+        lambda key, mode, offset=None, **_k: started.append((key, mode))
+        or {"ok": True, "follow": mode, "overlay_key": key},
+    )
+    out = tools.launch_floating_app(
+        ["konsole"],
+        timeout_s=1.0,
+        follow="hmd",
+        move_cursor=False,
+    )
+    assert out["ok"] is True
+    assert out["follow"] == "hmd"
+    assert out["follow_offset"]["z"] == pytest.approx(-1.2)
+    assert docked == [(SPAWNED_KEY, "world")]
+    assert started == [(SPAWNED_KEY, "hmd")]
 
 
 def test_tools_launch_forwards_placement(mock_cdp, monkeypatch) -> None:
