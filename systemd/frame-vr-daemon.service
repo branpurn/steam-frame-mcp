@@ -1,14 +1,25 @@
 [Unit]
 Description=Steam Frame VR spatial daemon
-After=graphical-session-pre.target pipewire.service
+# Start only once SteamVR (launched by SteamOS with mesavars.sh) is up.
+# WantedBy=steamvr.service pulls this unit in when steamvr.service starts;
+# Requisite= refuses to start (without starting SteamVR) if steamvr.service
+# is not already active, e.g. on a manual start.
+After=steamvr.service gamescope-session.service pipewire.service
+Requisite=steamvr.service
+PartOf=steamvr.service
 Wants=pipewire.service
 
 [Service]
 Type=simple
+# Belt and suspenders: never exec the daemon (which calls VR_Init and would
+# auto-spawn vrserver without mesavars.sh) unless steamvr.service is active
+# and the SteamOS-started vrserver process exists. Bounded wait; exit 1 lets
+# Restart=on-failure retry.
+ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 30 ]; do if systemctl --user is-active --quiet steamvr.service && pgrep -x vrserver >/dev/null 2>&1; then exit 0; fi; i=$((i+1)); sleep 1; done; echo "frame-vr-daemon: steamvr.service/vrserver not running; refusing to start" >&2; exit 1'
 ExecStart=%h/.local/bin/frame-vr-daemon
 Restart=on-failure
 RestartSec=3
 Environment=XDG_RUNTIME_DIR=%t
 
 [Install]
-WantedBy=default.target
+WantedBy=steamvr.service

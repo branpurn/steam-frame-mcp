@@ -1,6 +1,9 @@
 [Unit]
 Description=Steam Frame MCP server
-After=network.target frame-vr-daemon.service
+# Tied to steamvr.service (not default.target) so it never pulls
+# frame-vr-daemon.service in early at boot via Wants=.
+After=network.target steamvr.service frame-vr-daemon.service
+PartOf=steamvr.service
 Wants=frame-vr-daemon.service
 
 [Service]
@@ -12,4 +15,4 @@ Environment=XDG_RUNTIME_DIR=%t
 Environment=DISPLAY=:0
 
 [Install]
-WantedBy=default.target
+WantedBy=steamvr.service
