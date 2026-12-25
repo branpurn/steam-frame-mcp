@@ -71,6 +71,12 @@ class MockCDPServer:
         self.ping_before_result = False
         self.missing_until = 0
         self.large_result_bytes = 0
+        self.dashboard_visible = False
+        self.dashboard_visibility_state = 0
+        self.dashboard_diminished = False
+        self.dashboard_api_missing = False
+        self.relatch_count = 0
+        self.relatch_missing = False
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -205,6 +211,13 @@ class MockCDPServer:
             except json.JSONDecodeError:
                 payload = {}
         self.payloads.append(payload)
+        dashboard_js = (
+            "isFullyVisible" in expression
+            or "showOrHideDashboardOrFrameInternal(request)" in expression
+            or "ForceRelatchDashboard()" in expression
+        )
+        if dashboard_js:
+            return self._eval_dashboard(expression, payload)
         if "switchToOverlayInternal(p.overlayKey" in expression:
             return {"ok": True, "overlay_key": payload.get("overlayKey")}
         if "dock_location" in expression and "setState" not in expression:
@@ -247,6 +260,51 @@ class MockCDPServer:
             "old_xf": old_xf,
             "new_xf": new_xf,
             "restored_overlay_key": payload.get("refKey"),
+        }
+
+    def _eval_dashboard(self, expression: str, payload: dict[str, Any]) -> dict[str, Any]:
+        invoking = "showOrHideDashboardOrFrameInternal(request)" in expression
+        relatching = "ForceRelatchDashboard()" in expression
+        if self.dashboard_api_missing:
+            if invoking:
+                return {
+                    "ok": False,
+                    "error": "window.Dashboard.showOrHideDashboardOrFrameInternal is unavailable",
+                }
+            if relatching:
+                return {"ok": False, "error": "DashboardStore.ForceRelatchDashboard is unavailable"}
+            return {
+                "ok": True,
+                "visible": None,
+                "visibility_state": None,
+                "diminished": None,
+                "has_store": False,
+                "has_dashboard": False,
+            }
+        if invoking:
+            action = payload.get("dashboard_visibility_action")
+            if action == 2:
+                self.dashboard_visible = True
+                self.dashboard_visibility_state = 2
+            elif action == 3:
+                self.dashboard_visible = False
+                self.dashboard_visibility_state = 0
+            elif action == 4:
+                self.dashboard_visible = not self.dashboard_visible
+                self.dashboard_visibility_state = 2 if self.dashboard_visible else 0
+            return {"ok": True, "requested": dict(payload)}
+        if relatching:
+            if self.relatch_missing:
+                return {"ok": False, "error": "DashboardStore.ForceRelatchDashboard is unavailable"}
+            self.relatch_count += 1
+            return {"ok": True}
+        return {
+            "ok": True,
+            "visible": self.dashboard_visible,
+            "visibility_state": self.dashboard_visibility_state,
+            "diminished": self.dashboard_diminished,
+            "has_store": True,
+            "has_dashboard": True,
         }
 
 
@@ -684,3 +742,202 @@ def test_tools_launch_forwards_placement(mock_cdp, monkeypatch) -> None:
     assert out["placement"]["ok"] is True
     assert "placement_warning" not in out
     assert out["placement"]["new_xf"]["translation"]["y"] > 1.4
+
+
+def _dashboard_requests(server: MockCDPServer) -> list[dict[str, Any]]:
+    return [p for p in server.payloads if "dashboard_visibility_action" in p]
+
+
+def test_get_dashboard_visibility(mock_cdp) -> None:
+    mock_cdp.dashboard_visible = True
+    mock_cdp.dashboard_visibility_state = 2
+    mock_cdp.dashboard_diminished = False
+    result = cdp.get_dashboard_visibility(port=mock_cdp.port)
+    assert result["ok"] is True
+    assert result["visible"] is True
+    assert result["visibility_state"] == 2
+    assert result["diminished"] is False
+    assert result["has_store"] is True
+    assert result["has_dashboard"] is True
+    expr = mock_cdp.evaluated[-1]
+    assert "isFullyVisible" in expr
+    assert "showOrHideDashboardOrFrameInternal(request)" not in expr
+
+
+def test_show_or_hide_dashboard_payload_shape(mock_cdp) -> None:
+    shown = cdp.show_or_hide_dashboard(
+        cdp.DASHBOARD_VISIBILITY_SHOW,
+        relatch_condition=cdp.DASHBOARD_RELATCH_ALWAYS,
+        port=mock_cdp.port,
+    )
+    assert shown["ok"] is True
+    requested = shown["requested"]
+    assert requested["dashboard_visibility_action"] == 2
+    assert requested["reason"] == "steam-frame-mcp"
+    assert requested["relatch_dashboard"] == {"condition": 1, "deadzone": 8}
+    payload = _dashboard_requests(mock_cdp)[-1]
+    assert payload == requested
+    assert "showOrHideDashboardOrFrameInternal" in mock_cdp.evaluated[-1]
+
+    hidden = cdp.show_or_hide_dashboard(cdp.DASHBOARD_VISIBILITY_HIDE, port=mock_cdp.port)
+    assert hidden["ok"] is True
+    assert hidden["requested"]["dashboard_visibility_action"] == 3
+    assert "relatch_dashboard" not in hidden["requested"]
+
+    toggled = cdp.show_or_hide_dashboard(cdp.DASHBOARD_VISIBILITY_TOGGLE, port=mock_cdp.port)
+    assert toggled["requested"]["dashboard_visibility_action"] == 4
+
+
+def test_force_relatch_dashboard(mock_cdp) -> None:
+    result = cdp.force_relatch_dashboard(port=mock_cdp.port)
+    assert result["ok"] is True
+    assert mock_cdp.relatch_count == 1
+    assert "ForceRelatchDashboard" in mock_cdp.evaluated[-1]
+
+
+def test_control_dashboard_status_and_open_relatch(mock_cdp) -> None:
+    status = cdp.control_dashboard("status", port=mock_cdp.port)
+    assert status["ok"] is True
+    assert status["action"] == "status"
+    assert status["visible_before"] is False
+    assert status["visible_after"] is False
+    assert status["visibility_state"] == 0
+    assert status["diminished"] is False
+    assert _dashboard_requests(mock_cdp) == []
+
+    opened = cdp.control_dashboard("open", port=mock_cdp.port)
+    assert opened["ok"] is True
+    assert opened["action"] == "open"
+    assert opened["visible_before"] is False
+    assert opened["visible_after"] is True
+    assert opened["relatch"] is True
+    assert opened["requested"]["dashboard_visibility_action"] == 2
+    assert opened["requested"]["relatch_dashboard"]["condition"] == 1
+    assert opened["requested"]["reason"] == "steam-frame-mcp"
+
+
+def test_control_dashboard_open_without_force_relatch(mock_cdp) -> None:
+    opened = cdp.control_dashboard("open", recenter=False, port=mock_cdp.port)
+    assert opened["ok"] is True
+    assert opened["relatch"] is False
+    assert opened["requested"]["relatch_dashboard"]["condition"] == 0
+    assert opened["requested"]["relatch_dashboard"]["deadzone"] == 8
+    assert opened["visible_after"] is True
+
+
+def test_control_dashboard_close_toggle_recenter(mock_cdp) -> None:
+    closed = cdp.control_dashboard("close", port=mock_cdp.port)
+    assert closed["ok"] is True
+    assert closed["action"] == "close"
+    assert closed["visible_after"] is False
+    assert closed["requested"]["dashboard_visibility_action"] == 3
+
+    toggled = cdp.control_dashboard("toggle", port=mock_cdp.port)
+    assert toggled["ok"] is True
+    assert toggled["visible_before"] is False
+    assert toggled["visible_after"] is True
+    assert toggled["requested"]["dashboard_visibility_action"] == 4
+    assert "relatch_dashboard" not in toggled["requested"]
+
+    toggled_off = cdp.control_dashboard("toggle", port=mock_cdp.port)
+    assert toggled_off["visible_before"] is True
+    assert toggled_off["visible_after"] is False
+
+    mock_cdp.dashboard_visible = True
+    mock_cdp.dashboard_visibility_state = 2
+    recentered = cdp.control_dashboard("recenter", port=mock_cdp.port)
+    assert recentered["ok"] is True
+    assert recentered["visible_before"] is True
+    assert recentered["visible_after"] is True
+    assert recentered["force_relatch"] is True
+    assert recentered["relatch"] is True
+    assert mock_cdp.relatch_count == 1
+    assert any("ForceRelatchDashboard" in expr for expr in mock_cdp.evaluated)
+    assert _dashboard_requests(mock_cdp)[-1]["dashboard_visibility_action"] == 4
+
+
+def test_control_dashboard_recenter_opens_when_hidden(mock_cdp) -> None:
+    mock_cdp.dashboard_visible = False
+    recentered = cdp.control_dashboard("recenter", port=mock_cdp.port)
+    assert recentered["ok"] is True
+    assert recentered["visible_before"] is False
+    assert recentered["visible_after"] is True
+    assert recentered.get("force_relatch") is None
+    assert recentered["requested"]["dashboard_visibility_action"] == 2
+    assert recentered["requested"]["relatch_dashboard"]["condition"] == 1
+    assert mock_cdp.relatch_count == 0
+
+
+def test_control_dashboard_recenter_falls_back_when_relatch_missing(mock_cdp) -> None:
+    mock_cdp.dashboard_visible = True
+    mock_cdp.relatch_missing = True
+    recentered = cdp.control_dashboard("recenter", port=mock_cdp.port)
+    assert recentered["ok"] is True
+    assert recentered["visible_after"] is True
+    assert recentered.get("force_relatch") is None
+    assert recentered["requested"]["dashboard_visibility_action"] == 2
+    assert recentered["requested"]["relatch_dashboard"]["condition"] == 1
+    assert any("ForceRelatchDashboard failed" in n or "unavailable" in n for n in recentered["notes"])
+
+
+def test_control_dashboard_invalid_action() -> None:
+    result = cdp.control_dashboard("nudge")
+    assert result["ok"] is False
+    assert result["action"] == "nudge"
+    assert "open" in result["error"]
+    assert result["visible_before"] is None
+
+
+def test_control_dashboard_missing_api(mock_cdp) -> None:
+    mock_cdp.dashboard_api_missing = True
+    status = cdp.control_dashboard("status", port=mock_cdp.port)
+    assert status["ok"] is True
+    assert status["visible_before"] is None
+    assert any("unavailable" in n for n in status["notes"])
+
+    opened = cdp.control_dashboard("open", port=mock_cdp.port)
+    assert opened["ok"] is False
+    assert "showOrHideDashboardOrFrameInternal" in opened["error"]
+    assert opened["visible_after"] is None
+
+
+def test_control_dashboard_closed_port_returns_hint() -> None:
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    closed = probe.getsockname()[1]
+    probe.close()
+    result = cdp.control_dashboard("open", port=closed)
+    assert result["ok"] is False
+    assert result["action"] == "open"
+    assert "hint" in result
+    assert "DebuggerEnabled" in result["hint"]
+    assert str(closed) in result["hint"]
+
+
+def test_tools_control_dashboard_open_and_status(mock_cdp, monkeypatch) -> None:
+    monkeypatch.setenv(cdp.ENV_PORT, str(mock_cdp.port))
+    status = tools.control_dashboard("status")
+    assert status["ok"] is True
+    assert status["visible_after"] is False
+    opened = tools.control_dashboard("open")
+    assert opened["ok"] is True
+    assert opened["visible_after"] is True
+    assert opened["requested"]["relatch_dashboard"]["condition"] == 1
+    again = tools.control_dashboard("open")
+    assert again["visible_before"] is True
+    assert again["visible_after"] is True
+
+
+def test_control_dashboard_tool_is_registered() -> None:
+    listed = asyncio.run(mcp.list_tools())
+    names = {tool.name for tool in listed}
+    assert "control_dashboard" in names
+    tool = next(item for item in listed if item.name == "control_dashboard")
+    schema = getattr(tool, "inputSchema", None) or getattr(tool, "parameters", None) or {}
+    if hasattr(schema, "model_dump"):
+        schema = schema.model_dump()
+    elif not isinstance(schema, dict):
+        schema = {}
+    props = schema.get("properties") or {}
+    assert "action" in props
+    assert "recenter" in props

@@ -228,6 +228,83 @@ _SWITCH_JS = """(function(p) {
   return {ok: true, overlay_key: p.overlayKey};
 })"""
 
+# SteamVR dashboard dock (systemui window.Dashboard / DashboardStore).
+# dashboard_visibility_action: 2=show, 3=hide, 4=toggle (Steam/guide button).
+# relatch_dashboard.condition: 0=When Shown, 1=Always (force recenter even if open).
+DASHBOARD_VISIBILITY_SHOW = 2
+DASHBOARD_VISIBILITY_HIDE = 3
+DASHBOARD_VISIBILITY_TOGGLE = 4
+DASHBOARD_RELATCH_WHEN_SHOWN = 0
+DASHBOARD_RELATCH_ALWAYS = 1
+DASHBOARD_RELATCH_DEADZONE_SMALL = 8
+DASHBOARD_REASON = "steam-frame-mcp"
+DASHBOARD_ACTIONS = ("open", "close", "toggle", "recenter", "status")
+
+_DASHBOARD_STATUS_JS = """(function() {
+  var store = (typeof DashboardStore !== 'undefined') ? DashboardStore : null;
+  var dash = (typeof window !== 'undefined' && window.Dashboard)
+    ? window.Dashboard
+    : (typeof Dashboard !== 'undefined' ? Dashboard : null);
+  var compositor = (typeof VRHTML !== 'undefined' && VRHTML.VRCompositor)
+    ? VRHTML.VRCompositor
+    : null;
+  var visible = null;
+  var visibilityState = null;
+  var diminished = null;
+  if (store) {
+    if (typeof store.isFullyVisible !== 'undefined') {
+      visible = !!store.isFullyVisible;
+    }
+    if (typeof store.visibilityState !== 'undefined') {
+      visibilityState = store.visibilityState;
+    }
+    if (typeof store.isDashboardDiminished !== 'undefined') {
+      diminished = !!store.isDashboardDiminished;
+    }
+  }
+  if (visible === null && compositor && typeof compositor.IsDashboardVisibleInternal === 'function') {
+    try { visible = !!compositor.IsDashboardVisibleInternal(); } catch (e) {}
+  }
+  return {
+    ok: true,
+    visible: visible,
+    visibility_state: visibilityState,
+    diminished: diminished,
+    has_store: !!store,
+    has_dashboard: !!(dash && typeof dash.showOrHideDashboardOrFrameInternal === 'function')
+  };
+})"""
+
+_DASHBOARD_SHOW_JS = """(function(p) {
+  var dash = (typeof window !== 'undefined' && window.Dashboard)
+    ? window.Dashboard
+    : (typeof Dashboard !== 'undefined' ? Dashboard : null);
+  if (!dash || typeof dash.showOrHideDashboardOrFrameInternal !== 'function') {
+    return {ok: false, error: 'window.Dashboard.showOrHideDashboardOrFrameInternal is unavailable'};
+  }
+  var request = {
+    dashboard_visibility_action: p.dashboard_visibility_action,
+    reason: p.reason || 'steam-frame-mcp'
+  };
+  if (p.relatch_dashboard) {
+    request.relatch_dashboard = {
+      condition: p.relatch_dashboard.condition,
+      deadzone: p.relatch_dashboard.deadzone
+    };
+  }
+  dash.showOrHideDashboardOrFrameInternal(request);
+  return {ok: true, requested: request};
+})"""
+
+_DASHBOARD_RELATCH_JS = """(function() {
+  var store = (typeof DashboardStore !== 'undefined') ? DashboardStore : null;
+  if (!store || typeof store.ForceRelatchDashboard !== 'function') {
+    return {ok: false, error: 'DashboardStore.ForceRelatchDashboard is unavailable'};
+  }
+  store.ForceRelatchDashboard();
+  return {ok: true};
+})"""
+
 
 def steamvr_vrsettings_path() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME")
@@ -935,6 +1012,211 @@ def switch_dashboard_overlay(overlay_key: str, *, port: int | None = None) -> di
         return {"ok": False, "error": "overlay_key is required"}
     expression = _SWITCH_JS + "(" + json.dumps({"overlayKey": overlay_key}, separators=(",", ":")) + ")"
     return _eval_on_systemui(expression, port=port)
+
+
+def _relatch_payload(condition: int) -> dict[str, int]:
+    return {"condition": int(condition), "deadzone": DASHBOARD_RELATCH_DEADZONE_SMALL}
+
+
+def get_dashboard_visibility(*, port: int | None = None) -> dict[str, Any]:
+    """Read SteamVR dashboard dock visibility from DashboardStore / VRCompositor."""
+    return _eval_on_systemui(_DASHBOARD_STATUS_JS + "()", port=port)
+
+
+def show_or_hide_dashboard(
+    visibility_action: int,
+    *,
+    relatch_condition: int | None = None,
+    reason: str = DASHBOARD_REASON,
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Invoke window.Dashboard.showOrHideDashboardOrFrameInternal (show/hide/toggle)."""
+    payload: dict[str, Any] = {
+        "dashboard_visibility_action": int(visibility_action),
+        "reason": reason,
+    }
+    if relatch_condition is not None:
+        payload["relatch_dashboard"] = _relatch_payload(relatch_condition)
+    expression = _DASHBOARD_SHOW_JS + "(" + json.dumps(payload, separators=(",", ":")) + ")"
+    result = _eval_on_systemui(expression, port=port)
+    result.setdefault("requested", payload)
+    return result
+
+
+def force_relatch_dashboard(*, port: int | None = None) -> dict[str, Any]:
+    """Call DashboardStore.ForceRelatchDashboard() to snap the open dock in front of the wearer."""
+    return _eval_on_systemui(_DASHBOARD_RELATCH_JS + "()", port=port)
+
+
+def _visibility_fields(sample: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(sample, Mapping):
+        return {"visible": None, "visibility_state": None, "diminished": None}
+    return {
+        "visible": sample.get("visible"),
+        "visibility_state": sample.get("visibility_state"),
+        "diminished": sample.get("diminished"),
+    }
+
+
+def _cdp_unavailable(result: Mapping[str, Any]) -> bool:
+    return bool(result.get("hint")) and not result.get("ok")
+
+
+def control_dashboard(
+    action: str = "open",
+    *,
+    recenter: bool = True,
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Open, close, toggle, recenter, or read the SteamVR dashboard dock.
+
+    open    — show (action 2); recenter=True uses relatch condition Always so the
+              dock appears in front of the wearer even if it is already open.
+    close   — hide (action 3).
+    toggle  — Steam/guide-button equivalent (action 4).
+    recenter — ForceRelatchDashboard when already visible, otherwise show with
+               Always-relatch (or When Shown if recenter=False).
+    status  — read-only visibility check.
+    """
+    action_n = str(action or "open").strip().lower()
+    notes: list[str] = []
+    if action_n not in DASHBOARD_ACTIONS:
+        allowed = ", ".join(DASHBOARD_ACTIONS)
+        return {
+            "ok": False,
+            "action": action_n,
+            "visible_before": None,
+            "visible_after": None,
+            "visibility_state": None,
+            "diminished": None,
+            "error": f"action must be one of {allowed}",
+        }
+
+    before = get_dashboard_visibility(port=port)
+    vis_before = _visibility_fields(before)
+    visible_before = vis_before["visible"]
+
+    def _finish(
+        *,
+        ok: bool,
+        after: Mapping[str, Any] | None = None,
+        error: str | None = None,
+        hint: str | None = None,
+        extra: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        vis_after = _visibility_fields(after if after is not None else before)
+        out: dict[str, Any] = {
+            "ok": ok,
+            "action": action_n,
+            "visible_before": visible_before,
+            "visible_after": vis_after["visible"],
+            "visibility_state": vis_after["visibility_state"],
+            "diminished": vis_after["diminished"],
+        }
+        if notes:
+            out["notes"] = list(notes)
+        if error:
+            out["error"] = error
+        if hint:
+            out["hint"] = hint
+            if after is None and "port" in before:
+                out["port"] = before["port"]
+            elif after is not None and "port" in after:
+                out["port"] = after["port"]
+        if extra:
+            out.update(dict(extra))
+        return out
+
+    if _cdp_unavailable(before):
+        return _finish(
+            ok=False,
+            after=before,
+            error=str(before.get("error") or "vrwebhelper DevTools unavailable"),
+            hint=str(before.get("hint") or ""),
+        )
+
+    if before.get("has_store") is False and before.get("has_dashboard") is False:
+        notes.append("DashboardStore and window.Dashboard are unavailable")
+    elif before.get("has_store") is False:
+        notes.append("DashboardStore is unavailable")
+    elif before.get("has_dashboard") is False:
+        notes.append("window.Dashboard is unavailable")
+
+    if action_n == "status":
+        if visible_before is None and not before.get("ok"):
+            return _finish(
+                ok=False,
+                after=before,
+                error=str(before.get("error") or "dashboard visibility unavailable"),
+            )
+        return _finish(ok=True, after=before)
+
+    invoked: dict[str, Any]
+    relatch_condition: int | None = None
+    used_force_relatch = False
+
+    if action_n == "open":
+        relatch_condition = DASHBOARD_RELATCH_ALWAYS if recenter else DASHBOARD_RELATCH_WHEN_SHOWN
+        invoked = show_or_hide_dashboard(
+            DASHBOARD_VISIBILITY_SHOW, relatch_condition=relatch_condition, port=port
+        )
+    elif action_n == "close":
+        invoked = show_or_hide_dashboard(DASHBOARD_VISIBILITY_HIDE, port=port)
+    elif action_n == "toggle":
+        invoked = show_or_hide_dashboard(DASHBOARD_VISIBILITY_TOGGLE, port=port)
+    else:
+        # recenter: dedicated bring-dock-here. If already open, ForceRelatchDashboard
+        # snaps it in front of the wearer without a hide/show flicker.
+        if visible_before is True:
+            invoked = force_relatch_dashboard(port=port)
+            used_force_relatch = True
+            if not invoked.get("ok"):
+                notes.append(str(invoked.get("error") or "ForceRelatchDashboard failed"))
+                relatch_condition = (
+                    DASHBOARD_RELATCH_ALWAYS if recenter else DASHBOARD_RELATCH_WHEN_SHOWN
+                )
+                invoked = show_or_hide_dashboard(
+                    DASHBOARD_VISIBILITY_SHOW, relatch_condition=relatch_condition, port=port
+                )
+                used_force_relatch = False
+        else:
+            relatch_condition = (
+                DASHBOARD_RELATCH_ALWAYS if recenter else DASHBOARD_RELATCH_WHEN_SHOWN
+            )
+            invoked = show_or_hide_dashboard(
+                DASHBOARD_VISIBILITY_SHOW, relatch_condition=relatch_condition, port=port
+            )
+
+    if _cdp_unavailable(invoked):
+        return _finish(
+            ok=False,
+            after=invoked,
+            error=str(invoked.get("error") or "vrwebhelper DevTools unavailable"),
+            hint=str(invoked.get("hint") or ""),
+        )
+
+    after = get_dashboard_visibility(port=port)
+    if _cdp_unavailable(after):
+        notes.append(str(after.get("error") or "visibility re-read failed"))
+        after = invoked
+
+    extra = {
+        "relatch": bool(used_force_relatch or relatch_condition == DASHBOARD_RELATCH_ALWAYS),
+    }
+    requested = invoked.get("requested")
+    if isinstance(requested, dict):
+        extra["requested"] = requested
+    if used_force_relatch:
+        extra["force_relatch"] = True
+
+    if not invoked.get("ok"):
+        return _finish(
+            ok=False,
+            after=after,
+            error=str(invoked.get("error") or "dashboard control failed"),
+            extra=extra,
+        )
+    return _finish(ok=True, after=after, extra=extra)
 
 
 def place_floated_window(

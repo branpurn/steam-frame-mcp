@@ -15,7 +15,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 29 tools)
+  steam-frame-mcp (Python FastMCP, 30 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
@@ -38,6 +38,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 ## Key Capabilities
 
 - **Floating Wayland/X11 Windows:** Launch any GUI binary on `DISPLAY=:0` and automatically float its `gamescope.gamescope-0.window.<id>` overlay into world space (`dock_location="world"`, or `"dashboard"` to leave docked). Optional `position` (`right`/`left`/`above`/`below`) or explicit standing-space `x,y,z` places the floated window via SteamVR's loopback `vrwebhelper` DevTools (`127.0.0.1:8089`) and restores the previously docked desktop on the dashboard tab. `follow="hmd"` / `"hmd_lazy"` welds a floated window to the headset (vrwebui_dashboard has no native HMD dock; the window is floated to world first, then `xfTransform` is written at ~25 Hz). Inspect `GAMESCOPE_FOCUSABLE_WINDOWS`, capture the Gamescope screen, and close windows cleanly.
+- **SteamVR Dashboard Dock (`control_dashboard`):** Open, close, or toggle the dashboard dock through the same `vrwebhelper` DevTools path (`window.Dashboard.showOrHideDashboardOrFrameInternal`) — the exact equivalent of the Steam/guide button. `action="recenter"` (and `open` with `recenter=true`) forces the dock to relatch in front of the wearer even if it is already open behind them. `action="status"` reads `DashboardStore.isFullyVisible` without changing anything.
 - **Mixed-Reality FOV, Aligned 85° Laser Ray & Metric Depth (`capture_fov`):**
   - Primary capture uses SteamVR's `IVRScreenshots` (~220 ms), falling back to a visible `system.HeadsetView` or V4L2 (`/dev/video99`).
   - Projects the controller's live `/user/hand/{left,right}/pose/tip` pointer ray into the screenshot using SteamVR's symmetric **85° screenshot FOV** so the annotated ray aligns with the OEM pointer. Raw frames remain completely unannotated when `annotate_laser=false`.
@@ -63,7 +64,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ---
 
-## Tool Reference (29 MCP Tools)
+## Tool Reference (30 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
@@ -77,6 +78,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `list_windows` | List `GAMESCOPE_FOCUSABLE_WINDOWS` matched to Gamescope SteamVR overlay keys. |
 | `launch_floating_app` | Launch a GUI command on `DISPLAY=:0` and float its overlay into `world` (default) or `dashboard`. Optional `position` / `x,y,z` place it in standing space; `restore_previous_window` (default true) brings the prior docked desktop back on the dashboard tab. `follow="hmd"` / `"hmd_lazy"` plus optional `offset_x/y/z` (default 1.2 m ahead, slightly below eye level) pins it to the headset. |
 | `move_floating_window` | Move an already-floating Gamescope window via dashboard CDP (`position`, explicit `x,y,z`, or delta `dx,dy,dz`). `follow="hmd"` / `"hmd_lazy"` starts a 25 Hz HMD weld; `follow="world"` stops it. Returns the before/after `xfTransform`. |
+| `control_dashboard` | Open, close, toggle, or recenter the SteamVR dashboard dock (Steam/guide button equivalent) via `vrwebhelper` CDP. `action="open"` with `recenter=true` (default) brings the dock in front of the wearer even if it is already open behind them. `action="status"` is a read-only visibility check. |
 | `close_window` | Close a tracked window by `pid` or X11 `window_id` via `WM_DELETE_WINDOW` / `SIGTERM`. |
 
 3D placement talks to SteamVR's loopback-only `vrwebhelper` CEF DevTools (`127.0.0.1:8089`, override with `STEAM_FRAME_VRWEBHELPER_PORT` or `VRWebHelper.DebuggerPort`). Enable `VRWebHelper.DebuggerEnabled` in `~/.config/openvr/config/steamvr.vrsettings`. If port 8089 is closed, launch still succeeds and returns `placement_warning`.

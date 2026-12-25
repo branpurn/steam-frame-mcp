@@ -14,6 +14,7 @@ class MockDaemon:
     def __init__(self, socket_path: str) -> None:
         self.socket_path = socket_path
         self._stop = threading.Event()
+        self._ready = threading.Event()
         self._thread: threading.Thread | None = None
         self.cursor = {
             "x": 0.0,
@@ -131,11 +132,8 @@ class MockDaemon:
         Path(self.socket_path).unlink(missing_ok=True)
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
-        for _ in range(50):
-            if Path(self.socket_path).exists():
-                return
-            self._stop.wait(0.02)
-        raise RuntimeError("mock daemon failed to bind")
+        if not self._ready.wait(1.0):
+            raise RuntimeError("mock daemon failed to bind")
 
     def stop(self) -> None:
         self._stop.set()
@@ -155,6 +153,7 @@ class MockDaemon:
         os.chmod(self.socket_path, 0o600)
         server.listen(8)
         server.settimeout(0.1)
+        self._ready.set()
         while not self._stop.is_set():
             try:
                 client, _ = server.accept()

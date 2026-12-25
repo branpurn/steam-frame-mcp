@@ -16,6 +16,7 @@ from steam_frame_mcp.dashboard_cdp import (
     DEFAULT_GAP_M,
     resolve_placement_pose,
 )
+from steam_frame_mcp.dashboard_cdp import control_dashboard as control_dashboard_cdp
 from steam_frame_mcp.dashboard_cdp import move_floating_window as move_floating_window_cdp
 from steam_frame_mcp.depth import measure_stereo_depth, unlink_quiet
 from steam_frame_mcp.fov import (
@@ -442,6 +443,11 @@ def move_floating_window(
     if follow_mode is not None:
         moved["follow"] = follow_mode
     return moved
+
+
+def control_dashboard(action: str = "open", recenter: bool = True) -> dict[str, Any]:
+    """Open, close, toggle, recenter, or read the SteamVR dashboard dock."""
+    return control_dashboard_cdp(action, recenter=recenter)
 
 
 def close_window(
