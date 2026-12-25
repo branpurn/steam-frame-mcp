@@ -16,7 +16,8 @@ mcp = FastMCP(
         "and overlays; captures mixed-reality FOV via IVRScreenshots (capture_fov); freezes "
         "spatial snapshots (capture_spatial_snapshot) so 2D pixels/boxes can be projected into "
         "persistent Standing world coordinates after the wearer looks away; launches floating "
-        "X11 apps on DISPLAY=:0 with optional 3D placement; drives on-demand Gamescope input; and "
+        "X11 apps on DISPLAY=:0 with optional 3D placement; opens or recenters the SteamVR dashboard "
+        "dock (control_dashboard); drives on-demand Gamescope input; and "
         "spawns native 3D meshes via IVRMailbox_002 SceneGraph. The Grok cursor is the agent avatar "
         "on mutating actions. Frozen snapshots and world-space markers placed from them stay until "
         "explicitly deleted — never auto-removed on head movement."
@@ -132,6 +133,22 @@ def move_floating_window(
         offset_y=offset_y,
         offset_z=offset_z,
     )
+
+
+@mcp.tool
+def control_dashboard(
+    action: Literal["open", "close", "toggle", "recenter", "status"] = "open",
+    recenter: bool = True,
+) -> dict[str, Any]:
+    """Open, close, toggle, recenter, or check the SteamVR dashboard dock.
+
+    This is the Steam/guide-button equivalent plus a dedicated bring-dock-here
+    action. open with recenter=true (default) shows the dock and forces it to
+    relatch in front of the wearer even if it is already open behind them.
+    toggle matches the gamepad guide button. recenter snaps an already-open
+    dock forward (or opens it if hidden). status is read-only.
+    """
+    return tools.control_dashboard(action=action, recenter=recenter)
 
 
 @mcp.tool

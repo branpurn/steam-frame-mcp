@@ -15,6 +15,7 @@ EXPECTED_TOOLS = {
     "list_windows",
     "launch_floating_app",
     "move_floating_window",
+    "control_dashboard",
     "close_window",
     "capture_screen",
     "capture_fov",
@@ -215,6 +216,17 @@ def test_clear_drawings_also_clears_models(mock_client: DaemonClient) -> None:
 def test_close_window_requires_target() -> None:
     result = tools.close_window()
     assert result["ok"] is False
+
+
+def test_control_dashboard_invalid_action() -> None:
+    result = tools.control_dashboard("spin")
+    assert result["ok"] is False
+    assert result["action"] == "spin"
+    assert "open" in result["error"]
+    assert result["visible_before"] is None
+    assert result["visible_after"] is None
+    assert result["visibility_state"] is None
+    assert result["diminished"] is None
 
 
 def test_avatar_cursor_status_and_opt_out(tmp_path: Path) -> None:
