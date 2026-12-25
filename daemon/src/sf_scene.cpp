@@ -369,7 +369,7 @@ bool Scene::refresh_cursor_texture(std::string* error) {
 
 bool Scene::ensure_cursor(std::string* error) {
   if (!cursor_overlay_ready_) {
-    if (!backend_->create_overlay(kCursorKey, "Frame MCP Cursor", 0.16f, error)) {
+    if (!backend_->create_overlay(kCursorKey, "Frame MCP Cursor", kCursorOverlayWidthM, error)) {
       return false;
     }
     cursor_overlay_ready_ = true;
@@ -423,9 +423,10 @@ void Scene::set_cursor_status(const std::string& status) {
 }
 
 void Scene::wake_cursor() {
-  last_activity_ = std::chrono::steady_clock::now();
+  last_activity_ = have_last_tick_ ? last_tick_ : std::chrono::steady_clock::now();
   cursor_alpha_ = 1.f;
   cursor_visible_ = true;
+  cursor_ever_shown_ = true;
 }
 
 void Scene::apply_cursor_pose(const PoseSample& hmd) {
@@ -436,7 +437,12 @@ void Scene::apply_cursor_pose(const PoseSample& hmd) {
 }
 
 void Scene::apply_cursor_idle(const std::chrono::steady_clock::time_point& now) {
-  if (gliding_ || !cursor_visible_) return;
+  if (gliding_ || cursor_is_ray_held() || !cursor_visible_) return;
+  if (!bubbles_.empty()) {
+    last_activity_ = now;
+    cursor_alpha_ = 1.f;
+    return;
+  }
   const float idle = std::chrono::duration<float>(now - last_activity_).count();
   if (!cursor_status_.empty() && idle >= status_hold_s_) {
     cursor_status_.clear();
@@ -573,6 +579,11 @@ Json Scene::cursor_glide(const Json& params) {
     push_bubble(thought, "thought", thought_ttl);
     std::string bubble_err;
     if (ensure_bubbles(&bubble_err)) {
+      const float remaining =
+          bubbles_.back().ttl_s -
+          std::chrono::duration<float>(scene_clock() - bubbles_.back().created_at).count();
+      bubble_alpha_ = bubble_fade_alpha(remaining);
+      ensure_cursor_for_bubbles(hmd);
       apply_bubble_pose(1.f, hmd);
     }
   }
@@ -601,6 +612,11 @@ Json Scene::cursor_glide(const Json& params) {
 
 Json Scene::cursor_hide() {
   std::lock_guard<std::mutex> lock(mu_);
+  for (auto& drag : ray_drags_) {
+    if (drag.target == RayDragState::Target::Cursor) {
+      drag = RayDragState{};
+    }
+  }
   cursor_visible_ = false;
   gliding_ = false;
   cursor_alpha_ = 0.f;
@@ -642,7 +658,8 @@ Json Scene::bubbles_json(const std::chrono::steady_clock::time_point& now) const
   }
   Json o = Json::object();
   o.set("count", Json(static_cast<int>(bubbles_.size())));
-  o.set("visible", Json(bubbles_visible_ && bubble_alpha_ > 0.01f && !bubbles_.empty()));
+  o.set("visible", Json(bubbles_visible_ && bubble_alpha_ > 0.01f && !bubbles_.empty() &&
+                       cursor_visible_ && cursor_alpha_ > 0.01f));
   o.set("alpha", Json(bubbles_.empty() ? 0.0 : static_cast<double>(bubble_fade_alpha(newest_remaining))));
   o.set("bubbles", std::move(list));
   return o;
@@ -734,6 +751,13 @@ bool Scene::refresh_bubbles_texture(std::string* error) {
 
 void Scene::apply_bubble_pose(float dt, const PoseSample& hmd) {
   if (bubbles_.empty() || !bubbles_overlay_ready_) return;
+  if (!cursor_visible_ || cursor_alpha_ <= 0.01f) {
+    bubbles_visible_ = false;
+    OverlayPresentCache& st = overlay_present_[kCursorBubblesOverlayKey];
+    const Mat34 hidden = st.have_transform ? st.transform : identity_at(current_cursor_pos());
+    present_overlay(kCursorBubblesOverlayKey, hidden, 0.f, false);
+    return;
+  }
   const Vec3 cursor = current_cursor_pos();
   const Vec3 hmd_pos = hmd.valid ? hmd.position : cursor + Vec3{0.f, 0.f, 1.f};
   const Mat34 cursor_bb = billboard_facing_hmd(cursor, hmd_pos);
@@ -760,6 +784,24 @@ void Scene::apply_bubble_pose(float dt, const PoseSample& hmd) {
   const bool show = bubble_alpha_ > 0.01f;
   bubbles_visible_ = show;
   present_overlay(kCursorBubblesOverlayKey, m, bubble_alpha_, show);
+}
+
+void Scene::ensure_cursor_for_bubbles(const PoseSample& hmd) {
+  if (bubbles_.empty()) return;
+  std::string err;
+  if (!ensure_cursor(&err)) return;
+  if (!cursor_visible_ || cursor_alpha_ <= 0.01f) {
+    if (!cursor_ever_shown_) {
+      const StagingResult staged = compute_staging_point(make_staging_input());
+      cursor_pos_ = staged.point;
+      gliding_ = false;
+    }
+    wake_cursor();
+  } else {
+    last_activity_ = scene_clock();
+    cursor_alpha_ = 1.f;
+  }
+  apply_cursor_pose(hmd);
 }
 
 void Scene::tick_bubbles(float dt, const std::chrono::steady_clock::time_point& now,
@@ -791,6 +833,7 @@ void Scene::tick_bubbles(float dt, const std::chrono::steady_clock::time_point& 
   bubble_alpha_ = bubble_fade_alpha(remaining);
   std::string err;
   if (!ensure_bubbles(&err)) return;
+  ensure_cursor_for_bubbles(hmd);
   apply_bubble_pose(dt, hmd);
 }
 
@@ -825,7 +868,9 @@ Json Scene::cursor_bubble(const Json& params) {
   const float remaining = bubbles_.back().ttl_s -
                           std::chrono::duration<float>(scene_clock() - bubbles_.back().created_at).count();
   bubble_alpha_ = bubble_fade_alpha(remaining);
-  apply_bubble_pose(1.f, backend_->hmd_pose());
+  const PoseSample hmd = backend_->hmd_pose();
+  ensure_cursor_for_bubbles(hmd);
+  apply_bubble_pose(1.f, hmd);
   return bubbles_result(true);
 }
 
@@ -1118,12 +1163,21 @@ Json Scene::update_3d_model(const Json& params) {
 
 Json Scene::remove_3d_model(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
+  const std::string id = params.at("id").as_string();
+  for (auto& drag : ray_drags_) {
+    if (drag.target == RayDragState::Target::Model && drag.model_id == id) {
+      drag = RayDragState{};
+    }
+  }
   return scenegraph_.remove_3d_model(params);
 }
 
 Json Scene::clear_3d_models(const Json& params) {
   (void)params;
   std::lock_guard<std::mutex> lock(mu_);
+  for (auto& drag : ray_drags_) {
+    if (drag.target == RayDragState::Target::Model) drag = RayDragState{};
+  }
   return scenegraph_.clear_3d_models();
 }
 
@@ -1412,7 +1466,7 @@ Json Scene::set_object_physics(const Json& params) {
   }
   if (params.has("physics")) model->physics = params.at("physics").as_bool(true);
   else model->physics = true;
-  if (!model->physics) model->grabbed_by.clear();
+  if (!model->physics && !model->ray_grabbed) model->grabbed_by.clear();
   if (params.has("mass"))
     model->mass = std::max(0.001f, static_cast<float>(params.at("mass").as_number(model->mass)));
   if (params.has("restitution"))
@@ -1568,6 +1622,233 @@ void Scene::tick_outline(float dt, const std::vector<ControllerSample>& controll
   upsert_outline_models(*surface, outline_.opacity);
 }
 
+int Scene::ray_drag_slot(const std::string& role) const {
+  return role == "left" ? 0 : 1;
+}
+
+bool Scene::cursor_is_ray_held() const {
+  for (const auto& drag : ray_drags_) {
+    if (drag.target == RayDragState::Target::Cursor) return true;
+  }
+  return false;
+}
+
+bool Scene::hand_is_ray_dragging(const std::string& role) const {
+  const int slot = ray_drag_slot(role);
+  return ray_drags_[slot].active() && ray_drags_[slot].hand == role;
+}
+
+bool Scene::corner_handle_blocks_hand(const ControllerSample& c) const {
+  if (!outline_.visible || outline_.surface_id.empty()) return false;
+  if (outline_.dragging && outline_.drag_hand == c.role) return true;
+  const Surface* surface = surfaces_.find(outline_.surface_id);
+  if (!surface) return false;
+  return pick_corner_hit(*surface, c.origin, c.direction, c.origin) >= 0;
+}
+
+ModelRayBounds Scene::model_ray_bounds(const Model3D& model) const {
+  ModelRayBounds b;
+  b.id = model.id;
+  b.position = model.position;
+  b.half_extents = model.has_bounds ? model.half_extents : (model.scale * 0.5f);
+  b.bottom_offset_y = model.has_bounds ? model.bottom_offset_y : b.half_extents.y;
+  b.rotation = model.rotation;
+  return b;
+}
+
+void Scene::begin_ray_drag(int slot, const ControllerSample& c, RayDragState::Target target,
+                           const std::string& model_id, float distance_m, Vec3 pos) {
+  RayDragState& drag = ray_drags_[slot];
+  drag.target = target;
+  drag.hand = c.role;
+  drag.model_id = model_id;
+  drag.distance_m = std::max(0.05f, distance_m);
+  drag.last_pos = pos;
+  drag.vel_smooth = {};
+  if (target == RayDragState::Target::Cursor) {
+    gliding_ = false;
+    cursor_pos_ = pos;
+    wake_cursor();
+    apply_cursor_pose(backend_->hmd_pose());
+    backend_->trigger_haptic_pulse(c.role, kHapticGrabDurationUs);
+    return;
+  }
+  for (auto& model : scenegraph_.mutable_models()) {
+    if (model.id != model_id) continue;
+    model.grabbed_by = c.role;
+    model.ray_grabbed = true;
+    model.sleeping = false;
+    model.velocity = {};
+    model.grab_vel_smooth = {};
+    backend_->trigger_haptic_pulse(c.role, kHapticGrabDurationUs);
+    break;
+  }
+}
+
+void Scene::update_ray_drag(RayDragState* drag, const ControllerSample& c, float dt,
+                            bool* pose_changed) {
+  if (!drag || !drag->active()) return;
+  const Vec3 dir = normalize(c.direction);
+  const Vec3 pos = c.origin + dir * drag->distance_m;
+  if (dt > 1e-5f) {
+    const Vec3 inst = (pos - drag->last_pos) * (1.f / dt);
+    const float tau = std::max(kGrabVelTauS, 1e-4f);
+    const float a = 1.f - std::exp(-std::max(dt, 0.f) / tau);
+    drag->vel_smooth = drag->vel_smooth + (inst - drag->vel_smooth) * a;
+  }
+  drag->last_pos = pos;
+  if (drag->target == RayDragState::Target::Cursor) {
+    cursor_pos_ = pos;
+    gliding_ = false;
+    wake_cursor();
+    apply_cursor_pose(backend_->hmd_pose());
+    return;
+  }
+  for (auto& model : scenegraph_.mutable_models()) {
+    if (model.id != drag->model_id) continue;
+    model.position = pos;
+    model.grabbed_by = c.role;
+    model.ray_grabbed = true;
+    model.sleeping = false;
+    model.velocity = drag->vel_smooth;
+    model.grab_vel_smooth = drag->vel_smooth;
+    if (pose_changed) *pose_changed = true;
+    return;
+  }
+  // Model vanished; drop the drag.
+  *drag = RayDragState{};
+}
+
+void Scene::release_ray_drag(RayDragState* drag, bool* pose_changed) {
+  if (!drag || !drag->active()) return;
+  if (drag->target == RayDragState::Target::Cursor) {
+    last_activity_ = scene_clock();
+    cursor_pos_ = drag->last_pos;
+    wake_cursor();
+    apply_cursor_pose(backend_->hmd_pose());
+    backend_->trigger_haptic_pulse(drag->hand, kHapticReleaseDurationUs);
+    *drag = RayDragState{};
+    return;
+  }
+  for (auto& model : scenegraph_.mutable_models()) {
+    if (model.id != drag->model_id) continue;
+    model.ray_grabbed = false;
+    model.grabbed_by.clear();
+    if (model.physics) {
+      model.velocity = drag->vel_smooth;
+      model.sleeping = false;
+    } else {
+      model.velocity = {};
+    }
+    if (pose_changed) *pose_changed = true;
+    backend_->trigger_haptic_pulse(drag->hand, kHapticReleaseDurationUs);
+    break;
+  }
+  *drag = RayDragState{};
+}
+
+void Scene::publish_dragged_models() {
+  const auto now = std::chrono::steady_clock::now();
+  if (have_physics_publish_) {
+    const float since = std::chrono::duration<float>(now - last_physics_publish_).count();
+    if (since < kPhysicsPublishMinDt) return;
+  }
+  std::string err;
+  if (!scenegraph_.publish_now(&err)) return;
+  last_physics_publish_ = now;
+  have_physics_publish_ = true;
+  for (auto& model : scenegraph_.mutable_models()) {
+    if (!model.ray_grabbed) continue;
+    model.published_position = model.position;
+    model.published_rotation = model.rotation;
+    model.published_pose_valid = true;
+  }
+}
+
+void Scene::tick_ray_drag(float dt, const std::vector<ControllerSample>& controllers) {
+  bool pose_changed = false;
+  bool occupying_cursor = false;
+  std::vector<std::string> occupying_models;
+
+  auto controller_for = [&](const std::string& role) -> const ControllerSample* {
+    for (const auto& c : controllers) {
+      if (c.role == role) return &c;
+    }
+    return nullptr;
+  };
+
+  for (auto& drag : ray_drags_) {
+    if (!drag.active()) continue;
+    const ControllerSample* hand = controller_for(drag.hand);
+    const bool holding =
+        hand && hand->connected && hand->pose.valid && hand->trigger_value >= kRayGrabTrigger &&
+        !corner_handle_blocks_hand(*hand);
+    if (!holding) {
+      release_ray_drag(&drag, &pose_changed);
+      continue;
+    }
+    update_ray_drag(&drag, *hand, dt, &pose_changed);
+    if (drag.target == RayDragState::Target::Cursor) occupying_cursor = true;
+    if (drag.target == RayDragState::Target::Model) occupying_models.push_back(drag.model_id);
+  }
+
+  for (const auto& c : controllers) {
+    if (!c.connected || !c.pose.valid) continue;
+    if (c.trigger_value < kRayGrabTrigger) continue;
+    const int slot = ray_drag_slot(c.role);
+    if (ray_drags_[slot].active()) continue;
+    if (corner_handle_blocks_hand(c)) continue;
+
+    RayDragState::Target best_kind = RayDragState::Target::None;
+    std::string best_id;
+    float best_t = 1e9f;
+    Vec3 best_pos{};
+
+    if (cursor_visible_ && cursor_alpha_ > 0.01f && !occupying_cursor) {
+      float t = 0.f;
+      if (ray_hits_cursor_overlay(c.origin, c.direction, current_cursor_pos(), kCursorOverlayWidthM,
+                                  &t) &&
+          t < best_t) {
+        best_kind = RayDragState::Target::Cursor;
+        best_t = t;
+        best_pos = current_cursor_pos();
+        best_id.clear();
+      }
+    }
+
+    for (const auto& model : scenegraph_.models()) {
+      if (model.helper) continue;
+      if (!model.grabbed_by.empty() && model.grabbed_by != c.role) continue;
+      bool taken = false;
+      for (const auto& id : occupying_models) {
+        if (id == model.id) {
+          taken = true;
+          break;
+        }
+      }
+      if (taken) continue;
+      float t = 0.f;
+      if (!ray_hits_model_bounds(c.origin, c.direction, model_ray_bounds(model), &t)) continue;
+      if (t >= best_t) continue;
+      best_kind = RayDragState::Target::Model;
+      best_t = t;
+      best_id = model.id;
+      best_pos = model.position;
+    }
+
+    if (best_kind == RayDragState::Target::None) continue;
+    const Vec3 dir = normalize(c.direction);
+    float distance = dot(best_pos - c.origin, dir);
+    if (distance < 0.05f) distance = 0.05f;
+    begin_ray_drag(slot, c, best_kind, best_id, distance, best_pos);
+    if (best_kind == RayDragState::Target::Cursor) occupying_cursor = true;
+    if (best_kind == RayDragState::Target::Model) occupying_models.push_back(best_id);
+    pose_changed = true;
+  }
+
+  if (pose_changed) publish_dragged_models();
+}
+
 void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controllers) {
   bool any = false;
   for (const auto& m : scenegraph_.models()) {
@@ -1595,6 +1876,7 @@ void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controll
     k.grip = c.grip;
     k.trigger_value = c.trigger_value;
     k.outline_dragging = outline_.dragging && outline_.drag_hand == c.role;
+    k.ray_dragging = hand_is_ray_dragging(c.role);
     auto it = prev_controller_pos_.find(c.role);
     if (it != prev_controller_pos_.end() && dt > 1e-5f) {
       k.velocity = (k.position - it->second) * (1.f / dt);
@@ -1605,12 +1887,14 @@ void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controll
 
   std::vector<std::string> claimed;
   for (const auto& m : scenegraph_.models()) {
-    if (m.physics && !m.helper && !m.grabbed_by.empty()) claimed.push_back(m.grabbed_by);
+    if (m.helper) continue;
+    if (!m.grabbed_by.empty()) claimed.push_back(m.grabbed_by);
   }
 
   bool pose_changed = false;
   for (auto& model : scenegraph_.mutable_models()) {
     if (!model.physics || model.helper) continue;
+    if (model.ray_grabbed) continue;
     PhysicsBody body;
     body.position = model.position;
     body.velocity = model.velocity;
@@ -1673,7 +1957,7 @@ void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controll
 }
 
 void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& now) {
-  if (gliding_) {
+  if (gliding_ && !cursor_is_ray_held()) {
     const float elapsed = std::chrono::duration<float>(now - glide_start_).count();
     if (elapsed >= glide_duration_s_) {
       cursor_pos_ = glide_to_;
@@ -1701,6 +1985,7 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
   poll_playspace_reset();
   tick_resting(dt, hmd, controllers);
   tick_outline(dt, controllers);
+  tick_ray_drag(dt, controllers);
   tick_physics(dt, controllers);
 }
 

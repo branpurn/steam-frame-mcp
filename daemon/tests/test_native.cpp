@@ -180,6 +180,38 @@ static void test_controller_rays_and_overlay_hits() {
   sf::Mat34 moved = ident;
   moved.m[0][3] += 0.01f;
   CHECK(!sf::mat_nearly_equal(ident, moved));
+
+  float t_aabb = -1.f;
+  CHECK(sf::ray_hits_aabb({-1.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {0.f, 0.f, 0.f},
+                          {0.1f, 0.1f, 0.1f}, &t_aabb));
+  CHECK(std::fabs(t_aabb - 0.9f) < 1e-4f);
+  CHECK(!sf::ray_hits_aabb({-1.f, 1.f, 0.f}, {1.f, 0.f, 0.f}, {0.f, 0.f, 0.f},
+                           {0.1f, 0.1f, 0.1f}, nullptr));
+  float t_inside = -1.f;
+  CHECK(sf::ray_hits_aabb({0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {0.f, 0.f, 0.f},
+                          {0.2f, 0.2f, 0.2f}, &t_inside));
+  CHECK(std::fabs(t_inside) < 1e-4f);
+
+  sf::Quat yaw90 = sf::quat_from_euler_deg(0.f, 90.f, 0.f);
+  float t_obb = -1.f;
+  CHECK(sf::ray_hits_obb({0.f, 0.f, -1.f}, {0.f, 0.f, 1.f}, {0.f, 0.f, 0.f},
+                         {0.4f, 0.1f, 0.05f}, yaw90, &t_obb));
+  CHECK(t_obb > 0.5f);
+
+  float t_cursor = -1.f;
+  CHECK(sf::ray_hits_cursor_overlay({0.f, 1.4f, 0.f}, {0.f, 0.f, -1.f}, {0.f, 1.4f, -1.f},
+                                    sf::kCursorOverlayWidthM, &t_cursor));
+  CHECK(t_cursor > 0.8f && t_cursor < 1.0f);
+
+  sf::ModelRayBounds cube;
+  cube.id = "cube";
+  cube.position = {0.f, 1.4f, -1.f};
+  cube.half_extents = {0.1f, 0.1f, 0.1f};
+  cube.bottom_offset_y = 0.1f;
+  float t_model = -1.f;
+  CHECK(sf::ray_hits_model_bounds({0.f, 1.4f, 0.f}, {0.f, 0.f, -1.f}, cube, &t_model));
+  CHECK(t_model > 0.7f && t_model < 1.1f);
+  CHECK(!sf::ray_hits_model_bounds({0.f, 1.4f, 0.f}, {1.f, 0.f, 0.f}, cube, nullptr));
 }
 
 static void test_tip_component_laser_composition() {
@@ -1026,6 +1058,23 @@ static sf::ControllerSample resting_hand(const char* role, sf::Vec3 pos) {
   return c;
 }
 
+static sf::ControllerSample aiming_hand(const char* role, sf::Vec3 origin, sf::Vec3 target,
+                                        float trigger) {
+  const sf::Vec3 dir = sf::normalize(target - origin);
+  sf::ControllerSample c;
+  c.role = role;
+  c.connected = true;
+  c.pose.valid = true;
+  c.pose.position = origin;
+  c.pose.matrix = sf::controller_aim_pose(origin, dir);
+  c.pose.orientation = sf::mat_to_quat(c.pose.matrix);
+  c.origin = origin;
+  c.direction = dir;
+  c.trigger = trigger >= 0.5f;
+  c.trigger_value = trigger;
+  return c;
+}
+
 static void test_resting_surface_detection() {
   sf::Vec3 hmd{0.f, 1.6f, 0.f};
   sf::RestingSample hand;
@@ -1503,6 +1552,14 @@ static void test_physics_poke_and_grab() {
   blocked.half_extents = {0.08f, 0.08f, 0.08f};
   sf::physics_step(&blocked, dt, world, {trig});
   CHECK(blocked.grabbed_by.empty());
+  trig.outline_dragging = false;
+  trig.ray_dragging = true;
+  sf::PhysicsBody ray_busy;
+  ray_busy.enabled = true;
+  ray_busy.position = {0.f, 1.2f, 0.f};
+  ray_busy.half_extents = {0.08f, 0.08f, 0.08f};
+  sf::physics_step(&ray_busy, dt, world, {trig});
+  CHECK(ray_busy.grabbed_by.empty());
 
   const std::string cfg = std::string("/tmp/sf-mcp-native-grab-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -1838,6 +1895,7 @@ static void test_cursor_bubbles() {
   backend->shutdown();
 }
 
+
 static void test_idle_ticks_skip_shm_allocating_calls() {
   auto backend = sf::make_mock_backend();
   std::string err;
@@ -1966,6 +2024,245 @@ static void test_overlay_dirty_flags() {
   backend->shutdown();
 }
 
+static void test_ray_trigger_model_and_cursor_drag() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-raydrag-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const float dt = 1.f / 60.f;
+
+  // Idle hands so default mock trigger does not steal the grab.
+  sf::ControllerSample idle = resting_hand("left", {-0.4f, 1.4f, 0.2f});
+  sf::mock_set_controllers(backend.get(), {idle});
+
+  sf::Json spawn_static = sf::Json::object();
+  spawn_static.set("source", sf::Json("unit_cube"));
+  spawn_static.set("id", sf::Json("static-cube"));
+  spawn_static.set("x", sf::Json(0.0));
+  spawn_static.set("y", sf::Json(1.4));
+  spawn_static.set("z", sf::Json(-1.0));
+  spawn_static.set("scale", sf::Json(0.2));
+  spawn_static.set("physics", sf::Json(false));
+  CHECK(scene.spawn_3d_model(spawn_static).at("ok").as_bool());
+
+  sf::Vec3 cube_pos{0.f, 1.4f, -1.f};
+  sf::ControllerSample ray = aiming_hand("right", {0.f, 1.4f, 0.f}, cube_pos, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  sf::Json listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("grabbed_by").as_string() == "right");
+
+  const sf::Vec3 moved_origin{0.3f, 1.5f, 0.1f};
+  const sf::Vec3 moved_aim = moved_origin + sf::Vec3{0.f, 0.f, -1.f};
+  ray = aiming_hand("right", moved_origin, moved_aim, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 8; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("x").as_number() > 0.15);
+  CHECK(listed.at("models").items()[0].at("grabbed_by").as_string() == "right");
+  const double held_x = listed.at("models").items()[0].at("x").as_number();
+  const double held_y = listed.at("models").items()[0].at("y").as_number();
+  const double held_z = listed.at("models").items()[0].at("z").as_number();
+
+  ray.trigger_value = 0.f;
+  ray.trigger = false;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 12; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("grabbed_by").is_null());
+  CHECK(std::fabs(listed.at("models").items()[0].at("x").as_number() - held_x) < 0.02);
+  CHECK(std::fabs(listed.at("models").items()[0].at("y").as_number() - held_y) < 0.02);
+  CHECK(std::fabs(listed.at("models").items()[0].at("z").as_number() - held_z) < 0.02);
+
+  sf::Json rem = sf::Json::object();
+  rem.set("id", sf::Json("static-cube"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+
+  sf::Json spawn_phys = sf::Json::object();
+  spawn_phys.set("source", sf::Json("unit_cube"));
+  spawn_phys.set("id", sf::Json("phys-ray"));
+  spawn_phys.set("x", sf::Json(0.0));
+  spawn_phys.set("y", sf::Json(1.2));
+  spawn_phys.set("z", sf::Json(-0.8));
+  spawn_phys.set("scale", sf::Json(0.2));
+  spawn_phys.set("physics", sf::Json(true));
+  CHECK(scene.spawn_3d_model(spawn_phys).at("ok").as_bool());
+
+  sf::Vec3 phys_pos{0.f, 1.2f, -0.8f};
+  ray = aiming_hand("right", {0.f, 1.2f, 0.2f}, phys_pos, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("grabbed_by").as_string() == "right");
+  const double grab_y = listed.at("models").items()[0].at("y").as_number();
+  // Gravity is paused while the trigger holds the body.
+  for (int i = 0; i < 30; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("grabbed_by").as_string() == "right");
+  CHECK(std::fabs(listed.at("models").items()[0].at("y").as_number() - grab_y) < 0.03);
+
+  sf::Vec3 toss_origin = ray.origin;
+  for (int i = 0; i < 6; ++i) {
+    toss_origin = toss_origin + sf::Vec3{0.04f, 0.03f, 0.f};
+    ray = aiming_hand("right", toss_origin, toss_origin + sf::Vec3{0.f, 0.f, -1.f}, 1.f);
+    sf::mock_set_controllers(backend.get(), {idle, ray});
+    scene.tick(dt);
+  }
+  ray.trigger_value = 0.f;
+  ray.trigger = false;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("grabbed_by").is_null());
+  CHECK(listed.at("models").items()[0].at("sleeping").as_bool() == false);
+  CHECK(listed.at("models").items()[0].at("velocity").items()[0].as_number() > 0.2);
+  CHECK(listed.at("models").items()[0].at("velocity").items()[1].as_number() > 0.1);
+
+  rem.set("id", sf::Json("phys-ray"));
+  CHECK(scene.remove_3d_model(rem).at("ok").as_bool());
+
+  // Cursor overlay: grab cancels an in-flight glide and parks the orb.
+  sf::Json place = sf::Json::object();
+  place.set("x", sf::Json(0.0));
+  place.set("y", sf::Json(1.4));
+  place.set("z", sf::Json(-0.7));
+  place.set("duration_s", sf::Json(0.0));
+  CHECK(scene.cursor_glide(place).at("ok").as_bool());
+  sf::Json glide = sf::Json::object();
+  glide.set("x", sf::Json(0.5));
+  glide.set("y", sf::Json(1.4));
+  glide.set("z", sf::Json(-0.7));
+  glide.set("duration_s", sf::Json(2.0));
+  CHECK(scene.cursor_glide(glide).at("ok").as_bool());
+  CHECK(scene.cursor_state().at("gliding").as_bool());
+  CHECK(scene.cursor_state().at("visible").as_bool());
+
+  const sf::Json cursor_json = scene.cursor_state();
+  const sf::Json& live = cursor_json.at("position");
+  const sf::Vec3 cursor_now{static_cast<float>(live.at("x").as_number()),
+                            static_cast<float>(live.at("y").as_number()),
+                            static_cast<float>(live.at("z").as_number())};
+  ray = aiming_hand("right", cursor_now + sf::Vec3{0.f, 0.f, 0.9f}, cursor_now, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  CHECK(scene.cursor_state().at("gliding").as_bool() == false);
+  CHECK(scene.cursor_state().at("visible").as_bool());
+  CHECK(scene.cursor_state().at("alpha").as_number() > 0.9);
+
+  const sf::Vec3 park_origin{0.35f, 1.55f, 0.0f};
+  ray = aiming_hand("right", park_origin, park_origin + sf::Vec3{0.f, 0.f, -1.f}, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 8; ++i) scene.tick(dt);
+  const double parked_x = scene.cursor_state().at("position").at("x").as_number();
+  CHECK(parked_x > 0.2);
+  CHECK(scene.cursor_state().at("visible").as_bool());
+
+  ray.trigger_value = 0.f;
+  ray.trigger = false;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+  scene.tick(dt);
+  CHECK(scene.cursor_state().at("visible").as_bool());
+  CHECK(std::fabs(scene.cursor_state().at("position").at("x").as_number() - parked_x) < 0.05);
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_bubble_never_shows_without_cursor() {
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::ControllerSample idle = resting_hand("left", {-0.5f, 1.4f, 0.3f});
+  idle.trigger_value = 0.f;
+  sf::mock_set_controllers(backend.get(), {idle});
+  scene.tick(0.01f);
+
+  sf::Json before = scene.spatial_state();
+  CHECK(before.at("cursor").at("visible").as_bool() == false);
+  CHECK(before.at("cursor_bubbles").at("visible").as_bool() == false);
+  CHECK(before.at("cursor_bubbles").at("count").as_int() == 0);
+
+  sf::Json bubble = sf::Json::object();
+  bubble.set("kind", sf::Json("reply"));
+  bubble.set("text", sf::Json("hello there"));
+  sf::Json shown = scene.cursor_bubble(bubble);
+  CHECK(shown.at("ok").as_bool());
+  CHECK(shown.at("visible").as_bool());
+  CHECK(shown.at("active_count").as_int() == 1);
+
+  sf::Json after = scene.spatial_state();
+  CHECK(after.at("cursor").at("visible").as_bool());
+  CHECK(after.at("cursor").at("alpha").as_number() > 0.9);
+  CHECK(after.at("cursor_bubbles").at("visible").as_bool());
+  CHECK(after.at("cursor_bubbles").at("count").as_int() == 1);
+  bool saw_cursor_overlay = false;
+  bool saw_bubble_overlay = false;
+  for (const auto& o : after.at("overlays").items()) {
+    if (o.at("key").as_string() == "steam.frame.mcp.cursor") {
+      saw_cursor_overlay = true;
+      CHECK(o.at("visible").as_bool());
+    }
+    if (o.at("key").as_string() == "steam.frame.mcp.cursor_bubbles") {
+      saw_bubble_overlay = true;
+      CHECK(o.at("visible").as_bool());
+    }
+  }
+  CHECK(saw_cursor_overlay);
+  CHECK(saw_bubble_overlay);
+
+  sf::Json clear = sf::Json::object();
+  clear.set("clear", sf::Json(true));
+  CHECK(scene.cursor_bubble(clear).at("active_count").as_int() == 0);
+
+  // Idle fade must not hide the cursor while a bubble is still up.
+  sf::Json keep = sf::Json::object();
+  keep.set("x", sf::Json(0.1));
+  keep.set("y", sf::Json(1.4));
+  keep.set("z", sf::Json(-0.8));
+  keep.set("duration_s", sf::Json(0.0));
+  keep.set("idle_timeout_s", sf::Json(0.0));
+  keep.set("fade_duration_s", sf::Json(0.0));
+  CHECK(scene.cursor_glide(keep).at("ok").as_bool());
+  sf::Json thought = sf::Json::object();
+  thought.set("kind", sf::Json("thought"));
+  thought.set("text", sf::Json("still here"));
+  thought.set("ttl_s", sf::Json(0.2));
+  CHECK(scene.cursor_bubble(thought).at("ok").as_bool());
+  scene.tick(0.05f);
+  sf::Json held = scene.spatial_state();
+  CHECK(held.at("cursor").at("visible").as_bool());
+  CHECK(held.at("cursor_bubbles").at("visible").as_bool());
+  CHECK(held.at("cursor_bubbles").at("count").as_int() == 1);
+
+  scene.tick(0.25f);
+  sf::Json expired = scene.spatial_state();
+  CHECK(expired.at("cursor_bubbles").at("count").as_int() == 0);
+  CHECK(expired.at("cursor_bubbles").at("visible").as_bool() == false);
+  // With idle_timeout 0 the cursor may now fade, but never with a leftover bubble.
+  if (!expired.at("cursor").at("visible").as_bool()) {
+    CHECK(expired.at("cursor_bubbles").at("visible").as_bool() == false);
+  }
+
+  sf::Json hidden = scene.cursor_hide();
+  CHECK(hidden.at("ok").as_bool());
+  CHECK(scene.spatial_state().at("cursor").at("visible").as_bool() == false);
+  sf::Json again = sf::Json::object();
+  again.set("kind", sf::Json("typing"));
+  CHECK(scene.cursor_bubble(again).at("ok").as_bool());
+  sf::Json revived = scene.spatial_state();
+  CHECK(revived.at("cursor").at("visible").as_bool());
+  CHECK(revived.at("cursor_bubbles").at("visible").as_bool());
+  CHECK(revived.at("cursor_bubbles").at("count").as_int() == 1);
+
+  backend->shutdown();
+}
+
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -1993,6 +2290,8 @@ int main() {
   test_cursor_bubbles();
   test_idle_ticks_skip_shm_allocating_calls();
   test_overlay_dirty_flags();
+  test_bubble_never_shows_without_cursor();
+  test_ray_trigger_model_and_cursor_drag();
   test_scenegraph_manager();
   test_scenegraph_via_scene();
   test_png_crop_and_uniform();

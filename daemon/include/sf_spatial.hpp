@@ -102,6 +102,33 @@ LaserRay controller_laser_from_tip(const Mat34& controller_world_pose,
 
 constexpr float kCursorIdleTimeoutS = 5.0f;
 constexpr float kCursorFadeDurationS = 0.65f;
+constexpr float kCursorOverlayWidthM = 0.16f;
+// Trigger threshold shared with tabletop corner-handle drag.
+constexpr float kRayGrabTrigger = 0.5f;
 float cursor_idle_alpha(float idle_s, float idle_timeout_s, float fade_duration_s);
+
+// World-space collider center for a SceneGraph model (matches physics AABB).
+inline Vec3 model_collider_center(Vec3 position, Vec3 half_extents, float bottom_offset_y) {
+  return {position.x, position.y - bottom_offset_y + half_extents.y, position.z};
+}
+
+// Bounding sphere radius from overlay width (square cursor orb).
+inline float cursor_overlay_hit_radius(float width_m) {
+  const float r = width_m * 0.5f;
+  return r > 0.04f ? r : 0.04f;
+}
+
+bool ray_hits_cursor_overlay(Vec3 origin, Vec3 direction, Vec3 cursor_pos, float width_m,
+                             float* t_hit);
+
+struct ModelRayBounds {
+  std::string id;
+  Vec3 position;
+  Vec3 half_extents{0.1f, 0.1f, 0.1f};
+  float bottom_offset_y = 0.1f;
+  Quat rotation{};
+};
+
+bool ray_hits_model_bounds(Vec3 origin, Vec3 direction, const ModelRayBounds& model, float* t_hit);
 
 }  // namespace sf

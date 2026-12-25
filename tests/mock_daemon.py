@@ -77,14 +77,21 @@ class MockDaemon:
         if len(self.bubbles) > 3:
             self.bubbles = self.bubbles[-3:]
         self.cursor["bubble_count"] = len(self.bubbles)
+        self._reveal_cursor_for_bubble()
         return item
 
+    def _reveal_cursor_for_bubble(self) -> None:
+        # A bubble is never shown without the 3D cursor beside it.
+        self.cursor["visible"] = True
+        self.cursor["alpha"] = 1.0
+
     def _bubbles_payload(self, ok: bool = True, error: str | None = None) -> dict[str, Any]:
+        cursor_up = bool(self.cursor.get("visible")) and float(self.cursor.get("alpha") or 0.0) > 0.01
         payload: dict[str, Any] = {
             "ok": ok,
             "active_count": len(self.bubbles),
             "count": len(self.bubbles),
-            "visible": bool(self.bubbles),
+            "visible": bool(self.bubbles) and cursor_up,
             "alpha": 1.0 if self.bubbles else 0.0,
             "bubbles": list(self.bubbles),
         }
@@ -287,6 +294,7 @@ class MockDaemon:
             }
         elif method == "cursor_hide":
             self.cursor["visible"] = False
+            self.cursor["alpha"] = 0.0
             self.bubbles.clear()
             self.cursor["bubble_count"] = 0
             result = {"ok": True, "visible": False, "active_count": 0}

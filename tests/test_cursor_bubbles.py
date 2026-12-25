@@ -84,6 +84,40 @@ def test_cursor_glide_thought(mock_client: DaemonClient) -> None:
     assert state["cursor_bubbles"]["count"] == 0
 
 
+def test_cursor_bubble_never_shows_without_cursor(tmp_path: Path) -> None:
+    sock = str(tmp_path / "bubble-cursor.sock")
+    daemon = MockDaemon(sock)
+    daemon.start()
+    client = DaemonClient(socket_path=sock)
+    tools.set_client(client)
+    try:
+        assert daemon.cursor["visible"] is False
+        shown = tools.cursor_bubble("hello from nowhere", kind="reply")
+        assert shown["ok"] is True
+        assert shown["visible"] is True
+        assert shown["active_count"] == 1
+        state = tools.get_spatial_state()
+        assert state["cursor"]["visible"] is True
+        assert state["cursor"]["alpha"] == 1.0
+        assert state["cursor_bubbles"]["visible"] is True
+        assert state["cursor_bubbles"]["count"] == 1
+
+        hidden = tools.cursor_hide()
+        assert hidden["ok"] is True
+        assert tools.get_spatial_state()["cursor"]["visible"] is False
+        assert tools.get_spatial_state()["cursor_bubbles"]["count"] == 0
+
+        typing = tools.cursor_bubble(kind="typing")
+        assert typing["ok"] is True
+        revived = tools.get_spatial_state()
+        assert revived["cursor"]["visible"] is True
+        assert revived["cursor_bubbles"]["visible"] is True
+        assert revived["cursor_bubbles"]["count"] == 1
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
 def test_cursor_bubble_stack_cap(tmp_path: Path) -> None:
     sock = str(tmp_path / "bubbles.sock")
     daemon = MockDaemon(sock)
