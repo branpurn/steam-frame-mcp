@@ -285,6 +285,7 @@ Json SceneGraphManager::model_json(const Model3D& model) const {
     o.set("grabbed_by", Json(nullptr));
   else
     o.set("grabbed_by", Json(model.grabbed_by));
+  o.set("ray_grabbed", Json(model.ray_grabbed));
   o.set("half_extents", vec3_array(model.half_extents));
   o.set("bottom_offset_y", jnum(model.bottom_offset_y));
   o.set("transform_sgid", Json(model.transform_sgid));

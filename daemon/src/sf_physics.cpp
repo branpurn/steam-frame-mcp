@@ -149,9 +149,38 @@ bool try_grab(PhysicsBody* body, Vec3 aabb_center, Vec3 half,
 
 }  // namespace
 
+bool update_grip_gesture(GripGestureState* state, float grip_value, bool grip_pressed) {
+  if (!state) return false;
+  if (grip_value > 0.f) state->saw_analog = true;
+  if (!state->held) {
+    if (grip_value >= kGripGestureEngage) {
+      state->held = true;
+      state->used_binary_fallback = false;
+    } else if (!state->saw_analog && grip_pressed && grip_value <= 0.f) {
+      state->held = true;
+      state->used_binary_fallback = true;
+    }
+    return state->held;
+  }
+  if (state->used_binary_fallback) {
+    if (!grip_pressed) {
+      state->held = false;
+      state->used_binary_fallback = false;
+    }
+    return state->held;
+  }
+  if (grip_value <= kGripGestureRelease) {
+    state->held = false;
+  }
+  return state->held;
+}
+
 bool controller_wants_grab(const ControllerKinematic& c) {
   if (!c.connected || c.outline_dragging || c.ray_dragging) return false;
-  return c.grip || c.trigger_value >= kGrabTrigger;
+  if (c.trigger_value >= kGrabTrigger) return true;
+  if (c.grip_held) return true;
+  if (c.grip_value >= kGripGestureEngage) return true;
+  return c.grip && c.grip_value <= 0.f;
 }
 
 float aabb_surface_distance(Vec3 center, Vec3 half, Vec3 point) {

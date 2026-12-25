@@ -108,8 +108,10 @@ Json Scene::controller_json(const ControllerSample& c) const {
   Json buttons = Json::object();
   buttons.set("trigger", Json(c.trigger));
   buttons.set("grip", Json(c.grip));
+  buttons.set("grip_touched", Json(c.grip_touched));
   buttons.set("menu", Json(c.menu));
   buttons.set("trigger_value", Json(c.trigger_value));
+  buttons.set("grip_value", Json(c.grip_value));
   item.set("buttons", std::move(buttons));
   item.set("hit", hit_json(c.hit));
   if (c.connected && c.pose.valid) {
@@ -1626,6 +1628,45 @@ int Scene::ray_drag_slot(const std::string& role) const {
   return role == "left" ? 0 : 1;
 }
 
+GripGestureState* Scene::grip_state_for(const std::string& role) {
+  return role == "left" ? &grip_left_ : &grip_right_;
+}
+
+void Scene::sync_grip_gestures(const std::vector<ControllerSample>& controllers) {
+  for (const auto& c : controllers) {
+    if (c.role != "left" && c.role != "right") continue;
+    GripGestureState* st = grip_state_for(c.role);
+    if (!c.connected) {
+      *st = GripGestureState{};
+      continue;
+    }
+    update_grip_gesture(st, c.grip_value, c.grip);
+  }
+}
+
+bool Scene::grip_gesture_held(const std::string& role) const {
+  if (role == "left") return grip_left_.held;
+  if (role == "right") return grip_right_.held;
+  return false;
+}
+
+bool Scene::hand_in_direct_physics_model_reach(const ControllerSample& c) const {
+  const Vec3 hand = c.pose.valid ? c.pose.position : c.origin;
+  for (const auto& model : scenegraph_.models()) {
+    if (model.helper || !model.physics) continue;
+    const ModelRayBounds b = model_ray_bounds(model);
+    const Vec3 center = model_collider_center(b.position, b.half_extents, b.bottom_offset_y);
+    if (aabb_surface_distance(center, b.half_extents, hand) <= kGrabReachM) return true;
+  }
+  return false;
+}
+
+bool Scene::ray_drag_input_held(const ControllerSample& c, RayDragState::Input input) const {
+  if (input == RayDragState::Input::Trigger) return c.trigger_value >= kRayGrabTrigger;
+  if (input == RayDragState::Input::Grip) return grip_gesture_held(c.role);
+  return false;
+}
+
 bool Scene::cursor_is_ray_held() const {
   for (const auto& drag : ray_drags_) {
     if (drag.target == RayDragState::Target::Cursor) return true;
@@ -1657,9 +1698,11 @@ ModelRayBounds Scene::model_ray_bounds(const Model3D& model) const {
 }
 
 void Scene::begin_ray_drag(int slot, const ControllerSample& c, RayDragState::Target target,
-                           const std::string& model_id, float distance_m, Vec3 pos) {
+                           const std::string& model_id, float distance_m, Vec3 pos,
+                           RayDragState::Input input) {
   RayDragState& drag = ray_drags_[slot];
   drag.target = target;
+  drag.input = input;
   drag.hand = c.role;
   drag.model_id = model_id;
   drag.distance_m = std::max(0.05f, distance_m);
@@ -1780,9 +1823,9 @@ void Scene::tick_ray_drag(float dt, const std::vector<ControllerSample>& control
   for (auto& drag : ray_drags_) {
     if (!drag.active()) continue;
     const ControllerSample* hand = controller_for(drag.hand);
-    const bool holding =
-        hand && hand->connected && hand->pose.valid && hand->trigger_value >= kRayGrabTrigger &&
-        !corner_handle_blocks_hand(*hand);
+    const bool holding = hand && hand->connected && hand->pose.valid &&
+                         !corner_handle_blocks_hand(*hand) &&
+                         ray_drag_input_held(*hand, drag.input);
     if (!holding) {
       release_ray_drag(&drag, &pose_changed);
       continue;
@@ -1794,7 +1837,9 @@ void Scene::tick_ray_drag(float dt, const std::vector<ControllerSample>& control
 
   for (const auto& c : controllers) {
     if (!c.connected || !c.pose.valid) continue;
-    if (c.trigger_value < kRayGrabTrigger) continue;
+    const bool trigger_down = c.trigger_value >= kRayGrabTrigger;
+    const bool grip_down = grip_gesture_held(c.role);
+    if (!trigger_down && !grip_down) continue;
     const int slot = ray_drag_slot(c.role);
     if (ray_drags_[slot].active()) continue;
     if (corner_handle_blocks_hand(c)) continue;
@@ -1804,7 +1849,7 @@ void Scene::tick_ray_drag(float dt, const std::vector<ControllerSample>& control
     float best_t = 1e9f;
     Vec3 best_pos{};
 
-    if (cursor_visible_ && cursor_alpha_ > 0.01f && !occupying_cursor) {
+    if (trigger_down && cursor_visible_ && cursor_alpha_ > 0.01f && !occupying_cursor) {
       float t = 0.f;
       if (ray_hits_cursor_overlay(c.origin, c.direction, current_cursor_pos(), kCursorOverlayWidthM,
                                   &t) &&
@@ -1816,31 +1861,37 @@ void Scene::tick_ray_drag(float dt, const std::vector<ControllerSample>& control
       }
     }
 
-    for (const auto& model : scenegraph_.models()) {
-      if (model.helper) continue;
-      if (!model.grabbed_by.empty() && model.grabbed_by != c.role) continue;
-      bool taken = false;
-      for (const auto& id : occupying_models) {
-        if (id == model.id) {
-          taken = true;
-          break;
+    const bool skip_model_rays = hand_in_direct_physics_model_reach(c);
+    if (!skip_model_rays) {
+      for (const auto& model : scenegraph_.models()) {
+        if (model.helper) continue;
+        if (!model.grabbed_by.empty() && model.grabbed_by != c.role) continue;
+        bool taken = false;
+        for (const auto& id : occupying_models) {
+          if (id == model.id) {
+            taken = true;
+            break;
+          }
         }
+        if (taken) continue;
+        float t = 0.f;
+        if (!ray_hits_model_bounds(c.origin, c.direction, model_ray_bounds(model), &t)) continue;
+        if (t >= best_t) continue;
+        best_kind = RayDragState::Target::Model;
+        best_t = t;
+        best_id = model.id;
+        best_pos = model.position;
       }
-      if (taken) continue;
-      float t = 0.f;
-      if (!ray_hits_model_bounds(c.origin, c.direction, model_ray_bounds(model), &t)) continue;
-      if (t >= best_t) continue;
-      best_kind = RayDragState::Target::Model;
-      best_t = t;
-      best_id = model.id;
-      best_pos = model.position;
     }
 
     if (best_kind == RayDragState::Target::None) continue;
     const Vec3 dir = normalize(c.direction);
     float distance = dot(best_pos - c.origin, dir);
     if (distance < 0.05f) distance = 0.05f;
-    begin_ray_drag(slot, c, best_kind, best_id, distance, best_pos);
+    const RayDragState::Input input =
+        (best_kind == RayDragState::Target::Cursor || trigger_down) ? RayDragState::Input::Trigger
+                                                                    : RayDragState::Input::Grip;
+    begin_ray_drag(slot, c, best_kind, best_id, distance, best_pos, input);
     if (best_kind == RayDragState::Target::Cursor) occupying_cursor = true;
     if (best_kind == RayDragState::Target::Model) occupying_models.push_back(best_id);
     pose_changed = true;
@@ -1873,7 +1924,10 @@ void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controll
     k.position = c.pose.valid ? c.pose.position : c.origin;
     k.direction = c.direction;
     k.orientation = c.pose.orientation;
-    k.grip = c.grip;
+    const bool gesture = grip_gesture_held(c.role);
+    k.grip = gesture;
+    k.grip_value = c.grip_value;
+    k.grip_held = gesture;
     k.trigger_value = c.trigger_value;
     k.outline_dragging = outline_.dragging && outline_.drag_hand == c.role;
     k.ray_dragging = hand_is_ray_dragging(c.role);
@@ -1983,6 +2037,7 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
   // Poses/buttons only. Overlay hit tests used to spawn `vrcmd --overlays` every tick.
   const auto controllers = backend_->controllers(false);
   poll_playspace_reset();
+  sync_grip_gestures(controllers);
   tick_resting(dt, hmd, controllers);
   tick_outline(dt, controllers);
   tick_ray_drag(dt, controllers);

@@ -674,9 +674,13 @@ class OpenVrBackend : public VrBackend {
     if (have_state) {
       c.trigger = (st.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_SteamVR_Trigger)) != 0;
       c.grip = (st.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_Grip)) != 0;
+      c.grip_touched = (st.ulButtonTouched & vr::ButtonMaskFromId(vr::k_EButton_Grip)) != 0;
       c.menu = (st.ulButtonPressed & vr::ButtonMaskFromId(vr::k_EButton_ApplicationMenu)) != 0;
       if (vr::k_unControllerStateAxisCount > 1) {
         c.trigger_value = st.rAxis[1].x;
+      }
+      if (vr::k_unControllerStateAxisCount > 2) {
+        c.grip_value = st.rAxis[2].x;
       }
     }
     if (!c.connected) {
