@@ -29,17 +29,30 @@ def test_daemon_unit_has_no_default_target_cycle() -> None:
     wanted_by = _words(daemon, "Install", "WantedBy")
     # WantedBy=default.target makes default.target order After= the unit, so the
     # unit must not also be ordered After=default.target (boot ordering cycle).
-    assert "default.target" in wanted_by
+    assert "default.target" not in wanted_by
     assert "default.target" not in after
-    assert not set(after) & set(wanted_by)
+    # After=X + WantedBy=X is consistent: the wanting unit is ordered Before=
+    # the units it pulls in (verified on-device: steamvr.service Before=
+    # frame-vr-daemon.service, no cycle). Only default.target is forbidden.
+    assert "default.target" not in before
     assert not set(before) & set(after)
 
 
 def test_daemon_unit_ordering_is_clean() -> None:
     daemon = _load(DAEMON_UNIT)
     after = _words(daemon, "Unit", "After")
-    assert "graphical-session-pre.target" in after
+    # Must never start before SteamOS has started SteamVR (with mesavars.sh):
+    # an early VR_Init would auto-spawn vrserver and crash gamescope-session.
+    assert "steamvr.service" in after
+    assert "gamescope-session.service" in after
     assert "pipewire.service" in after
+    assert "steamvr.service" in _words(daemon, "Unit", "Requisite")
+    assert "steamvr.service" in _words(daemon, "Unit", "PartOf")
+    assert "steamvr.service" in _words(daemon, "Install", "WantedBy")
+    pre = daemon.get("Service", "ExecStartPre", fallback="")
+    assert "systemctl --user is-active --quiet steamvr.service" in pre
+    assert "pgrep -x vrserver" in pre
+    assert "exit 1" in pre
     assert "pipewire.service" in _words(daemon, "Unit", "Wants")
     assert daemon.get("Service", "Restart") == "on-failure"
     assert daemon.get("Service", "RestartSec") == "3"
@@ -54,4 +67,6 @@ def test_mcp_unit_ordering_is_clean() -> None:
     assert "default.target" not in after
     assert mcp.get("Service", "Restart") == "on-failure"
     assert mcp.get("Service", "RestartSec") == "3"
-    assert "default.target" in _words(mcp, "Install", "WantedBy")
+    mcp_wanted = _words(mcp, "Install", "WantedBy")
+    assert "steamvr.service" in mcp_wanted
+    assert "default.target" not in mcp_wanted
