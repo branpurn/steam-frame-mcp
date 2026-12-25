@@ -15,6 +15,8 @@ namespace sf {
 namespace {
 
 constexpr const char* kCursorKey = "steam.frame.mcp.cursor";
+constexpr float kOverlayPresentAlphaEps = 0.004f;
+constexpr float kOverlayPresentWidthEps = 0.004f;
 
 Vec3 json_xyz(const Json& params, Vec3 fallback) {
   Vec3 v = fallback;
@@ -195,20 +197,6 @@ Json Scene::spatial_state() {
   Json hmd = pose_json(backend_->hmd_pose());
   hmd.set("projection", projection_json(backend_->hmd_projection()));
   r.set("hmd", std::move(hmd));
-  ControllerSample left;
-  left.role = "left";
-  ControllerSample right;
-  right.role = "right";
-  for (const auto& c : backend_->controllers()) {
-    if (c.role == "left")
-      left = c;
-    else if (c.role == "right")
-      right = c;
-  }
-  Json controllers = Json::object();
-  controllers.set("left", controller_json(left));
-  controllers.set("right", controller_json(right));
-  r.set("controllers", std::move(controllers));
   bool fallback = false;
   r.set("chaperone", chaperone_json(cached_chaperone(&fallback), fallback));
   Json overlays = Json::array();
@@ -227,6 +215,20 @@ Json Scene::spatial_state() {
     overlays.push(std::move(item));
   }
   r.set("overlays", std::move(overlays));
+  ControllerSample left;
+  left.role = "left";
+  ControllerSample right;
+  right.role = "right";
+  for (const auto& c : backend_->controllers(true)) {
+    if (c.role == "left")
+      left = c;
+    else if (c.role == "right")
+      right = c;
+  }
+  Json controllers = Json::object();
+  controllers.set("left", controller_json(left));
+  controllers.set("right", controller_json(right));
+  r.set("controllers", std::move(controllers));
   Json cursor = Json::object();
   cursor.set("visible", Json(cursor_visible_ && cursor_alpha_ > 0.01f));
   cursor.set("position", vec_json(current_cursor_pos()));
@@ -366,10 +368,54 @@ bool Scene::refresh_cursor_texture(std::string* error) {
 }
 
 bool Scene::ensure_cursor(std::string* error) {
-  if (!backend_->create_overlay(kCursorKey, "Frame MCP Cursor", 0.16f, error)) {
-    return false;
+  if (!cursor_overlay_ready_) {
+    if (!backend_->create_overlay(kCursorKey, "Frame MCP Cursor", 0.16f, error)) {
+      return false;
+    }
+    cursor_overlay_ready_ = true;
+    forget_overlay_present(kCursorKey);
   }
   return refresh_cursor_texture(error);
+}
+
+bool Scene::present_overlay(const std::string& key, const Mat34& transform, float alpha,
+                            bool visible) {
+  OverlayPresentCache& st = overlay_present_[key];
+  std::string err;
+  bool ok = true;
+  if (!st.have_transform || !mat_nearly_equal(st.transform, transform)) {
+    if (!backend_->set_overlay_transform(key, transform, &err)) ok = false;
+    st.transform = transform;
+    st.have_transform = true;
+  }
+  if (st.alpha < 0.f || std::fabs(st.alpha - alpha) > kOverlayPresentAlphaEps) {
+    if (!backend_->set_overlay_alpha(key, alpha, &err)) ok = false;
+    st.alpha = alpha;
+  }
+  const int vis = visible ? 1 : 0;
+  if (st.visible != vis) {
+    if (!backend_->show_overlay(key, visible, &err)) ok = false;
+    st.visible = vis;
+  }
+  return ok;
+}
+
+bool Scene::present_overlay_width(const std::string& key, float width_m) {
+  OverlayPresentCache& st = overlay_present_[key];
+  if (st.width_m >= 0.f && std::fabs(st.width_m - width_m) <= kOverlayPresentWidthEps) {
+    return true;
+  }
+  std::string err;
+  if (!backend_->set_overlay_width(key, width_m, &err)) return false;
+  st.width_m = width_m;
+  return true;
+}
+
+void Scene::forget_overlay_present(const std::string& key) { overlay_present_.erase(key); }
+
+bool Scene::overlay_is_shown(const std::string& key) const {
+  auto it = overlay_present_.find(key);
+  return it != overlay_present_.end() && it->second.visible == 1;
 }
 
 void Scene::set_cursor_status(const std::string& status) {
@@ -382,15 +428,11 @@ void Scene::wake_cursor() {
   cursor_visible_ = true;
 }
 
-void Scene::apply_cursor_pose() {
-  PoseSample hmd = backend_->hmd_pose();
+void Scene::apply_cursor_pose(const PoseSample& hmd) {
   const Vec3 pos = current_cursor_pos();
   Mat34 m = billboard_facing_hmd(pos, hmd.valid ? hmd.position : pos + Vec3{0, 0, 1});
-  std::string err;
-  backend_->set_overlay_transform(kCursorKey, m, &err);
-  backend_->set_overlay_alpha(kCursorKey, cursor_alpha_, &err);
   const bool show = cursor_visible_ && cursor_alpha_ > 0.01f;
-  backend_->show_overlay(kCursorKey, show, &err);
+  present_overlay(kCursorKey, m, cursor_alpha_, show);
 }
 
 void Scene::apply_cursor_idle(const std::chrono::steady_clock::time_point& now) {
@@ -518,7 +560,8 @@ Json Scene::cursor_glide(const Json& params) {
     glide_start_ = std::chrono::steady_clock::now();
     cursor_pos_ = glide_from_;
   }
-  apply_cursor_pose();
+  const PoseSample hmd = backend_->hmd_pose();
+  apply_cursor_pose(hmd);
 
   const std::string thought = params.at("thought").as_string("");
   if (!thought.empty()) {
@@ -530,7 +573,7 @@ Json Scene::cursor_glide(const Json& params) {
     push_bubble(thought, "thought", thought_ttl);
     std::string bubble_err;
     if (ensure_bubbles(&bubble_err)) {
-      apply_bubble_pose(1.f);
+      apply_bubble_pose(1.f, hmd);
     }
   }
 
@@ -562,9 +605,12 @@ Json Scene::cursor_hide() {
   gliding_ = false;
   cursor_alpha_ = 0.f;
   cursor_status_.clear();
+  OverlayPresentCache& st = overlay_present_[kCursorKey];
   std::string err;
   backend_->set_overlay_alpha(kCursorKey, 0.f, &err);
   backend_->show_overlay(kCursorKey, false, &err);
+  st.alpha = 0.f;
+  st.visible = 0;
   clear_bubbles();
   Json r = Json::object();
   r.set("ok", Json(true));
@@ -640,9 +686,13 @@ void Scene::hide_bubbles_overlay() {
   bubbles_visible_ = false;
   bubble_pose_valid_ = false;
   if (!bubbles_overlay_ready_) return;
+  OverlayPresentCache& st = overlay_present_[kCursorBubblesOverlayKey];
+  if (st.visible == 0 && st.alpha <= 0.01f) return;
   std::string err;
   backend_->set_overlay_alpha(kCursorBubblesOverlayKey, 0.f, &err);
   backend_->show_overlay(kCursorBubblesOverlayKey, false, &err);
+  st.alpha = 0.f;
+  st.visible = 0;
 }
 
 void Scene::clear_bubbles() {
@@ -682,9 +732,8 @@ bool Scene::refresh_bubbles_texture(std::string* error) {
   return true;
 }
 
-void Scene::apply_bubble_pose(float dt) {
+void Scene::apply_bubble_pose(float dt, const PoseSample& hmd) {
   if (bubbles_.empty() || !bubbles_overlay_ready_) return;
-  PoseSample hmd = backend_->hmd_pose();
   const Vec3 cursor = current_cursor_pos();
   const Vec3 hmd_pos = hmd.valid ? hmd.position : cursor + Vec3{0.f, 0.f, 1.f};
   const Mat34 cursor_bb = billboard_facing_hmd(cursor, hmd_pos);
@@ -703,20 +752,18 @@ void Scene::apply_bubble_pose(float dt) {
     const float k = clampf(dt * kBubbleFollowHz, 0.f, 1.f);
     bubble_pos_ = bubble_pos_ + (target - bubble_pos_) * k;
   }
-  std::string err;
-  if (std::fabs(width - bubble_width_m_) > 0.004f || !bubbles_visible_) {
+  if (std::fabs(width - bubble_width_m_) > kOverlayPresentWidthEps || !bubbles_visible_) {
     bubble_width_m_ = width;
-    backend_->set_overlay_width(kCursorBubblesOverlayKey, bubble_width_m_, &err);
+    present_overlay_width(kCursorBubblesOverlayKey, bubble_width_m_);
   }
   const Mat34 m = billboard_facing_hmd(bubble_pos_, hmd_pos);
-  backend_->set_overlay_transform(kCursorBubblesOverlayKey, m, &err);
-  backend_->set_overlay_alpha(kCursorBubblesOverlayKey, bubble_alpha_, &err);
   const bool show = bubble_alpha_ > 0.01f;
   bubbles_visible_ = show;
-  backend_->show_overlay(kCursorBubblesOverlayKey, show, &err);
+  present_overlay(kCursorBubblesOverlayKey, m, bubble_alpha_, show);
 }
 
-void Scene::tick_bubbles(float dt, const std::chrono::steady_clock::time_point& now) {
+void Scene::tick_bubbles(float dt, const std::chrono::steady_clock::time_point& now,
+                         const PoseSample& hmd) {
   if (bubbles_.empty()) {
     if (bubbles_visible_ || bubble_alpha_ > 0.01f) hide_bubbles_overlay();
     return;
@@ -744,7 +791,7 @@ void Scene::tick_bubbles(float dt, const std::chrono::steady_clock::time_point& 
   bubble_alpha_ = bubble_fade_alpha(remaining);
   std::string err;
   if (!ensure_bubbles(&err)) return;
-  apply_bubble_pose(dt);
+  apply_bubble_pose(dt, hmd);
 }
 
 Json Scene::cursor_bubble(const Json& params) {
@@ -778,7 +825,7 @@ Json Scene::cursor_bubble(const Json& params) {
   const float remaining = bubbles_.back().ttl_s -
                           std::chrono::duration<float>(scene_clock() - bubbles_.back().created_at).count();
   bubble_alpha_ = bubble_fade_alpha(remaining);
-  apply_bubble_pose(1.f);
+  apply_bubble_pose(1.f, backend_->hmd_pose());
   return bubbles_result(true);
 }
 
@@ -814,6 +861,7 @@ Json Scene::draw_callout(const Json& params) {
     r.set("error", Json(err));
     return r;
   }
+  PoseSample hmd = backend_->hmd_pose();
   if (cursor_first) {
     glide_from_ = current_cursor_pos();
     glide_to_ = target;
@@ -824,7 +872,7 @@ Json Scene::draw_callout(const Json& params) {
     // Snap for RPC determinism after requesting the glide; tick() continues easing.
     cursor_pos_ = target;
     gliding_ = false;
-    apply_cursor_pose();
+    apply_cursor_pose(hmd);
   }
 
   const std::string id = params.at("id").as_string("callout-" + std::to_string(next_id_++));
@@ -841,10 +889,9 @@ Json Scene::draw_callout(const Json& params) {
     r.set("error", Json(err));
     return r;
   }
-  PoseSample hmd = backend_->hmd_pose();
+  forget_overlay_present(key);
   Mat34 m = billboard_facing_hmd(target, hmd.position);
-  backend_->set_overlay_transform(key, m, &err);
-  backend_->show_overlay(key, true, &err);
+  present_overlay(key, m, 1.f, true);
 
   Drawing d;
   d.id = id;
@@ -861,7 +908,7 @@ Json Scene::draw_callout(const Json& params) {
     if (len > 1e-4f) to_hmd = to_hmd * (1.f / len);
     cursor_pos_ = target + right * (0.45f * 0.55f) + Vec3{0.f, -0.10f, 0.f} + to_hmd * 0.03f;
     wake_cursor();
-    apply_cursor_pose();
+    apply_cursor_pose(hmd);
   }
 
   Json r = Json::object();
@@ -895,11 +942,12 @@ Json Scene::draw_3d_object(const Json& params) {
     r.set("error", Json(err));
     return r;
   }
+  PoseSample hmd = backend_->hmd_pose();
   if (cursor_first) {
     cursor_pos_ = target;
     gliding_ = false;
     wake_cursor();
-    apply_cursor_pose();
+    apply_cursor_pose(hmd);
   }
   std::string kind = params.at("kind").as_string(params.at("shape").as_string("cube"));
   if (kind != "cube" && kind != "sphere" && kind != "pyramid" && kind != "ring") {
@@ -917,10 +965,9 @@ Json Scene::draw_3d_object(const Json& params) {
     r.set("error", Json(err));
     return r;
   }
-  PoseSample hmd = backend_->hmd_pose();
+  forget_overlay_present(key);
   Mat34 m = billboard_facing_hmd(target, hmd.position);
-  backend_->set_overlay_transform(key, m, &err);
-  backend_->show_overlay(key, true, &err);
+  present_overlay(key, m, 1.f, true);
   Drawing d;
   d.id = id;
   d.kind = kind;
@@ -936,7 +983,7 @@ Json Scene::draw_3d_object(const Json& params) {
     if (len > 1e-4f) to_hmd = to_hmd * (1.f / len);
     cursor_pos_ = target + right * (width * 0.55f) + Vec3{0.f, -0.10f, 0.f} + to_hmd * 0.03f;
     wake_cursor();
-    apply_cursor_pose();
+    apply_cursor_pose(hmd);
   }
 
   Json r = Json::object();
@@ -959,12 +1006,14 @@ Json Scene::clear_drawings(const Json& params) {
     const std::string id = params.at("id").as_string();
     auto it = drawings_.find(id);
     if (it != drawings_.end()) {
+      forget_overlay_present(it->second.overlay_key);
       backend_->destroy_overlay(it->second.overlay_key);
       cleared.push(Json(id));
       drawings_.erase(it);
     }
   } else {
     for (auto& kv : drawings_) {
+      forget_overlay_present(kv.second.overlay_key);
       backend_->destroy_overlay(kv.second.overlay_key);
       cleared.push(Json(kv.first));
     }
@@ -1091,7 +1140,7 @@ ControllerSample Scene::pick_hand(const std::string& role) const {
   left.role = "left";
   ControllerSample right;
   right.role = "right";
-  for (const auto& c : backend_->controllers()) {
+  for (const auto& c : backend_->controllers(false)) {
     if (c.role == "left")
       left = c;
     else if (c.role == "right")
@@ -1386,8 +1435,8 @@ Json Scene::set_object_physics(const Json& params) {
   return r;
 }
 
-void Scene::tick_resting(float dt) {
-  PoseSample hmd = backend_->hmd_pose();
+void Scene::tick_resting(float dt, const PoseSample& hmd,
+                         const std::vector<ControllerSample>& controllers) {
   const Vec3 hmd_pos = hmd.valid ? hmd.position : Vec3{0.f, 1.6f, 0.f};
   RestingHandState* states[2] = {&rest_left_, &rest_right_};
   const char* roles[2] = {"left", "right"};
@@ -1395,7 +1444,7 @@ void Scene::tick_resting(float dt) {
   left.role = "left";
   ControllerSample right;
   right.role = "right";
-  for (const auto& c : backend_->controllers()) {
+  for (const auto& c : controllers) {
     if (c.role == "left")
       left = c;
     else if (c.role == "right")
@@ -1635,19 +1684,22 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
     }
   }
   apply_cursor_idle(now);
-  if (cursor_visible_ || cursor_alpha_ > 0.01f) {
-    apply_cursor_pose();
+  const PoseSample hmd = backend_->hmd_pose();
+  const bool cursor_active = cursor_visible_ && cursor_alpha_ > 0.01f;
+  if (cursor_overlay_ready_ && (cursor_active || overlay_is_shown(kCursorKey))) {
+    apply_cursor_pose(hmd);
   }
-  tick_bubbles(dt, now);
-  PoseSample hmd = backend_->hmd_pose();
+  tick_bubbles(dt, now, hmd);
   for (auto& kv : drawings_) {
     Mat34 m = billboard_facing_hmd(kv.second.position, hmd.position);
-    std::string err;
-    backend_->set_overlay_transform(kv.second.overlay_key, m, &err);
+    OverlayPresentCache& st = overlay_present_[kv.second.overlay_key];
+    const float alpha = st.alpha < 0.f ? 1.f : st.alpha;
+    present_overlay(kv.second.overlay_key, m, alpha, true);
   }
-  const auto controllers = backend_->controllers();
+  // Poses/buttons only. Overlay hit tests used to spawn `vrcmd --overlays` every tick.
+  const auto controllers = backend_->controllers(false);
   poll_playspace_reset();
-  tick_resting(dt);
+  tick_resting(dt, hmd, controllers);
   tick_outline(dt, controllers);
   tick_physics(dt, controllers);
 }

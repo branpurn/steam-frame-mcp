@@ -67,6 +67,15 @@ inline float ease_in_out(float t) {
 
 inline Vec3 mat_translation(const Mat34& m) { return {m.m[0][3], m.m[1][3], m.m[2][3]}; }
 
+inline bool mat_nearly_equal(const Mat34& a, const Mat34& b, float eps = 5e-4f) {
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 4; ++c) {
+      if (std::fabs(a.m[r][c] - b.m[r][c]) > eps) return false;
+    }
+  }
+  return true;
+}
+
 inline Vec3 mat_axis_x(const Mat34& m) { return {m.m[0][0], m.m[1][0], m.m[2][0]}; }
 inline Vec3 mat_axis_y(const Mat34& m) { return {m.m[0][1], m.m[1][1], m.m[2][1]}; }
 inline Vec3 mat_axis_z(const Mat34& m) { return {m.m[0][2], m.m[1][2], m.m[2][2]}; }

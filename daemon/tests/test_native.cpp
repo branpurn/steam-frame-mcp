@@ -174,6 +174,12 @@ static void test_controller_rays_and_overlay_hits() {
   CHECK(std::fabs(sf::cursor_idle_alpha(5.f, 5.f, 0.65f) - 1.f) < 1e-5f);
   CHECK(sf::cursor_idle_alpha(5.65f, 5.f, 0.65f) < 0.05f);
   CHECK(sf::cursor_idle_alpha(1.f, 0.f, 0.f) < 0.01f);
+
+  sf::Mat34 ident = sf::identity_at({0.1f, 1.4f, -0.8f});
+  CHECK(sf::mat_nearly_equal(ident, ident));
+  sf::Mat34 moved = ident;
+  moved.m[0][3] += 0.01f;
+  CHECK(!sf::mat_nearly_equal(ident, moved));
 }
 
 static void test_tip_component_laser_composition() {
@@ -1832,6 +1838,134 @@ static void test_cursor_bubbles() {
   backend->shutdown();
 }
 
+static void test_idle_ticks_skip_shm_allocating_calls() {
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  CHECK(sf::mock_reset_vr_stats(backend.get()));
+
+  for (int i = 0; i < 120; ++i) scene.tick(0.016f);
+
+  sf::MockVrStats stats;
+  CHECK(sf::mock_vr_stats(backend.get(), &stats));
+  CHECK(stats.overlay_texture_uploads == 0);
+  CHECK(stats.overlay_creates == 0);
+  CHECK(stats.overlay_destroys == 0);
+  CHECK(stats.overlay_list_calls == 0);
+  CHECK(stats.controller_hit_scans == 0);
+  CHECK(stats.overlay_transform_sets == 0);
+  CHECK(stats.overlay_show_calls == 0);
+  CHECK(stats.overlay_alpha_sets == 0);
+  CHECK(stats.overlay_width_sets == 0);
+  CHECK(stats.chaperone_calls == 0);
+  CHECK(stats.controller_calls == 120);
+  CHECK(scene.scenegraph().mock_mailbox().send_count() == 0);
+  CHECK(!scene.scenegraph().mock_mailbox().registered());
+
+  sf::Json state = scene.spatial_state();
+  CHECK(state.at("controllers").at("left").at("hit").is_object());
+  CHECK(state.at("controllers").at("left").at("hit").at("overlay_key").as_string() ==
+        "valve.steam.gamepadui.main");
+  CHECK(sf::mock_vr_stats(backend.get(), &stats));
+  CHECK(stats.overlay_list_calls >= 1);
+  CHECK(stats.controller_hit_scans >= 1);
+  backend->shutdown();
+}
+
+static void test_overlay_dirty_flags() {
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+
+  sf::Json glide = sf::Json::object();
+  glide.set("x", sf::Json(0.2));
+  glide.set("y", sf::Json(1.4));
+  glide.set("z", sf::Json(-0.8));
+  glide.set("duration_s", sf::Json(0.0));
+  CHECK(scene.cursor_glide(glide).at("ok").as_bool());
+
+  sf::MockVrStats after_glide;
+  CHECK(sf::mock_vr_stats(backend.get(), &after_glide));
+  CHECK(after_glide.overlay_creates == 1);
+  CHECK(after_glide.overlay_texture_uploads == 1);
+
+  CHECK(sf::mock_reset_vr_stats(backend.get()));
+  for (int i = 0; i < 30; ++i) scene.tick(0.016f);
+  sf::MockVrStats idle;
+  CHECK(sf::mock_vr_stats(backend.get(), &idle));
+  CHECK(idle.overlay_texture_uploads == 0);
+  CHECK(idle.overlay_creates == 0);
+  CHECK(idle.overlay_transform_sets == 0);
+  CHECK(idle.overlay_show_calls == 0);
+  CHECK(idle.overlay_alpha_sets == 0);
+  CHECK(idle.overlay_list_calls == 0);
+  CHECK(idle.controller_hit_scans == 0);
+
+  CHECK(sf::mock_reset_vr_stats(backend.get()));
+  sf::Json status = sf::Json::object();
+  status.set("x", sf::Json(0.2));
+  status.set("y", sf::Json(1.4));
+  status.set("z", sf::Json(-0.8));
+  status.set("duration_s", sf::Json(0.0));
+  status.set("status", sf::Json("thinking"));
+  CHECK(scene.cursor_glide(status).at("ok").as_bool());
+  sf::MockVrStats rebake;
+  CHECK(sf::mock_vr_stats(backend.get(), &rebake));
+  CHECK(rebake.overlay_texture_uploads == 1);
+  CHECK(rebake.overlay_creates == 0);
+
+  CHECK(sf::mock_reset_vr_stats(backend.get()));
+  sf::Json same = sf::Json::object();
+  same.set("x", sf::Json(0.2));
+  same.set("y", sf::Json(1.4));
+  same.set("z", sf::Json(-0.8));
+  same.set("duration_s", sf::Json(0.0));
+  same.set("status", sf::Json("thinking"));
+  CHECK(scene.cursor_glide(same).at("ok").as_bool());
+  sf::MockVrStats same_status;
+  CHECK(sf::mock_vr_stats(backend.get(), &same_status));
+  CHECK(same_status.overlay_texture_uploads == 0);
+  CHECK(same_status.overlay_creates == 0);
+
+  CHECK(sf::mock_reset_vr_stats(backend.get()));
+  sf::PoseSample moved;
+  moved.valid = true;
+  moved.position = {0.4f, 1.6f, 0.2f};
+  moved.matrix = sf::identity_at(moved.position);
+  moved.orientation = sf::mat_to_quat(moved.matrix);
+  CHECK(sf::mock_set_hmd(backend.get(), moved));
+  scene.tick(0.016f);
+  sf::MockVrStats moved_stats;
+  CHECK(sf::mock_vr_stats(backend.get(), &moved_stats));
+  CHECK(moved_stats.overlay_transform_sets >= 1);
+  CHECK(moved_stats.overlay_texture_uploads == 0);
+  CHECK(moved_stats.overlay_creates == 0);
+
+  CHECK(sf::mock_reset_vr_stats(backend.get()));
+  sf::Json bubble = sf::Json::object();
+  bubble.set("kind", sf::Json("reply"));
+  bubble.set("text", sf::Json("hello"));
+  CHECK(scene.cursor_bubble(bubble).at("ok").as_bool());
+  sf::MockVrStats bubbled;
+  CHECK(sf::mock_vr_stats(backend.get(), &bubbled));
+  CHECK(bubbled.overlay_texture_uploads == 1);
+  CHECK(bubbled.overlay_creates == 1);
+
+  CHECK(sf::mock_reset_vr_stats(backend.get()));
+  for (int i = 0; i < 20; ++i) scene.tick(0.016f);
+  sf::MockVrStats bubble_idle;
+  CHECK(sf::mock_vr_stats(backend.get(), &bubble_idle));
+  CHECK(bubble_idle.overlay_texture_uploads == 0);
+  CHECK(bubble_idle.overlay_creates == 0);
+  CHECK(bubble_idle.overlay_list_calls == 0);
+  CHECK(bubble_idle.controller_hit_scans == 0);
+  CHECK(scene.scenegraph().mock_mailbox().send_count() == 0);
+
+  backend->shutdown();
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -1857,6 +1991,8 @@ int main() {
   test_raster();
   test_mock_scene();
   test_cursor_bubbles();
+  test_idle_ticks_skip_shm_allocating_calls();
+  test_overlay_dirty_flags();
   test_scenegraph_manager();
   test_scenegraph_via_scene();
   test_png_crop_and_uniform();

@@ -86,6 +86,7 @@ class MockBackend : public VrBackend {
 
   PoseSample hmd_pose() override {
     std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.hmd_pose_calls;
     if (hmd_override_.valid) return hmd_override_;
     return make_pose({0.f, 1.6f, 0.f});
   }
@@ -136,14 +137,18 @@ class MockBackend : public VrBackend {
     return out;
   }
 
-  std::vector<ControllerSample> controllers() override {
+  std::vector<ControllerSample> controllers(bool compute_overlay_hits) override {
     {
       std::lock_guard<std::mutex> lock(mu_);
+      ++stats_.controller_calls;
+      if (compute_overlay_hits) ++stats_.controller_hit_scans;
       if (controllers_override_) return controllers_custom_;
     }
     std::vector<OverlayQuad> quads;
-    for (const auto& o : overlays()) {
-      quads.push_back(quad_from_sample(o));
+    if (compute_overlay_hits) {
+      for (const auto& o : overlays()) {
+        quads.push_back(quad_from_sample(o));
+      }
     }
 
     ControllerSample left;
@@ -154,7 +159,9 @@ class MockBackend : public VrBackend {
     left.direction = controller_forward(left.pose.matrix);
     left.trigger = true;
     left.trigger_value = 1.f;
-    left.hit = closest_overlay_hit(left.origin, left.direction, quads);
+    if (compute_overlay_hits) {
+      left.hit = closest_overlay_hit(left.origin, left.direction, quads);
+    }
 
     ControllerSample right;
     right.role = "right";
@@ -164,18 +171,23 @@ class MockBackend : public VrBackend {
     right.pose = make_aim_pose(right_origin, right_aim);
     right.origin = right.pose.position;
     right.direction = controller_forward(right.pose.matrix);
-    right.hit = closest_overlay_hit(right.origin, right.direction, quads);
+    if (compute_overlay_hits) {
+      right.hit = closest_overlay_hit(right.origin, right.direction, quads);
+    }
 
     return {left, right};
   }
 
   ChaperoneBounds chaperone(bool* used_file_fallback) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.chaperone_calls;
     if (used_file_fallback) *used_file_fallback = false;
     return chaperone_from_play_area(2.0f, 2.0f);
   }
 
   std::vector<OverlaySample> overlays() override {
     std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.overlay_list_calls;
     std::vector<OverlaySample> out;
     auto add_system = [&](const char* key, const char* type, Vec3 pos, float width) {
       OverlaySample o;
@@ -217,6 +229,7 @@ class MockBackend : public VrBackend {
                       std::string* error) override {
     (void)error;
     std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.overlay_creates;
     Overlay o;
     o.name = name;
     o.width_m = width_m;
@@ -235,6 +248,7 @@ class MockBackend : public VrBackend {
   bool set_overlay_texture(const std::string& key, const OverlayTexture& tex,
                            std::string* error) override {
     std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.overlay_texture_uploads;
     auto it = overlays_.find(key);
     if (it == overlays_.end()) {
       if (error) *error = "unknown overlay";
@@ -251,6 +265,7 @@ class MockBackend : public VrBackend {
   bool set_overlay_transform(const std::string& key, const Mat34& transform,
                              std::string* error) override {
     std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.overlay_transform_sets;
     auto it = overlays_.find(key);
     if (it == overlays_.end()) {
       if (error) *error = "unknown overlay";
@@ -262,6 +277,7 @@ class MockBackend : public VrBackend {
 
   bool show_overlay(const std::string& key, bool visible, std::string* error) override {
     std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.overlay_show_calls;
     auto it = overlays_.find(key);
     if (it == overlays_.end()) {
       if (error) *error = "unknown overlay";
@@ -273,6 +289,7 @@ class MockBackend : public VrBackend {
 
   bool set_overlay_alpha(const std::string& key, float alpha, std::string* error) override {
     std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.overlay_alpha_sets;
     auto it = overlays_.find(key);
     if (it == overlays_.end()) {
       if (error) *error = "unknown overlay";
@@ -284,6 +301,7 @@ class MockBackend : public VrBackend {
 
   bool set_overlay_width(const std::string& key, float width_m, std::string* error) override {
     std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.overlay_width_sets;
     auto it = overlays_.find(key);
     if (it == overlays_.end()) {
       if (error) *error = "unknown overlay";
@@ -301,6 +319,7 @@ class MockBackend : public VrBackend {
 
   bool destroy_overlay(const std::string& key) override {
     std::lock_guard<std::mutex> lock(mu_);
+    ++stats_.overlay_destroys;
     overlays_.erase(key);
     return true;
   }
@@ -337,6 +356,16 @@ class MockBackend : public VrBackend {
     return haptic_us_;
   }
 
+  MockVrStats stats() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return stats_;
+  }
+
+  void reset_stats() {
+    std::lock_guard<std::mutex> lock(mu_);
+    stats_ = MockVrStats{};
+  }
+
  private:
   struct Overlay {
     std::string name;
@@ -361,6 +390,7 @@ class MockBackend : public VrBackend {
   int haptic_count_ = 0;
   std::string haptic_role_;
   unsigned short haptic_us_ = 0;
+  MockVrStats stats_{};
 };
 
 std::unique_ptr<VrBackend> make_mock_backend() { return std::make_unique<MockBackend>(); }
@@ -392,6 +422,20 @@ std::string mock_haptic_role(VrBackend* backend) {
 unsigned short mock_haptic_duration_us(VrBackend* backend) {
   auto* mock = dynamic_cast<MockBackend*>(backend);
   return mock ? mock->haptic_duration_us() : 0;
+}
+
+bool mock_vr_stats(VrBackend* backend, MockVrStats* out) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  if (!mock || !out) return false;
+  *out = mock->stats();
+  return true;
+}
+
+bool mock_reset_vr_stats(VrBackend* backend) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  if (!mock) return false;
+  mock->reset_stats();
+  return true;
 }
 
 }  // namespace sf

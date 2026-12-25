@@ -65,7 +65,7 @@ class Scene {
   Vec3 current_cursor_pos() const;
   bool ensure_cursor(std::string* error);
   bool refresh_cursor_texture(std::string* error);
-  void apply_cursor_pose();
+  void apply_cursor_pose(const PoseSample& hmd);
   void wake_cursor();
   void apply_cursor_idle(const std::chrono::steady_clock::time_point& now);
   void set_cursor_status(const std::string& status);
@@ -77,8 +77,13 @@ class Scene {
   void hide_bubbles_overlay();
   bool ensure_bubbles(std::string* error);
   bool refresh_bubbles_texture(std::string* error);
-  void apply_bubble_pose(float dt);
-  void tick_bubbles(float dt, const std::chrono::steady_clock::time_point& now);
+  void apply_bubble_pose(float dt, const PoseSample& hmd);
+  void tick_bubbles(float dt, const std::chrono::steady_clock::time_point& now,
+                    const PoseSample& hmd);
+  bool present_overlay(const std::string& key, const Mat34& transform, float alpha, bool visible);
+  bool present_overlay_width(const std::string& key, float width_m);
+  void forget_overlay_present(const std::string& key);
+  bool overlay_is_shown(const std::string& key) const;
   StagingInput make_staging_input();
   Vec3 resolve_target(const Json& params, bool* staged, StagingResult* staging);
   Json vec_json(Vec3 v) const;
@@ -89,7 +94,8 @@ class Scene {
   Json controller_json(const ControllerSample& c) const;
   Json hit_json(const OverlayHit& hit) const;
   void tick_locked(float dt, const std::chrono::steady_clock::time_point& now);
-  void tick_resting(float dt);
+  void tick_resting(float dt, const PoseSample& hmd,
+                    const std::vector<ControllerSample>& controllers);
   void poll_playspace_reset();
   void promote_surface(Surface* surface);
   void tick_outline(float dt, const std::vector<ControllerSample>& controllers);
@@ -112,6 +118,7 @@ class Scene {
   float glide_duration_s_ = 0.45f;
   std::string cursor_status_;
   std::string rendered_status_{"\x1"};  // sentinel so the first bake always runs
+  bool cursor_overlay_ready_ = false;
   float cursor_alpha_ = 1.f;
   float idle_timeout_s_ = kCursorIdleTimeoutS;
   float fade_duration_s_ = kCursorFadeDurationS;
@@ -149,6 +156,15 @@ class Scene {
   bool bubbles_dirty_ = false;
   float bubble_alpha_ = 0.f;
   float bubble_width_m_ = 0.32f;
+
+  struct OverlayPresentCache {
+    Mat34 transform{};
+    float alpha = -1.f;
+    float width_m = -1.f;
+    int visible = -1;
+    bool have_transform = false;
+  };
+  std::map<std::string, OverlayPresentCache> overlay_present_;
 };
 
 }  // namespace sf
