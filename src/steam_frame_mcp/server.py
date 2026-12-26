@@ -37,6 +37,19 @@ def get_battery_status() -> dict[str, Any]:
 
 
 @mcp.tool
+def performance_mode(mode: str | None = None, status: str | None = None) -> dict[str, Any]:
+    """Get or set the Steam Frame OEM performance profile via /usr/bin/steamosctl.
+
+    Steam Frame ARM64 exposes three discrete notches (Performance, Balanced,
+    Powersave) and no continuous TDP slider. Omit mode to read the current
+    profile and available notches. Friendly aliases (perf/high, mid/default,
+    battery/eco/low, …) are accepted. Reads skip auto-bubble unless status is
+    passed; mutations piggyback a thought bubble ("Setting performance mode").
+    """
+    return tools.performance_mode(mode=mode, status=status)
+
+
+@mcp.tool
 def get_spatial_state() -> dict[str, Any]:
     """Return HMD pose, left/right controller laser rays and overlay hits, chaperone, overlays, and Gamescope windows."""
     return tools.get_spatial_state()
