@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Any
 
 from steam_frame_mcp.capture import capture_screen as capture_screen_impl
-from steam_frame_mcp.capture import capture_v4l2_png, default_fov_path, png_is_blank, read_png_rgba
+from steam_frame_mcp.capture import (
+    capture_v4l2_png,
+    default_fov_path,
+    png_is_blank,
+    read_png_rgba,
+)
+from steam_frame_mcp.capture import record_clip as record_clip_impl
 from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
 from steam_frame_mcp.dashboard_cdp import (
     DEFAULT_GAP_M,
@@ -794,6 +800,29 @@ async def capture_fov(
     if crop_path:
         payload["crop_path"] = crop_path
     return _attach_image_fields(payload, out, include_base64)
+
+
+async def record_clip(
+    duration_s: float = 10.0,
+    fps: int = 30,
+    max_width: int = 1280,
+    audio: bool = False,
+    path: str | None = None,
+    device: str = "/dev/video99",
+) -> dict[str, Any]:
+    """Record an MP4 clip of the SteamVR headset mirror via ffmpeg/libx264."""
+    avatar = _avatar_glide(CURSOR_STATUS["record"])
+    result = await record_clip_impl(
+        duration_s=duration_s,
+        fps=fps,
+        max_width=max_width,
+        audio=audio,
+        path=path,
+        device=device,
+    )
+    if avatar:
+        result["cursor"] = avatar
+    return result
 
 
 async def capture_spatial_snapshot(

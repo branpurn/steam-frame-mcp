@@ -19,6 +19,7 @@ EXPECTED_TOOLS = {
     "close_window",
     "capture_screen",
     "capture_fov",
+    "record_clip",
     "capture_spatial_snapshot",
     "list_spatial_snapshots",
     "delete_spatial_snapshot",
