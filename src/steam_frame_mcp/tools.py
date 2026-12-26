@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from steam_frame_mcp.audio import control_volume as control_audio_volume
+from steam_frame_mcp.battery import get_battery_status as get_battery_status_impl
 from steam_frame_mcp.capture import capture_screen as capture_screen_impl
 from steam_frame_mcp.capture import (
     capture_v4l2_png,
@@ -368,6 +369,11 @@ def _avatar_glide(
 
 def health_check() -> dict[str, Any]:
     return health_check_impl(get_client())
+
+
+def get_battery_status() -> dict[str, Any]:
+    """Read headset and peripheral battery status from Linux sysfs. Read-only."""
+    return get_battery_status_impl()
 
 
 def get_spatial_state() -> dict[str, Any]:

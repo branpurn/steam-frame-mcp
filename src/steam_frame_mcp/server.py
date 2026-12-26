@@ -28,6 +28,15 @@ def health_check() -> dict[str, Any]:
 
 
 @mcp.tool
+def get_battery_status() -> dict[str, Any]:
+    """Read headset and peripheral battery status from Linux /sys/class/power_supply.
+
+    Pure sysfs read: no polling, no subprocess, no in-headset bubble.
+    """
+    return tools.get_battery_status()
+
+
+@mcp.tool
 def get_spatial_state() -> dict[str, Any]:
     """Return HMD pose, left/right controller laser rays and overlay hits, chaperone, overlays, and Gamescope windows."""
     return tools.get_spatial_state()

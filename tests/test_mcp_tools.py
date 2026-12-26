@@ -11,6 +11,7 @@ from tests.mock_daemon import MockDaemon
 
 EXPECTED_TOOLS = {
     "health_check",
+    "get_battery_status",
     "get_spatial_state",
     "list_windows",
     "launch_floating_app",
