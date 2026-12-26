@@ -18,9 +18,11 @@ from steam_frame_mcp.dashboard_cdp import (
     OP_PING,
     OP_PONG,
     OP_TEXT,
+    PARENT_HEAD,
     decode_ws_frame,
     encode_ws_frame,
     move_js_nudge_order,
+    parent_js_scale_guard,
     ws_accept_key,
 )
 from steam_frame_mcp.server import mcp
@@ -77,6 +79,13 @@ class MockCDPServer:
         self.dashboard_api_missing = False
         self.relatch_count = 0
         self.relatch_missing = False
+        self.existing_parent = ""
+        self.existing_xf: dict[str, Any] = {
+            "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+            "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
+            "translation": {"x": 0.0, "y": 0.06, "z": -0.06},
+        }
+        self.xf_missing = False
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -228,11 +237,14 @@ class MockCDPServer:
                     "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
                     "translation": {"x": 0.0, "y": 0.06, "z": -0.06},
                 },
+                "sParentDevice": self.existing_parent,
                 "dock_location": 4,
             }
         if self.missing_until > 0:
             self.missing_until -= 1
             return {"ok": False, "error": "floating component not found"}
+        if "setState" in expression and "sParentDevice" in expression:
+            return self._eval_parent(payload)
         old_xf = {
             "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
             "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
@@ -260,6 +272,60 @@ class MockCDPServer:
             "old_xf": old_xf,
             "new_xf": new_xf,
             "restored_overlay_key": payload.get("refKey"),
+        }
+
+    def _eval_parent(self, payload: dict[str, Any]) -> dict[str, Any]:
+        old_xf: dict[str, Any] = {}
+        if not self.xf_missing:
+            old_xf = {
+                "rotation": dict(
+                    self.existing_xf.get("rotation") or {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0}
+                ),
+                "translation": dict(
+                    self.existing_xf.get("translation") or {"x": 0.0, "y": 0.06, "z": -0.06}
+                ),
+            }
+            if self.existing_xf.get("scale"):
+                old_xf["scale"] = dict(self.existing_xf["scale"])
+        old_trans = old_xf.get("translation") if isinstance(old_xf.get("translation"), dict) else {}
+        translation = {
+            "x": float(old_trans.get("x", 0.0)),
+            "y": float(old_trans.get("y", 0.0)),
+            "z": float(old_trans.get("z", 0.0)),
+        }
+        if payload.get("delta"):
+            delta = payload["delta"]
+            translation["x"] += float(delta.get("x") or 0.0)
+            translation["y"] += float(delta.get("y") or 0.0)
+            translation["z"] += float(delta.get("z") or 0.0)
+        if payload.get("translation"):
+            translation = {
+                "x": float(payload["translation"]["x"]),
+                "y": float(payload["translation"]["y"]),
+                "z": float(payload["translation"]["z"]),
+            }
+        scale = payload.get("scale") or old_xf.get("scale") or {"x": 1.0, "y": 1.0, "z": 1.0}
+        rotation = payload.get("rotation") or old_xf.get("rotation") or {
+            "w": 1.0,
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0,
+        }
+        new_xf = {"rotation": rotation, "scale": scale, "translation": translation}
+        parent = payload.get("parentDevice")
+        if parent is None:
+            parent = ""
+        old_parent = self.existing_parent
+        self.existing_parent = parent
+        self.existing_xf = new_xf
+        self.xf_missing = False
+        return {
+            "ok": True,
+            "sParentDevice": parent,
+            "old_parent": old_parent,
+            "old_xf": old_xf,
+            "xfTransform": new_xf,
+            "new_xf": new_xf,
         }
 
     def _eval_dashboard(self, expression: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -439,6 +505,71 @@ def test_nudge_race_order_in_move_js_template() -> None:
     assert order["set_just_floated"] < order["set_state"]
     assert order["switch_overlay"] < order["set_state"]
     assert "m_NudgeReactionHandle" not in expression
+
+
+def test_parent_js_always_includes_scale_and_clears_stuck_drag() -> None:
+    expression = cdp._build_parent_expression(
+        SPAWNED_KEY,
+        PARENT_HEAD,
+        translation={"x": 0.0, "y": -0.15, "z": -1.2},
+        rotation={"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+    )
+    guard = parent_js_scale_guard(expression)
+    assert guard["scale_in_xf"] > 0
+    assert guard["set_being_dragged"] > 0
+    assert guard["set_just_floated"] > 0
+    assert guard["set_state"] > 0
+    assert guard["set_being_dragged"] < guard["set_state"]
+    assert '"parentDevice":"/user/head"' in expression
+    payload = {
+        "targetKey": SPAWNED_KEY,
+        "parentDevice": PARENT_HEAD,
+        "translation": {"x": 0.0, "y": -0.15, "z": -1.2},
+        "delta": None,
+        "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+        "scale": None,
+    }
+    assert json.dumps(payload, separators=(",", ":")) in expression
+
+
+def test_set_floating_parent_hmd_one_call(mock_cdp) -> None:
+    attached = cdp.set_floating_parent(
+        SPAWNED_KEY,
+        PARENT_HEAD,
+        translation={"x": 0.0, "y": -0.15, "z": -1.2},
+        rotation={"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+        port=mock_cdp.port,
+    )
+    assert attached["ok"] is True
+    assert attached["sParentDevice"] == PARENT_HEAD
+    xf = attached["xfTransform"]
+    assert xf["translation"] == {"x": 0.0, "y": -0.15, "z": -1.2}
+    assert xf["rotation"] == {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0}
+    assert xf["scale"] == {"x": 1.0, "y": 1.0, "z": 1.0}
+    parent_evals = [e for e in mock_cdp.evaluated if "sParentDevice" in e and "setState" in e]
+    assert len(parent_evals) == 1
+    assert mock_cdp.payloads[-1]["parentDevice"] == PARENT_HEAD
+
+
+def test_set_floating_parent_preserves_and_defaults_scale(mock_cdp) -> None:
+    mock_cdp.existing_xf["scale"] = {"x": 1.5, "y": 1.5, "z": 1.5}
+    preserved = cdp.set_floating_parent(
+        SPAWNED_KEY,
+        PARENT_HEAD,
+        translation={"x": 0.0, "y": -0.15, "z": -1.2},
+        port=mock_cdp.port,
+    )
+    assert preserved["xfTransform"]["scale"] == {"x": 1.5, "y": 1.5, "z": 1.5}
+
+    mock_cdp.existing_xf = {
+        "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+        "translation": {"x": 0.1, "y": 1.0, "z": -0.8},
+    }
+    defaulted = cdp.set_floating_parent(SPAWNED_KEY, "", port=mock_cdp.port)
+    assert defaulted["ok"] is True
+    assert defaulted["sParentDevice"] == ""
+    assert defaulted["xfTransform"]["scale"] == {"x": 1.0, "y": 1.0, "z": 1.0}
+    assert defaulted["xfTransform"]["translation"]["z"] == pytest.approx(-0.8)
 
 
 def test_get_systemui_ws_url_and_move(mock_cdp, monkeypatch) -> None:
@@ -704,25 +835,28 @@ def test_tools_launch_hmd_follow_docks_world(mock_cdp, monkeypatch) -> None:
     listed = [{"window_id": 2, "pid": 1, "overlay_key": DESKTOP_KEY, "focused": True}]
     keys = [DESKTOP_KEY]
     docked = _stub_launch(monkeypatch, listed, keys)
-    started: list[tuple[str, str]] = []
     monkeypatch.setattr(tools, "_avatar_glide", lambda *a, **k: None)
-    monkeypatch.setattr(
-        tools.follow_controller,
-        "start",
-        lambda key, mode, offset=None, **_k: started.append((key, mode))
-        or {"ok": True, "follow": mode, "overlay_key": key},
-    )
     out = tools.launch_floating_app(
         ["konsole"],
         timeout_s=1.0,
         follow="hmd",
         move_cursor=False,
+        offset_x=0.0,
+        offset_y=-0.15,
+        offset_z=-1.2,
     )
     assert out["ok"] is True
     assert out["follow"] == "hmd"
     assert out["follow_offset"]["z"] == pytest.approx(-1.2)
+    assert out["sParentDevice"] == PARENT_HEAD
+    xf = out["xfTransform"]
+    assert xf["translation"] == {"x": 0.0, "y": -0.15, "z": -1.2}
+    assert xf["rotation"] == {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0}
+    assert xf["scale"] == {"x": 1.0, "y": 1.0, "z": 1.0}
     assert docked == [(SPAWNED_KEY, "world")]
-    assert started == [(SPAWNED_KEY, "hmd")]
+    parent_payloads = [p for p in mock_cdp.payloads if p.get("parentDevice") == PARENT_HEAD]
+    assert parent_payloads
+    assert parent_payloads[-1]["translation"]["z"] == pytest.approx(-1.2)
 
 
 def test_tools_launch_forwards_placement(mock_cdp, monkeypatch) -> None:

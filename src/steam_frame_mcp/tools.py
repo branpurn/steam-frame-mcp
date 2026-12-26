@@ -20,6 +20,7 @@ from steam_frame_mcp.capture import record_clip as record_clip_impl
 from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
 from steam_frame_mcp.dashboard_cdp import (
     DEFAULT_GAP_M,
+    PLACEMENT_RETRY_S,
     resolve_placement_pose,
 )
 from steam_frame_mcp.dashboard_cdp import control_dashboard as control_dashboard_cdp
@@ -63,8 +64,9 @@ from steam_frame_mcp.spatial import (
     park_beside_panel,
 )
 from steam_frame_mcp.window_follow import (
+    FOLLOW_HMD,
     FOLLOW_WORLD,
-    follow_controller,
+    apply_window_follow,
     normalize_follow,
     resolve_head_offset,
 )
@@ -350,7 +352,7 @@ def launch_floating_app(
     launch_x, launch_y, launch_z = x, y, z
     launch_position = position
     if following:
-        # vrwebui_dashboard has no HMD dock: float to world first, then follow.
+        # Float to world first, then native-parent to /user/head in one CDP call.
         dock_location = "world"
         launch_x = launch_y = launch_z = None
         launch_position = None
@@ -396,9 +398,18 @@ def launch_floating_app(
         offset = resolve_head_offset(
             offset_x=offset_x, offset_y=offset_y, offset_z=offset_z, x=x, y=y, z=z
         )
-        started = follow_controller.start(result.overlay_key, follow_mode, offset)
-        out["follow"] = started.get("follow", follow_mode)
+        attached = apply_window_follow(
+            result.overlay_key, follow_mode, offset=offset, retry_s=PLACEMENT_RETRY_S
+        )
+        out["follow"] = attached.get("follow", follow_mode)
         out["follow_offset"] = offset.as_dict()
+        out["sParentDevice"] = attached.get("sParentDevice")
+        xf = attached.get("xfTransform") or attached.get("new_xf")
+        if xf is not None:
+            out["xfTransform"] = xf
+        if not attached.get("ok"):
+            warning = str(attached.get("hint") or attached.get("error") or "hmd parent attach failed")
+            out["follow_warning"] = warning
     if parked or avatar:
         out["cursor"] = parked or avatar
     return out
@@ -431,47 +442,64 @@ def move_floating_window(
             follow_mode = normalize_follow(follow)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
-        if follow_mode == FOLLOW_WORLD:
-            follow_controller.stop(overlay_key, reason="world")
-        else:
+        if follow_mode == FOLLOW_HMD:
             offset = resolve_head_offset(
                 offset_x=offset_x, offset_y=offset_y, offset_z=offset_z, x=x, y=y, z=z
             )
-            started = follow_controller.start(overlay_key, follow_mode, offset)
-            started["overlay_key"] = overlay_key
+            attached = apply_window_follow(overlay_key, follow_mode, offset=offset)
             use_cursor = resolve_auto_cursor(move_cursor)
-            started["move_cursor"] = use_cursor
+            attached["move_cursor"] = use_cursor
             if use_cursor:
                 avatar = _avatar_glide("Moving window", move_cursor=True, overlay_key=overlay_key)
                 if avatar:
-                    started["cursor"] = avatar
-            return started
-    state = _daemon_call("get_spatial_state")
-    if "error" in state and not state.get("overlays"):
-        state = {"overlays": []}
-    try:
-        pose = resolve_placement_pose(
-            state=state,
-            position=position,
-            relative_to=relative_to,
-            gap_m=gap_m,
-            x=x,
-            y=y,
-            z=z,
-            dx=dx,
-            dy=dy,
-            dz=dz,
-            windows=_listed_windows(),
-        )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    moved = move_floating_window_cdp(
-        overlay_key,
-        translation=pose.get("translation"),
-        delta=pose.get("delta"),
-        rotation=pose.get("rotation"),
-        restore_overlay_key=restore_overlay_key,
+                    attached["cursor"] = avatar
+            return attached
+    has_placement = bool(
+        position
+        or (x is not None and y is not None and z is not None)
+        or dx is not None
+        or dy is not None
+        or dz is not None
     )
+    pose: dict[str, Any] = {}
+    if follow_mode == FOLLOW_WORLD and not has_placement:
+        moved = apply_window_follow(overlay_key, FOLLOW_WORLD)
+    else:
+        state = _daemon_call("get_spatial_state")
+        if "error" in state and not state.get("overlays"):
+            state = {"overlays": []}
+        try:
+            pose = resolve_placement_pose(
+                state=state,
+                position=position,
+                relative_to=relative_to,
+                gap_m=gap_m,
+                x=x,
+                y=y,
+                z=z,
+                dx=dx,
+                dy=dy,
+                dz=dz,
+                windows=_listed_windows(),
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if follow_mode == FOLLOW_WORLD:
+            moved = apply_window_follow(
+                overlay_key,
+                FOLLOW_WORLD,
+                translation=pose.get("translation"),
+                delta=pose.get("delta"),
+                rotation=pose.get("rotation"),
+            )
+        else:
+            moved = move_floating_window_cdp(
+                overlay_key,
+                translation=pose.get("translation"),
+                delta=pose.get("delta"),
+                rotation=pose.get("rotation"),
+                restore_overlay_key=restore_overlay_key,
+            )
     moved["overlay_key"] = overlay_key
     if pose.get("position"):
         moved["position"] = pose["position"]
@@ -512,8 +540,6 @@ def close_window(
         avatar = _avatar_glide(
             "Closing window", move_cursor=use_cursor, overlay_key=overlay_key
         )
-    if overlay_key:
-        follow_controller.stop(overlay_key, reason="closed")
     result = close_window_impl(pid=pid, window_id=window_id)
     result["move_cursor"] = use_cursor
     if avatar:
