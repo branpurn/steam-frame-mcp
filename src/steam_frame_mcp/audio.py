@@ -16,6 +16,11 @@ WPCTL_SOURCE = "@DEFAULT_AUDIO_SOURCE@"
 TARGET_OUTPUT = "output"
 TARGET_MIC = "mic"
 _VOLUME_RE = re.compile(r"Volume:\s*([0-9]*\.?[0-9]+)\s*(\[MUTED\])?", re.IGNORECASE)
+_INSPECT_ID_RE = re.compile(r"(?m)^id\s+(\d+)\b")
+_DRIVER_ID_RE = re.compile(r"\bnode\.driver-id\s*=\s*\"?(\d+)\"?")
+_NODE_NAME_RE = re.compile(r"\bnode\.name\s*=\s*\"([^\"]*)\"")
+_ALSA_LOOPBACK_RE = re.compile(r"\balsa\.loopback\s*=\s*\"?true\"?", re.IGNORECASE)
+_LOOPBACK_NAME_MARK = "alsa_loopback_device."
 
 MuteArg = bool | Literal["toggle"]
 AudioTarget = Literal["output", "mic"]
@@ -140,6 +145,58 @@ def set_mute(wpctl_target: str, mute_flag: str) -> None:
         raise RuntimeError(detail or "wpctl set-mute failed")
 
 
+def parse_alsa_loopback_driver_id(text: str) -> str | None:
+    """Return the numeric physical driver node id for a PipeWire ALSA loopback source.
+
+    Steam Frame's default mic is often a loopback wrapper (`alsa.loopback = "true"` or
+    `alsa_loopback_device.` in `node.name`) whose live capture path is the ALSA
+    hardware node in `node.driver-id`. PipeWire node ids change across reboots.
+    """
+    blob = text or ""
+    node_name_match = _NODE_NAME_RE.search(blob)
+    node_name = node_name_match.group(1) if node_name_match else ""
+    is_loopback = bool(_ALSA_LOOPBACK_RE.search(blob)) or _LOOPBACK_NAME_MARK in node_name
+    if not is_loopback:
+        return None
+    driver_match = _DRIVER_ID_RE.search(blob)
+    if not driver_match:
+        return None
+    driver_id = driver_match.group(1)
+    inspect_id_match = _INSPECT_ID_RE.search(blob)
+    if inspect_id_match and inspect_id_match.group(1) == driver_id:
+        return None
+    return driver_id
+
+
+def resolve_mic_physical_node_id() -> str | None:
+    """Inspect `@DEFAULT_AUDIO_SOURCE@` and return its physical ALSA capture node id.
+
+    Falls back to None (caller uses `@DEFAULT_AUDIO_SOURCE@` alone) when inspect
+    fails, the source is not a loopback, or `node.driver-id` is missing/non-numeric.
+    """
+    try:
+        proc = run_wpctl(["inspect", WPCTL_SOURCE])
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    text = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    return parse_alsa_loopback_driver_id(text)
+
+
+def mic_volume_nodes() -> tuple[str, list[str], dict[str, Any]]:
+    """Return (read_target, write_targets, extra_metadata) for the mic source."""
+    logical = WPCTL_SOURCE
+    driver_id = resolve_mic_physical_node_id()
+    if not driver_id:
+        return logical, [logical], {}
+    extra = {
+        "physical_node_id": driver_id,
+        "loopback_target": logical,
+    }
+    return driver_id, [driver_id, logical], extra
+
+
 def control_volume(
     target: AudioTarget,
     volume_percent: int | None = None,
@@ -178,14 +235,21 @@ def control_volume(
             error="wpctl not found at /usr/bin/wpctl",
         )
 
+    read_target = wpctl_target
+    write_targets = [wpctl_target]
+    node_meta: dict[str, Any] = {}
+    if kind == TARGET_MIC:
+        read_target, write_targets, node_meta = mic_volume_nodes()
+
     try:
-        volume_before, muted_before = get_volume(wpctl_target)
+        volume_before, muted_before = get_volume(read_target)
     except FileNotFoundError:
         return _payload(
             ok=False,
             target=kind,
             wpctl_target=wpctl_target,
             error="wpctl not found at /usr/bin/wpctl",
+            extra=node_meta,
         )
     except subprocess.TimeoutExpired:
         return _payload(
@@ -193,9 +257,16 @@ def control_volume(
             target=kind,
             wpctl_target=wpctl_target,
             error="wpctl timed out",
+            extra=node_meta,
         )
     except (RuntimeError, ValueError, OSError) as exc:
-        return _payload(ok=False, target=kind, wpctl_target=wpctl_target, error=str(exc))
+        return _payload(
+            ok=False,
+            target=kind,
+            wpctl_target=wpctl_target,
+            error=str(exc),
+            extra=node_meta,
+        )
 
     if not mutating:
         return _payload(
@@ -204,11 +275,13 @@ def control_volume(
             wpctl_target=wpctl_target,
             volume=volume_before,
             muted=muted_before,
+            extra=node_meta,
         )
 
     extra = {
         "volume_percent_before": volume_to_percent(volume_before),
         "muted_before": muted_before,
+        **node_meta,
     }
     desired = volume_to_percent(volume_before)
     if volume_percent is not None:
@@ -216,12 +289,18 @@ def control_volume(
     elif delta_percent is not None:
         desired = clamp_percent(desired + delta_percent)
 
+    applied_mute = mute_flag
+    if mute_flag == "toggle" and len(write_targets) > 1:
+        applied_mute = "0" if muted_before else "1"
+
     try:
         if volume_percent is not None or delta_percent is not None:
-            set_volume(wpctl_target, desired)
-        if mute_flag is not None:
-            set_mute(wpctl_target, mute_flag)
-        volume_after, muted_after = get_volume(wpctl_target)
+            for node in write_targets:
+                set_volume(node, desired)
+        if applied_mute is not None:
+            for node in write_targets:
+                set_mute(node, applied_mute)
+        volume_after, muted_after = get_volume(read_target)
     except FileNotFoundError:
         return _payload(
             ok=False,

@@ -64,7 +64,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   - `cursor_bubble` shows up to 3 reply / thought / typing pills on a single companion overlay tethered beside the cursor, with distance-aware width, HMD billboarding, and TTL fade-out (no per-frame texture uploads).
   - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide. Spatial mutation tools accept an optional `status` string that piggybacks a thought bubble; when omitted, `auto_bubble` (default on) emits a short default such as `"Spawning model"`.
   - The cursor orb, name/status label, and thought/reply bubbles draw on top of callout cards and other MCP overlays. Aim either controller laser at the cursor (or its label/bubble) and hold trigger to drag it out of the way; releasing parks it (and cancels any in-flight glide).
-- **Speaker & Mic Volume (`audio_output_volume` / `mic_input_volume`):** Two independent tools wrapping OEM `wpctl` (`@DEFAULT_AUDIO_SINK@` / `@DEFAULT_AUDIO_SOURCE@`). Read-only get with no args; absolute `volume_percent` (0–100), relative `delta_percent`, and mute/unmute/`toggle`. No polling.
+- **Speaker & Mic Volume (`audio_output_volume` / `mic_input_volume`):** Two independent tools wrapping OEM `wpctl` (`@DEFAULT_AUDIO_SINK@` / `@DEFAULT_AUDIO_SOURCE@`). Read-only get with no args; absolute `volume_percent` (0–100), relative `delta_percent`, and mute/unmute/`toggle`. No polling. When the default mic is a PipeWire ALSA loopback wrapper, `mic_input_volume` follows `node.driver-id` so mute/volume hit the physical ALSA capture node live apps actually read.
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
   - Configurable capture shutter sound, controller haptic feedback, in-headset SteamVR toast, automatic 3D cursor, and automatic thought bubbles via `set_capture_preferences` (`auto_cursor` / `auto_bubble`, both default on).
@@ -98,7 +98,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | Tool | Description |
 | --- | --- |
 | `audio_output_volume` | Read or set the default speaker sink via OEM `wpctl` (`@DEFAULT_AUDIO_SINK@`). Omit volume/delta/mute for a read-only get (`volume_percent`, `volume`, `muted`). `volume_percent` sets absolute 0–100 (clamped; converted to `0.00..1.00` with `wpctl set-volume -l 1.0`). `delta_percent` adjusts relative to the current level. `mute` is `true` / `false` / `"toggle"`. Do not pass both `volume_percent` and `delta_percent`. Mutations return before/after levels and piggyback a cursor thought bubble (`status`). |
-| `mic_input_volume` | Same contract as `audio_output_volume`, independently targeting the default microphone source (`@DEFAULT_AUDIO_SOURCE@`). |
+| `mic_input_volume` | Same contract as `audio_output_volume`, independently targeting the default microphone source (`@DEFAULT_AUDIO_SOURCE@`). When that source is a PipeWire ALSA loopback (`alsa.loopback` / `alsa_loopback_device.`), reads come from the physical ALSA capture node (`node.driver-id`) and writes apply to both that node and the loopback wrapper. |
 
 ### Vision, FOV & Depth
 | Tool | Description |

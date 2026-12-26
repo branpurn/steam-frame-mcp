@@ -5,6 +5,29 @@ import pytest
 
 from steam_frame_mcp import audio, tools
 
+LOOPBACK_INSPECT = """id 97, type PipeWire:Interface:Node
+      object.serial = "318"
+    * node.description = "Built-in Audio Analog Stereo"
+    * node.name = "alsa_loopback_device.alsa_input.platform-sound.HiFi__Mic__source"
+    * node.nick = "Built-in Audio Analog Stereo"
+      node.driver-id = "100"
+      alsa.card = "0"
+      alsa.loopback = "true"
+      api.alsa.pcm.stream = "capture"
+"""
+
+NON_LOOPBACK_INSPECT = """id 42, type PipeWire:Interface:Node
+    * node.description = "Built-in Audio Analog Stereo"
+    * node.name = "alsa_input.platform-sound.HiFi__Mic__source"
+      alsa.loopback = "false"
+      api.alsa.pcm.stream = "capture"
+"""
+
+LOOPBACK_NO_DRIVER_INSPECT = """id 97, type PipeWire:Interface:Node
+    * node.name = "alsa_loopback_device.alsa_input.platform-sound.HiFi__Mic__source"
+      alsa.loopback = "true"
+"""
+
 
 @dataclass
 class FakeWpctl:
@@ -12,51 +35,81 @@ class FakeWpctl:
     sink_muted: bool = False
     source: float = 0.82
     source_muted: bool = False
+    physical: float = 1.00
+    physical_muted: bool = False
+    physical_id: str | None = None
+    inspect_text: str | None = None
+    inspect_fail: bool = False
+    inspect_timeout: bool = False
     calls: list[list[str]] = field(default_factory=list)
     fail_stderr: str = ""
     timeout: bool = False
     missing: bool = False
     last_env: dict[str, str] | None = None
 
+    def inspect_output(self) -> str:
+        if self.inspect_text is not None:
+            return self.inspect_text
+        if self.physical_id:
+            return LOOPBACK_INSPECT.replace(
+                'node.driver-id = "100"', f'node.driver-id = "{self.physical_id}"'
+            )
+        return NON_LOOPBACK_INSPECT
+
+    def _is_source(self, target: str) -> bool:
+        return target == audio.WPCTL_SOURCE
+
+    def _is_physical(self, target: str) -> bool:
+        if self.physical_id and target == str(self.physical_id):
+            return True
+        return target.isdigit()
+
+    def _state(self, target: str) -> tuple[float, bool]:
+        if self._is_source(target):
+            return self.source, self.source_muted
+        if self._is_physical(target):
+            return self.physical, self.physical_muted
+        return self.sink, self.sink_muted
+
     def volume_line(self, target: str) -> str:
-        if target == audio.WPCTL_SOURCE:
-            vol, muted = self.source, self.source_muted
-        else:
-            vol, muted = self.sink, self.sink_muted
+        vol, muted = self._state(target)
         suffix = " [MUTED]" if muted else ""
         return f"Volume: {vol:.2f}{suffix}\n"
 
     def _set_volume(self, target: str, value: float) -> None:
         clamped = min(1.0, max(0.0, round(value, 2)))
-        if target == audio.WPCTL_SOURCE:
+        if self._is_source(target):
             self.source = clamped
+        elif self._is_physical(target):
+            self.physical = clamped
         else:
             self.sink = clamped
 
     def _set_mute(self, target: str, flag: str) -> None:
-        if target == audio.WPCTL_SOURCE:
+        if self._is_source(target):
             current = self.source_muted
-            if flag == "toggle":
-                self.source_muted = not current
-            else:
-                self.source_muted = flag == "1"
+            self.source_muted = (not current) if flag == "toggle" else flag == "1"
+        elif self._is_physical(target):
+            current = self.physical_muted
+            self.physical_muted = (not current) if flag == "toggle" else flag == "1"
         else:
             current = self.sink_muted
-            if flag == "toggle":
-                self.sink_muted = not current
-            else:
-                self.sink_muted = flag == "1"
+            self.sink_muted = (not current) if flag == "toggle" else flag == "1"
 
     def run(self, args, **kwargs):
         argv = list(args)
         self.calls.append(argv)
         self.last_env = dict(kwargs["env"]) if kwargs.get("env") else None
-        if self.timeout:
+        if self.timeout or ("inspect" in argv and self.inspect_timeout):
             raise subprocess.TimeoutExpired(argv, timeout=kwargs.get("timeout", 3.0))
         if self.missing:
             raise FileNotFoundError("wpctl")
         if self.fail_stderr:
             return subprocess.CompletedProcess(argv, 1, "", self.fail_stderr)
+        if "inspect" in argv:
+            if self.inspect_fail:
+                return subprocess.CompletedProcess(argv, 1, "", "inspect failed")
+            return subprocess.CompletedProcess(argv, 0, self.inspect_output(), "")
         if "get-volume" in argv:
             return subprocess.CompletedProcess(argv, 0, self.volume_line(argv[-1]), "")
         if "set-volume" in argv:
@@ -117,7 +170,11 @@ def test_read_only_mic_get(wpctl: FakeWpctl) -> None:
     assert result["volume"] == 0.82
     assert result["muted"] is False
     assert "volume_percent_before" not in result
-    assert wpctl.calls == [["/usr/bin/wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"]]
+    assert "physical_node_id" not in result
+    assert wpctl.calls == [
+        ["/usr/bin/wpctl", "inspect", "@DEFAULT_AUDIO_SOURCE@"],
+        ["/usr/bin/wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"],
+    ]
 
 
 def test_set_absolute_output_volume(wpctl: FakeWpctl) -> None:
@@ -335,3 +392,164 @@ def test_mutation_auto_bubble_and_explicit_status(
     tools.mic_input_volume(mute="toggle", status="Muting mic")
     assert emitted[0] == (None, "Setting volume")
     assert emitted[1] == ("Muting mic", "Setting mic volume")
+
+
+def test_parse_alsa_loopback_driver_id_from_inspect() -> None:
+    assert audio.parse_alsa_loopback_driver_id(LOOPBACK_INSPECT) == "100"
+    assert audio.parse_alsa_loopback_driver_id(NON_LOOPBACK_INSPECT) is None
+    assert audio.parse_alsa_loopback_driver_id(LOOPBACK_NO_DRIVER_INSPECT) is None
+    assert audio.parse_alsa_loopback_driver_id("") is None
+    name_only = (
+        "id 97, type PipeWire:Interface:Node\n"
+        '    * node.name = "alsa_loopback_device.alsa_input.platform-sound.HiFi__Mic__source"\n'
+        '      node.driver-id = "100"\n'
+    )
+    assert audio.parse_alsa_loopback_driver_id(name_only) == "100"
+    same_id = LOOPBACK_INSPECT.replace("id 97,", "id 100,")
+    assert audio.parse_alsa_loopback_driver_id(same_id) is None
+
+
+def test_loopback_mic_read_uses_physical_driver(wpctl: FakeWpctl) -> None:
+    wpctl.physical_id = "100"
+    wpctl.physical = 1.00
+    wpctl.physical_muted = False
+    wpctl.source = 0.40
+    wpctl.source_muted = True
+    result = tools.mic_input_volume()
+    assert result["ok"] is True
+    assert result["target"] == "mic"
+    assert result["wpctl_target"] == "@DEFAULT_AUDIO_SOURCE@"
+    assert result["volume"] == 1.0
+    assert result["volume_percent"] == 100
+    assert result["muted"] is False
+    assert result["physical_node_id"] == "100"
+    assert result["loopback_target"] == "@DEFAULT_AUDIO_SOURCE@"
+    assert wpctl.calls == [
+        ["/usr/bin/wpctl", "inspect", "@DEFAULT_AUDIO_SOURCE@"],
+        ["/usr/bin/wpctl", "get-volume", "100"],
+    ]
+    assert not any("@DEFAULT_AUDIO_SINK@" in c for c in wpctl.calls)
+
+
+def test_loopback_mic_mute_and_volume_write_both_nodes(wpctl: FakeWpctl) -> None:
+    wpctl.physical_id = "100"
+    wpctl.physical = 1.00
+    wpctl.physical_muted = False
+    wpctl.source = 0.82
+    wpctl.source_muted = False
+    result = tools.mic_input_volume(volume_percent=10, mute=True)
+    assert result["ok"] is True
+    assert result["volume_percent_before"] == 100
+    assert result["volume_percent"] == 10
+    assert result["volume"] == 0.10
+    assert result["muted_before"] is False
+    assert result["muted"] is True
+    assert result["physical_node_id"] == "100"
+    assert result["loopback_target"] == "@DEFAULT_AUDIO_SOURCE@"
+    assert result["wpctl_target"] == "@DEFAULT_AUDIO_SOURCE@"
+    assert wpctl.physical == 0.10
+    assert wpctl.physical_muted is True
+    assert wpctl.source == 0.10
+    assert wpctl.source_muted is True
+    assert wpctl.sink == 1.00
+    assert wpctl.sink_muted is False
+    assert [c for c in wpctl.calls if "set-volume" in c] == [
+        ["/usr/bin/wpctl", "set-volume", "-l", "1.0", "100", "0.10"],
+        ["/usr/bin/wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SOURCE@", "0.10"],
+    ]
+    assert [c for c in wpctl.calls if "set-mute" in c] == [
+        ["/usr/bin/wpctl", "set-mute", "100", "1"],
+        ["/usr/bin/wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"],
+    ]
+    get_calls = [c for c in wpctl.calls if "get-volume" in c]
+    assert get_calls[0] == ["/usr/bin/wpctl", "get-volume", "100"]
+    assert get_calls[-1] == ["/usr/bin/wpctl", "get-volume", "100"]
+    assert not any("@DEFAULT_AUDIO_SINK@" in c for c in wpctl.calls)
+
+
+def test_loopback_mic_toggle_keeps_physical_and_loopback_in_sync(wpctl: FakeWpctl) -> None:
+    wpctl.physical_id = "100"
+    wpctl.physical_muted = False
+    wpctl.source_muted = True
+    result = tools.mic_input_volume(mute="toggle")
+    assert result["ok"] is True
+    assert result["muted_before"] is False
+    assert result["muted"] is True
+    assert wpctl.physical_muted is True
+    assert wpctl.source_muted is True
+    assert [c for c in wpctl.calls if "set-mute" in c] == [
+        ["/usr/bin/wpctl", "set-mute", "100", "1"],
+        ["/usr/bin/wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"],
+    ]
+
+
+def test_non_loopback_mic_uses_default_source_only(wpctl: FakeWpctl) -> None:
+    result = tools.mic_input_volume(volume_percent=25, mute=True)
+    assert result["ok"] is True
+    assert result["volume_percent"] == 25
+    assert result["muted"] is True
+    assert "physical_node_id" not in result
+    assert "loopback_target" not in result
+    assert wpctl.source == 0.25
+    assert wpctl.source_muted is True
+    assert wpctl.physical == 1.00
+    assert wpctl.physical_muted is False
+    assert [c for c in wpctl.calls if "set-volume" in c] == [
+        ["/usr/bin/wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SOURCE@", "0.25"]
+    ]
+    assert [c for c in wpctl.calls if "set-mute" in c] == [
+        ["/usr/bin/wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"]
+    ]
+    assert not any(c[-1] == "100" for c in wpctl.calls)
+
+
+def test_inspect_failure_falls_back_to_default_source(wpctl: FakeWpctl) -> None:
+    wpctl.inspect_fail = True
+    wpctl.physical_id = "100"
+    result = tools.mic_input_volume()
+    assert result["ok"] is True
+    assert result["wpctl_target"] == "@DEFAULT_AUDIO_SOURCE@"
+    assert result["volume"] == 0.82
+    assert "physical_node_id" not in result
+    assert wpctl.calls == [
+        ["/usr/bin/wpctl", "inspect", "@DEFAULT_AUDIO_SOURCE@"],
+        ["/usr/bin/wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"],
+    ]
+
+
+def test_inspect_timeout_falls_back_to_default_source(wpctl: FakeWpctl) -> None:
+    wpctl.inspect_timeout = True
+    wpctl.physical_id = "100"
+    result = tools.mic_input_volume(volume_percent=50)
+    assert result["ok"] is True
+    assert result["volume_percent"] == 50
+    assert "physical_node_id" not in result
+    assert [c for c in wpctl.calls if "set-volume" in c] == [
+        ["/usr/bin/wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SOURCE@", "0.50"]
+    ]
+    get_calls = [c for c in wpctl.calls if "get-volume" in c]
+    assert all(c[-1] == "@DEFAULT_AUDIO_SOURCE@" for c in get_calls)
+
+
+def test_loopback_missing_driver_id_falls_back(wpctl: FakeWpctl) -> None:
+    wpctl.inspect_text = LOOPBACK_NO_DRIVER_INSPECT
+    result = tools.mic_input_volume(mute=True)
+    assert result["ok"] is True
+    assert result["muted"] is True
+    assert "physical_node_id" not in result
+    assert wpctl.source_muted is True
+    assert wpctl.physical_muted is False
+    assert [c for c in wpctl.calls if "set-mute" in c] == [
+        ["/usr/bin/wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"]
+    ]
+
+
+def test_loopback_mic_does_not_touch_sink(wpctl: FakeWpctl) -> None:
+    wpctl.physical_id = "100"
+    tools.mic_input_volume(volume_percent=5, mute=True)
+    tools.audio_output_volume()
+    assert wpctl.sink == 1.00
+    assert wpctl.sink_muted is False
+    sink_calls = [c for c in wpctl.calls if "@DEFAULT_AUDIO_SINK@" in c]
+    assert sink_calls == [["/usr/bin/wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]]
+    assert all("inspect" not in c for c in sink_calls)

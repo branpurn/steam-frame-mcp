@@ -809,7 +809,11 @@ def mic_input_volume(
     mute: bool | Literal["toggle"] | None = None,
     status: str | None = None,
 ) -> dict[str, Any]:
-    """Read or set the default microphone source via wpctl @DEFAULT_AUDIO_SOURCE@."""
+    """Read or set the default microphone source via wpctl @DEFAULT_AUDIO_SOURCE@.
+
+    When that source is a PipeWire ALSA loopback, volume/mute are applied to both
+    the loopback wrapper and the physical ALSA capture node (`node.driver-id`).
+    """
     mutating = volume_percent is not None or delta_percent is not None or mute is not None
     result = control_audio_volume(
         "mic",
