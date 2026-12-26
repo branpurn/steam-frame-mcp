@@ -234,7 +234,9 @@ def freeze(
 
     id may be an overlay key, window id, model id, drawing id, snapshot id, or "all".
     kind disambiguates; when omitted, freeze resolves id automatically.
-    Windows: clear sParentDevice (HMD weld) and ignore later follow/move until unfrozen.
+    Windows: snapshot the live standing-space pose if parented to a tracked
+    device (HMD/hand), then clear sParentDevice and ignore later follow/move
+    until unfrozen. Already-world windows keep their current xfTransform.
     Models: zero velocity and pause physics plus controller drag.
     Callouts: lock the current world pose against auto-layout/billboard follow.
     Snapshots: already persistent; freeze includes them in list_frozen.

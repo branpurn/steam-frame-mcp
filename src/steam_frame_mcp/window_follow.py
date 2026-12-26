@@ -8,7 +8,9 @@ to the headset with one dashboard CDP ``setState``:
 
 SteamVR parents the overlay natively at display rate (no Python polling).
 Grabbing or dragging the window releases the parent automatically.
-``follow="world"`` clears ``sParentDevice`` and preserves a valid xfTransform.
+``follow="world"`` clears ``sParentDevice`` and preserves a valid xfTransform
+unless freeze() first replaces it with a standing-space snapshot of the live
+parented pose (``T_world = T_parent * T_local``).
 """
 
 from __future__ import annotations

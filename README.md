@@ -140,7 +140,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 ### Freeze / Unfreeze
 | Tool | Description |
 | --- | --- |
-| `freeze` | Lock a floating window, 3D model, callout/marker, or spatial snapshot at its current world pose. `id` may be an overlay key, window id, model id, drawing id, snapshot id, or `"all"`; optional `kind` disambiguates. Windows clear `sParentDevice` (HMD weld) and ignore later follow/move. Models zero velocity and pause physics/drag. Callouts lock pose against auto-layout. |
+| `freeze` | Lock a floating window, 3D model, callout/marker, or spatial snapshot at its current world pose. `id` may be an overlay key, window id, model id, drawing id, snapshot id, or `"all"`; optional `kind` disambiguates. Windows parented to a tracked device (`sParentDevice` such as `/user/head`) snapshot `T_world = T_parent * T_local` into standing-space `xfTransform` before clearing the parent, so the window stays where it was floating. Already-world windows (`sParentDevice == ""`) keep their current `xfTransform`. Frozen windows ignore later follow/move. Models zero velocity and pause physics/drag. Callouts lock pose against auto-layout. |
 | `unfreeze` | Clear a freeze lock so the target can move, follow, or simulate again. Same `id` / `kind` as `freeze`. |
 | `list_frozen` | List currently frozen windows, models, callouts, and snapshots (`frozen: true` is also on `list_windows`, `get_spatial_state`, and `list_spatial_snapshots`). |
 

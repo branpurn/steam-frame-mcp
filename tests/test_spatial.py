@@ -1,18 +1,34 @@
+import pytest
+
 from steam_frame_mcp.spatial import (
     NEIGHBOR_SPACING_M,
+    PARENT_DEVICE_HEAD,
+    PARENT_DEVICE_RIGHT_HAND,
+    WORLD_POSE_OVERLAY_UNSCALED,
+    WORLD_POSE_PARENT_CLEARED_ONLY,
+    WORLD_POSE_PARENT_TIMES_LOCAL,
+    WORLD_POSE_UNCHANGED,
     Chaperone,
     Panel,
     Vec3,
+    as_mat34,
     chaperone_from_play_area,
     clamp_to_chaperone,
+    compose_world_xf,
     compute_staging_point,
     controller_aim_point,
     cursor_first_sequence,
     hmd_axes,
+    mat34_mul,
+    mat34_to_xf,
     matrix_from_pose,
     normalize_controllers,
+    overlay_world_xf,
     park_beside_panel,
     point_overlaps_panel,
+    unscale_mat34,
+    world_xf_for_freeze,
+    xf_to_mat34,
 )
 
 
@@ -223,3 +239,219 @@ def test_staging_follows_hmd_look_direction() -> None:
     result = compute_staging_point(Vec3(0.0, 1.6, 0.0), [], chap, hmd_matrix=yawed)
     assert result.point.x < -0.5
     assert abs(result.point.z) < 0.5
+
+
+# 90° yaw: local +Z is world +X, so forward (-Z) is world -X.
+_YAWED_HMD = [
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 1.0, 0.0, 1.6],
+    [-1.0, 0.0, 0.0, 0.0],
+]
+
+
+def test_as_mat34_accepts_3x4_and_4x4() -> None:
+    mat3 = [
+        [1.0, 0.0, 0.0, 0.2],
+        [0.0, 1.0, 0.0, 1.6],
+        [0.0, 0.0, 1.0, -0.4],
+    ]
+    copied = as_mat34(mat3)
+    assert copied == mat3
+    assert copied is not mat3
+    mat4 = mat3 + [[0.0, 0.0, 0.0, 1.0]]
+    assert as_mat34(mat4) == mat3
+    assert as_mat34([[1.0, 0.0, 0.0]]) is None
+
+
+def test_mat34_mul_applies_local_then_parent() -> None:
+    parent = [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 2.0],
+        [0.0, 0.0, 1.0, 3.0],
+    ]
+    local = [
+        [1.0, 0.0, 0.0, 0.5],
+        [0.0, 1.0, 0.0, -0.1],
+        [0.0, 0.0, 1.0, -1.2],
+    ]
+    world = mat34_mul(parent, local)
+    assert world[0][3] == 1.5
+    assert world[1][3] == 1.9
+    assert world[2][3] == 1.8
+
+
+def test_compose_world_xf_hmd_times_local() -> None:
+    local = {
+        "translation": {"x": 0.1, "y": -0.2, "z": -0.9},
+        "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+        "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
+    }
+    world = compose_world_xf(_YAWED_HMD, local)
+    # R * (0.1, -0.2, -0.9) + (0, 1.6, 0) = (-0.9, 1.4, -0.1)
+    assert world["translation"]["x"] == pytest.approx(-0.9)
+    assert world["translation"]["y"] == pytest.approx(1.4)
+    assert world["translation"]["z"] == pytest.approx(-0.1)
+    assert world["scale"] == {"x": 1.0, "y": 1.0, "z": 1.0}
+
+
+def test_unscale_overlay_matrix_drops_width() -> None:
+    width = 1.4
+    scaled = [
+        [width, 0.0, 0.0, 0.2],
+        [0.0, width, 0.0, 1.4],
+        [0.0, 0.0, width, -1.0],
+    ]
+    unscaled, axis_scale = unscale_mat34(scaled)
+    assert axis_scale == pytest.approx(width)
+    xf = mat34_to_xf(scaled, scale={"x": 1.0, "y": 1.0, "z": 1.0})
+    assert xf["translation"] == {"x": 0.2, "y": 1.4, "z": -1.0}
+    assert xf["scale"] == {"x": 1.0, "y": 1.0, "z": 1.0}
+    assert xf["rotation"]["w"] == pytest.approx(1.0)
+    assert unscaled[0][0] == pytest.approx(1.0)
+    overlay_xf = overlay_world_xf(
+        {
+            "width_m": width,
+            "pose": {
+                "valid": True,
+                "position": {"x": 0.2, "y": 1.4, "z": -1.0},
+                "matrix": scaled,
+            },
+        }
+    )
+    assert overlay_xf is not None
+    assert overlay_xf["scale"]["x"] == pytest.approx(1.0)
+    assert overlay_xf["translation"]["z"] == pytest.approx(-1.0)
+
+
+def test_xf_to_mat34_roundtrip_identity() -> None:
+    xf = {
+        "translation": {"x": 0.2, "y": 1.2, "z": -0.8},
+        "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+        "scale": {"x": 2.0, "y": 2.0, "z": 2.0},
+    }
+    mat = xf_to_mat34(xf)
+    assert mat[0][0] == pytest.approx(2.0)
+    assert mat[0][3] == pytest.approx(0.2)
+    back = mat34_to_xf(mat, xf["scale"])
+    assert back["translation"] == xf["translation"]
+    assert back["scale"] == xf["scale"]
+    assert back["rotation"]["w"] == pytest.approx(1.0)
+
+
+def test_world_xf_for_freeze_already_world_does_not_write() -> None:
+    local = {
+        "translation": {"x": 0.2, "y": 1.2, "z": -0.8},
+        "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+        "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
+    }
+    plan = world_xf_for_freeze(
+        parent_device="",
+        local_xf=local,
+        spatial_state={"hmd": {"valid": True, "matrix": _YAWED_HMD}},
+        overlay_key="gamescope.gamescope-0.window.3",
+    )
+    assert plan["needs_write"] is False
+    assert plan["world_pose_snapshotted"] is False
+    assert plan["world_pose_source"] == WORLD_POSE_UNCHANGED
+    assert plan["xfTransform"]["translation"] == local["translation"]
+    assert plan["previous_parent_device"] == ""
+
+
+def test_world_xf_for_freeze_parent_times_local() -> None:
+    local = {
+        "translation": {"x": 0.1, "y": -0.2, "z": -0.9},
+        "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+        "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
+    }
+    plan = world_xf_for_freeze(
+        parent_device=PARENT_DEVICE_HEAD,
+        local_xf=local,
+        spatial_state={
+            "hmd": {
+                "valid": True,
+                "position": {"x": 0.0, "y": 1.6, "z": 0.0},
+                "matrix": _YAWED_HMD,
+            }
+        },
+        overlay_key="gamescope.gamescope-0.window.3",
+    )
+    assert plan["needs_write"] is True
+    assert plan["world_pose_snapshotted"] is True
+    assert plan["world_pose_source"] == WORLD_POSE_PARENT_TIMES_LOCAL
+    assert plan["world_position"]["x"] == pytest.approx(-0.9)
+    assert plan["world_position"]["y"] == pytest.approx(1.4)
+    assert plan["world_position"]["z"] == pytest.approx(-0.1)
+
+
+def test_world_xf_for_freeze_hand_and_overlay_fallback() -> None:
+    local = {
+        "translation": {"x": 0.0, "y": 0.0, "z": -0.3},
+        "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
+        "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
+    }
+    hand_mat = [
+        [1.0, 0.0, 0.0, 0.3],
+        [0.0, 1.0, 0.0, 1.5],
+        [0.0, 0.0, 1.0, -0.2],
+    ]
+    plan = world_xf_for_freeze(
+        parent_device=PARENT_DEVICE_RIGHT_HAND,
+        local_xf=local,
+        spatial_state={
+            "hmd": {"valid": False},
+            "controllers": {
+                "right": {
+                    "connected": True,
+                    "valid": True,
+                    "pose": {
+                        "valid": True,
+                        "position": {"x": 0.3, "y": 1.5, "z": -0.2},
+                        "matrix": hand_mat,
+                    },
+                }
+            },
+        },
+    )
+    assert plan["world_pose_source"] == WORLD_POSE_PARENT_TIMES_LOCAL
+    assert plan["world_position"]["x"] == pytest.approx(0.3)
+    assert plan["world_position"]["y"] == pytest.approx(1.5)
+    assert plan["world_position"]["z"] == pytest.approx(-0.5)
+
+    fallback = world_xf_for_freeze(
+        parent_device=PARENT_DEVICE_HEAD,
+        local_xf=local,
+        spatial_state={
+            "hmd": {"valid": False},
+            "overlays": [
+                {
+                    "key": "gamescope.gamescope-0.window.3",
+                    "pose": {
+                        "valid": True,
+                        "position": {"x": 0.4, "y": 1.3, "z": -0.7},
+                        "matrix": [
+                            [1.4, 0.0, 0.0, 0.4],
+                            [0.0, 1.4, 0.0, 1.3],
+                            [0.0, 0.0, 1.4, -0.7],
+                        ],
+                    },
+                }
+            ],
+        },
+        overlay_key="gamescope.gamescope-0.window.3",
+    )
+    assert fallback["world_pose_source"] == WORLD_POSE_OVERLAY_UNSCALED
+    assert fallback["world_pose_snapshotted"] is True
+    assert fallback["world_position"]["x"] == pytest.approx(0.4)
+    assert fallback["xfTransform"]["scale"]["x"] == pytest.approx(1.0)
+    assert fallback["warning"]
+
+    missing = world_xf_for_freeze(
+        parent_device=PARENT_DEVICE_HEAD,
+        local_xf=local,
+        spatial_state={"hmd": {"valid": False}, "overlays": []},
+        overlay_key="gamescope.gamescope-0.window.3",
+    )
+    assert missing["world_pose_snapshotted"] is False
+    assert missing["world_pose_source"] == WORLD_POSE_PARENT_CLEARED_ONLY
+    assert missing["needs_write"] is True
+    assert missing["warning"]
