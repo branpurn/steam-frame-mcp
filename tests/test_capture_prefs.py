@@ -24,6 +24,7 @@ def test_settings_persist_and_env_override(tmp_path: Path, monkeypatch) -> None:
     assert stored.shutter_haptic is True
     assert stored.toast is True
     assert stored.auto_cursor is True
+    assert stored.auto_bubble is True
 
     tools.set_capture_preferences(shutter_sound=False, shutter_haptic=False, toast=False)
     path = tmp_path / "settings.json"
@@ -63,6 +64,17 @@ def test_settings_persist_and_env_override(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("STEAM_FRAME_MCP_AUTO_CURSOR", raising=False)
     tools.set_capture_preferences(auto_cursor=True)
     assert settings.resolve_auto_cursor() is True
+
+    monkeypatch.delenv("STEAM_FRAME_MCP_AUTO_BUBBLE", raising=False)
+    assert settings.resolve_auto_bubble() is True
+    tools.set_capture_preferences(auto_bubble=False)
+    assert settings.stored_capture_preferences().auto_bubble is False
+    assert settings.resolve_auto_bubble() is False
+    monkeypatch.setenv("STEAM_FRAME_MCP_AUTO_BUBBLE", "1")
+    assert settings.resolve_auto_bubble() is True
+    monkeypatch.delenv("STEAM_FRAME_MCP_AUTO_BUBBLE", raising=False)
+    tools.set_capture_preferences(auto_bubble=True)
+    assert settings.resolve_auto_bubble() is True
 
 
 @pytest.mark.real_shutter_sound

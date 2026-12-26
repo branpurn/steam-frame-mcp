@@ -15,7 +15,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 34 tools)
+  steam-frame-mcp (Python FastMCP, 39 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
@@ -59,15 +59,15 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   - Passive resting-controller detection silently registers temporary, session-only surfaces (never written to disk, capped automatically) with no unrequested visual clutter.
 - **Messenger-Style Cursor Bubbles:**
   - `cursor_bubble` shows up to 3 reply / thought / typing pills on a single companion overlay tethered beside the cursor, with distance-aware width, HMD billboarding, and TTL fade-out (no per-frame texture uploads).
-  - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide.
+  - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide. Spatial mutation tools accept an optional `status` string that piggybacks a thought bubble; when omitted, `auto_bubble` (default on) emits a short default such as `"Spawning model"`.
   - The cursor orb, name/status label, and thought/reply bubbles draw on top of callout cards and other MCP overlays. Aim either controller laser at the cursor (or its label/bubble) and hold trigger to drag it out of the way; releasing parks it (and cancels any in-flight glide).
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
-  - Configurable capture shutter sound, controller haptic feedback, in-headset SteamVR toast, and automatic 3D cursor/thought bubbles via `set_capture_preferences`.
+  - Configurable capture shutter sound, controller haptic feedback, in-headset SteamVR toast, automatic 3D cursor, and automatic thought bubbles via `set_capture_preferences` (`auto_cursor` / `auto_bubble`, both default on).
 
 ---
 
-## Tool Reference (31 MCP Tools)
+## Tool Reference (39 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
@@ -97,12 +97,15 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `project_snapshot_points` | Unproject one or more 2D `(u, v)` coordinates from a frozen snapshot into Standing world `(x, y, z)` using cached stereo depth. Independent of live HMD pose. Optional `fallback_distance_m` when disparity is invalid or the snapshot is mono. |
 | `project_snapshot_region` | Sample a 2D box `[x_min, y_min, x_max, y_max]` or polygon, fit a RANSAC 3D plane, and return world center, normal, axes, physical width/height, inlier ratio, and 3D corners. |
 | `capture_screen` | Capture the Gamescope display via `gamescopectl screenshot` (fallback: `xwd`). |
-| `set_capture_preferences` | Persist capture `shutter_sound`, `shutter_haptic`, in-headset `toast`, and `auto_cursor` preferences (all default on). |
+| `set_capture_preferences` | Persist capture `shutter_sound`, `shutter_haptic`, in-headset `toast`, `auto_cursor`, and `auto_bubble` preferences (all default on). |
+| `get_capture_preferences` | Return the persisted capture and spatial UX preferences. |
 
 ### Input & 3D Cursor Avatar
 | Tool | Description |
 | --- | --- |
 | `input_action` | Send one on-demand `libei` action (`move`, `click`, `scroll`, `key`, `text`) and disconnect immediately. |
+| `show_toast` | Show a brief SteamVR `IVRNotifications` overlay toast. Reserve for system-style alerts, not live agent status. |
+| `trigger_haptic` | Trigger a controller haptic pulse via `IVRSystem::TriggerHapticPulse` (`hand`, `duration_us`). |
 | `cursor_glide` | Glide the free-floating 3D AI cursor overlay to `(x, y, z)` or an auto-staged nearby point. Optional `thought` / `thought_ttl_s` posts a thought bubble in the same call. Always drawn on top of other MCP overlays; trigger-laser grab on the orb, label, or bubble parks it at the new pose. |
 | `cursor_hide` | Hide the 3D AI cursor overlay and clear any active cursor bubbles. |
 | `cursor_bubble` | Show a messenger-style `reply`, `thought`, or `typing` bubble beside the cursor (`clear=true` removes all). |
@@ -110,7 +113,8 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 ### 3D Models, Callouts & Physics
 | Tool | Description |
 | --- | --- |
-| `spawn_3d_model` | Spawn a native SceneGraph mesh (stock rendermodel, `.obj`, or `.glb`/`.gltf`/`.stl`) with optional `tint`/`color`, `physics`, automatic `.obj` AABB bounds, `surface_id` (`"nearest"` or explicit id) placement, and `anchor` (`world` / `hmd` / `hmd_lazy` / `left_controller` / `right_controller`). Anchored poses are offsets in device space; grabbing detaches to world. |
+| `spawn_3d_model` | Spawn a native SceneGraph mesh (stock rendermodel, `.obj`, or `.glb`/`.gltf`/`.stl`) with optional `tint`/`color`, `physics`, automatic `.obj` AABB bounds, `surface_id` (`"nearest"` or explicit id) placement, and `anchor` (`world` / `hmd` / `hmd_lazy` / `left_controller` / `right_controller`). Anchored poses are offsets in device space; grabbing detaches to world. Optional `status` shows a cursor thought bubble. |
+| `update_3d_model` | Update an existing spawned 3D model's pose, scale, color, or properties in place (no despawn/respawn). |
 | `remove_3d_model` | Remove a spawned native 3D model by `model_id`. |
 | `apply_impulse` | Apply a world-space linear impulse `[ix, iy, iz]` to a physics-enabled model. |
 | `set_object_physics` | Enable or update rigid-body physics (`mass`, `restitution`, `friction`, `velocity`) on a spawned model. |

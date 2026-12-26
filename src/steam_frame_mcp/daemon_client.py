@@ -104,3 +104,12 @@ class DaemonClient:
 
     def clear_3d_models(self) -> Any:
         return self.call("clear_3d_models")
+
+    def show_toast(self, text: str, overlay_key: str | None = None) -> Any:
+        params: dict[str, Any] = {"text": text}
+        if overlay_key:
+            params["overlay_key"] = overlay_key
+        return self.call("show_toast", params)
+
+    def trigger_haptic(self, hand: str = "auto", duration_us: int = 2500) -> Any:
+        return self.call("trigger_haptic", {"hand": hand, "duration_us": int(duration_us)})

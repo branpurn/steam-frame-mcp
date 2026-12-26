@@ -12,17 +12,11 @@ from steam_frame_mcp import tools
 mcp = FastMCP(
     "steam-frame-mcp",
     instructions=(
-        "Host-native Steam Frame spatial tools. Reads SteamVR poses, controller lasers, "
-        "and overlays; captures mixed-reality FOV via IVRScreenshots (capture_fov); records "
-        "headset-mirror MP4 clips via ffmpeg/libx264 (record_clip); freezes "
-        "spatial snapshots (capture_spatial_snapshot) so 2D pixels/boxes can be projected into "
-        "persistent Standing world coordinates after the wearer looks away; launches floating "
-        "X11 apps on DISPLAY=:0 with optional 3D placement; opens or recenters the SteamVR dashboard "
-        "dock (control_dashboard); drives on-demand Gamescope input; and "
-        "spawns native 3D meshes via IVRMailbox_002 SceneGraph; and freeze/unfreeze locks windows, "
-        "models, callouts, and snapshots in world space. The Grok cursor is the agent avatar "
-        "on mutating actions. Frozen snapshots and world-space markers placed from them stay until "
-        "explicitly deleted — never auto-removed on head movement."
+        "Host-native Steam Frame spatial tools. Narrate live status and progress in-headset "
+        "during spatial work with cursor_bubble or the status parameter on spatial tools — "
+        "never leave the wearer in the dark. Keep the 3D cursor on targets you inspect or "
+        "manipulate. Reserve show_toast for brief system-style alerts; use cursor_bubble for "
+        "live agent status and thought updates."
     ),
 )
 
@@ -62,6 +56,7 @@ def launch_floating_app(
     offset_x: float | None = None,
     offset_y: float | None = None,
     offset_z: float | None = None,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Launch a GUI command on DISPLAY=:0 and float its Gamescope overlay into world space.
 
@@ -89,6 +84,7 @@ def launch_floating_app(
         offset_x=offset_x,
         offset_y=offset_y,
         offset_z=offset_z,
+        status=status,
     )
 
 
@@ -110,6 +106,7 @@ def move_floating_window(
     offset_y: float | None = None,
     offset_z: float | None = None,
     move_cursor: bool | None = None,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Move an already-floating Gamescope window in standing space via dashboard CDP.
 
@@ -137,6 +134,7 @@ def move_floating_window(
         offset_y=offset_y,
         offset_z=offset_z,
         move_cursor=move_cursor,
+        status=status,
     )
 
 
@@ -163,6 +161,7 @@ def freeze(
     target: str | None = None,
     overlay_key: str | None = None,
     window_id: int | None = None,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Lock a floating window, 3D model, callout/marker, or spatial snapshot in world space.
 
@@ -179,6 +178,7 @@ def freeze(
         target=target,
         overlay_key=overlay_key,
         window_id=window_id,
+        status=status,
     )
 
 
@@ -189,6 +189,7 @@ def unfreeze(
     target: str | None = None,
     overlay_key: str | None = None,
     window_id: int | None = None,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Clear a freeze lock so the target can move, follow, or simulate again."""
     return tools.unfreeze(
@@ -197,6 +198,7 @@ def unfreeze(
         target=target,
         overlay_key=overlay_key,
         window_id=window_id,
+        status=status,
     )
 
 
@@ -208,10 +210,15 @@ def list_frozen() -> dict[str, Any]:
 
 @mcp.tool
 def close_window(
-    pid: int | None = None, window_id: int | None = None, move_cursor: bool | None = None
+    pid: int | None = None,
+    window_id: int | None = None,
+    move_cursor: bool | None = None,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Close a tracked window by PID or X11 id using WM_DELETE_WINDOW and/or SIGTERM."""
-    return tools.close_window(pid=pid, window_id=window_id, move_cursor=move_cursor)
+    return tools.close_window(
+        pid=pid, window_id=window_id, move_cursor=move_cursor, status=status
+    )
 
 
 @mcp.tool
@@ -375,14 +382,22 @@ def set_capture_preferences(
     shutter_haptic: bool | None = None,
     toast: bool | None = None,
     auto_cursor: bool | None = None,
+    auto_bubble: bool | None = None,
 ) -> dict[str, Any]:
-    """Persist capture shutter sound, haptic, in-headset toast, and auto 3D cursor preferences (enabled by default)."""
+    """Persist capture shutter sound, haptic, toast, auto 3D cursor, and auto status-bubble preferences (enabled by default)."""
     return tools.set_capture_preferences(
         shutter_sound=shutter_sound,
         shutter_haptic=shutter_haptic,
         toast=toast,
         auto_cursor=auto_cursor,
+        auto_bubble=auto_bubble,
     )
+
+
+@mcp.tool
+def get_capture_preferences() -> dict[str, Any]:
+    """Return persisted capture shutter, toast, auto_cursor, and auto_bubble preferences."""
+    return tools.get_capture_preferences()
 
 
 @mcp.tool
@@ -470,6 +485,7 @@ def draw_callout(
     z: float | None = None,
     cursor_first: bool = True,
     move_cursor: bool | None = None,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Create a 3D callout card. By default the cursor glides to the staging point first."""
     return tools.draw_callout(
@@ -481,6 +497,7 @@ def draw_callout(
         z=z,
         cursor_first=cursor_first,
         move_cursor=move_cursor,
+        status=status,
     )
 
 
@@ -503,6 +520,7 @@ def draw_3d_object(
     width_m: float = 0.28,
     cursor_first: bool = True,
     move_cursor: bool | None = None,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Create a simple 3D object overlay (cube, sphere, pyramid, ring) in play space."""
     return tools.draw_3d_object(
@@ -513,6 +531,7 @@ def draw_3d_object(
         width_m=width_m,
         cursor_first=cursor_first,
         move_cursor=move_cursor,
+        status=status,
     )
 
 
@@ -539,6 +558,7 @@ def spawn_3d_model(
     velocity: list[float] | None = None,
     surface_id: str | None = None,
     anchor: Literal["world", "hmd", "hmd_lazy", "left_controller", "right_controller"] = "world",
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Spawn a native SteamVR SceneGraph mesh (stock name, .obj path, or .glb/.gltf).
 
@@ -569,7 +589,68 @@ def spawn_3d_model(
         velocity=velocity,
         surface_id=surface_id,
         anchor=anchor,
+        status=status,
     )
+
+
+@mcp.tool
+def update_3d_model(
+    model_id: str,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    scale: float | list[float] | None = None,
+    rotation: list[float] | None = None,
+    euler_deg: list[float] | None = None,
+    color: str | None = None,
+    solid: bool | None = None,
+    opacity: float | None = None,
+    wireframe: bool | None = None,
+    source: str | None = None,
+    physics: bool | None = None,
+    mass: float | None = None,
+    restitution: float | None = None,
+    friction: float | None = None,
+    velocity: list[float] | None = None,
+    anchor: Literal["world", "hmd", "hmd_lazy", "left_controller", "right_controller"] | None = None,
+    move_cursor: bool | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Update an existing spawned 3D model's pose, scale, color, or properties in place."""
+    return tools.update_3d_model(
+        model_id,
+        x=x,
+        y=y,
+        z=z,
+        scale=scale,
+        rotation=rotation,
+        euler_deg=euler_deg,
+        color=color,
+        solid=solid,
+        opacity=opacity,
+        wireframe=wireframe,
+        source=source,
+        physics=physics,
+        mass=mass,
+        restitution=restitution,
+        friction=friction,
+        velocity=velocity,
+        anchor=anchor,
+        move_cursor=move_cursor,
+        status=status,
+    )
+
+
+@mcp.tool
+def show_toast(text: str, overlay_key: str | None = None) -> dict[str, Any]:
+    """Show a brief SteamVR IVRNotifications overlay toast. Use for system-style alerts, not live status."""
+    return tools.show_toast(text, overlay_key=overlay_key)
+
+
+@mcp.tool
+def trigger_haptic(hand: str = "auto", duration_us: int = 2500) -> dict[str, Any]:
+    """Trigger a controller haptic pulse via IVRSystem::TriggerHapticPulse."""
+    return tools.trigger_haptic(hand=hand, duration_us=duration_us)
 
 
 @mcp.tool
@@ -644,9 +725,11 @@ def list_surfaces() -> dict[str, Any]:
 
 
 @mcp.tool
-def remove_3d_model(model_id: str, move_cursor: bool | None = None) -> dict[str, Any]:
+def remove_3d_model(
+    model_id: str, move_cursor: bool | None = None, status: str | None = None
+) -> dict[str, Any]:
     """Remove a spawned native 3D model by id."""
-    return tools.remove_3d_model(model_id, move_cursor=move_cursor)
+    return tools.remove_3d_model(model_id, move_cursor=move_cursor, status=status)
 
 
 @mcp.tool
@@ -654,10 +737,14 @@ def clear_drawings(
     drawing_id: str | None = None,
     move_cursor: bool | None = None,
     include_models: bool = True,
+    status: str | None = None,
 ) -> dict[str, Any]:
     """Clear one drawing by id, or all MCP drawings and native 3D models when id is omitted."""
     return tools.clear_drawings(
-        drawing_id=drawing_id, move_cursor=move_cursor, include_models=include_models
+        drawing_id=drawing_id,
+        move_cursor=move_cursor,
+        include_models=include_models,
+        status=status,
     )
 
 
