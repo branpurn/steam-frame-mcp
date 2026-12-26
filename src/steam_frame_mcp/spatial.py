@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import sqrt
+from typing import Any
 
 # Consecutive auto-staged drawings sit this far apart, even beside a large dashboard.
 NEIGHBOR_SPACING_M = 0.45
@@ -90,12 +91,29 @@ def quat_rotate(
     )
 
 
+IDENTITY_ROTATION = {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0}
+IDENTITY_SCALE = {"x": 1.0, "y": 1.0, "z": 1.0}
+IDENTITY_TRANSLATION = {"x": 0.0, "y": 0.0, "z": 0.0}
+
+# SteamVR dashboard sParentDevice paths (OpenVR input paths).
+PARENT_DEVICE_HEAD = "/user/head"
+PARENT_DEVICE_LEFT_HAND = "/user/hand/left"
+PARENT_DEVICE_RIGHT_HAND = "/user/hand/right"
+
+# freeze() world-pose snapshot sources.
+WORLD_POSE_PARENT_TIMES_LOCAL = "parent_times_local"
+WORLD_POSE_OVERLAY_UNSCALED = "overlay_unscaled"
+WORLD_POSE_UNCHANGED = "unchanged"
+WORLD_POSE_PARENT_CLEARED_ONLY = "parent_cleared_only"
+
+
 def matrix_from_pose(pose: dict | None) -> list[list[float]] | None:
     if not pose:
         return None
     matrix = pose.get("matrix")
-    if isinstance(matrix, list) and len(matrix) >= 3:
-        return matrix
+    copied = as_mat34(matrix)
+    if copied is not None:
+        return copied
     orientation = pose.get("orientation")
     if not orientation:
         return None
@@ -108,6 +126,366 @@ def matrix_from_pose(pose: dict | None) -> list[list[float]] | None:
         [right.y, up.y, back.y, float(pos.get("y", 0.0))],
         [right.z, up.z, back.z, float(pos.get("z", 0.0))],
     ]
+
+
+def as_mat34(matrix: Any) -> list[list[float]] | None:
+    """Copy an OpenVR 3x4 (or 4x4) row-major matrix. Translation is column 3.
+
+    Dashboard CDP xfTransform is TransformTRS, not a matrix. frame-vr-daemon
+    serializes HmdMatrix34_t as three rows of four floats: ``m[r][3]`` is Tx/Ty/Tz.
+    A 4x4 is accepted by ignoring the fourth row (expected ``[0, 0, 0, 1]``).
+    """
+    if not isinstance(matrix, Sequence) or len(matrix) < 3:
+        return None
+    rows: list[list[float]] = []
+    for r in range(3):
+        row = matrix[r]
+        if not isinstance(row, Sequence) or len(row) < 4:
+            return None
+        try:
+            rows.append([float(row[0]), float(row[1]), float(row[2]), float(row[3])])
+        except (TypeError, ValueError):
+            return None
+    return rows
+
+
+def identity_mat34(position: Mapping[str, Any] | Vec3 | None = None) -> list[list[float]]:
+    if isinstance(position, Vec3):
+        x, y, z = position.x, position.y, position.z
+    elif isinstance(position, Mapping):
+        x = float(position.get("x", 0.0))
+        y = float(position.get("y", 0.0))
+        z = float(position.get("z", 0.0))
+    else:
+        x = y = z = 0.0
+    return [
+        [1.0, 0.0, 0.0, x],
+        [0.0, 1.0, 0.0, y],
+        [0.0, 0.0, 1.0, z],
+    ]
+
+
+def mat34_mul(a: Sequence[Sequence[float]], b: Sequence[Sequence[float]]) -> list[list[float]]:
+    """Rigid 3x4 composition matching OpenVR / SteamVR MultiplyTransforms.
+
+    ``C = A * B`` applies local ``B`` then parent ``A`` (column vectors).
+    Translation lives in column 3: ``C[r][3] = A[r]·B[:,3] + A[r][3]``.
+    """
+    c = [[0.0, 0.0, 0.0, 0.0] for _ in range(3)]
+    for r in range(3):
+        for col in range(3):
+            c[r][col] = a[r][0] * b[0][col] + a[r][1] * b[1][col] + a[r][2] * b[2][col]
+        c[r][3] = a[r][0] * b[0][3] + a[r][1] * b[1][3] + a[r][2] * b[2][3] + a[r][3]
+    return c
+
+
+def mat34_translation(matrix: Sequence[Sequence[float]]) -> dict[str, float]:
+    return {"x": float(matrix[0][3]), "y": float(matrix[1][3]), "z": float(matrix[2][3])}
+
+
+def mat34_axis_length(matrix: Sequence[Sequence[float]], column: int = 0) -> float:
+    try:
+        rx = float(matrix[0][column])
+        ry = float(matrix[1][column])
+        rz = float(matrix[2][column])
+    except (TypeError, ValueError, IndexError):
+        return 1.0
+    length = sqrt(rx * rx + ry * ry + rz * rz)
+    return length if length > 1e-4 else 1.0
+
+
+def unscale_mat34(matrix: Sequence[Sequence[float]]) -> tuple[list[list[float]], float]:
+    """Orthonormalize the 3x3 of a possibly scaled OpenVR 3x4.
+
+    ``GetTransformForOverlayCoordinates`` (UV 0.5, 0.5) returns the overlay-center
+    pose in standing space, but the X-axis length is often the overlay width in
+    meters. Dashboard ``xfTransform.scale`` is a separate TRS field and must not
+    include that width. Translation (column 3) is already the center and is kept.
+    """
+    out = [list(row) for row in as_mat34(matrix) or identity_mat34()]
+    axis_scale = mat34_axis_length(out, 0)
+    for col in range(3):
+        length = mat34_axis_length(out, col)
+        if length <= 1e-4:
+            continue
+        inv = 1.0 / length
+        out[0][col] *= inv
+        out[1][col] *= inv
+        out[2][col] *= inv
+    return out, axis_scale
+
+
+def quat_mul(a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, float]:
+    aw, ax, ay, az = (
+        float(a.get("w", 1.0)),
+        float(a.get("x", 0.0)),
+        float(a.get("y", 0.0)),
+        float(a.get("z", 0.0)),
+    )
+    bw, bx, by, bz = (
+        float(b.get("w", 1.0)),
+        float(b.get("x", 0.0)),
+        float(b.get("y", 0.0)),
+        float(b.get("z", 0.0)),
+    )
+    return {
+        "w": aw * bw - ax * bx - ay * by - az * bz,
+        "x": aw * bx + ax * bw + ay * bz - az * by,
+        "y": aw * by - ax * bz + ay * bw + az * bx,
+        "z": aw * bz + ax * by - ay * bx + az * bw,
+    }
+
+
+def quat_normalize(q: Mapping[str, Any]) -> dict[str, float]:
+    w, x, y, z = (
+        float(q.get("w", 1.0)),
+        float(q.get("x", 0.0)),
+        float(q.get("y", 0.0)),
+        float(q.get("z", 0.0)),
+    )
+    n = sqrt(w * w + x * x + y * y + z * z)
+    if n < 1e-8:
+        return dict(IDENTITY_ROTATION)
+    inv = 1.0 / n
+    return {"w": w * inv, "x": x * inv, "y": y * inv, "z": z * inv}
+
+
+def mat34_to_quat(matrix: Sequence[Sequence[float]]) -> dict[str, float]:
+    """Quaternion from an orthonormal OpenVR 3x4 (same convention as ``mat_to_quat``)."""
+    m00, m01, m02 = float(matrix[0][0]), float(matrix[0][1]), float(matrix[0][2])
+    m10, m11, m12 = float(matrix[1][0]), float(matrix[1][1]), float(matrix[1][2])
+    m20, m21, m22 = float(matrix[2][0]), float(matrix[2][1]), float(matrix[2][2])
+    tr = m00 + m11 + m22
+    if tr > 0.0:
+        s = sqrt(tr + 1.0) * 2.0
+        return {"w": 0.25 * s, "x": (m21 - m12) / s, "y": (m02 - m20) / s, "z": (m10 - m01) / s}
+    if m00 > m11 and m00 > m22:
+        s = sqrt(1.0 + m00 - m11 - m22) * 2.0
+        return {"w": (m21 - m12) / s, "x": 0.25 * s, "y": (m01 + m10) / s, "z": (m02 + m20) / s}
+    if m11 > m22:
+        s = sqrt(1.0 + m11 - m00 - m22) * 2.0
+        return {"w": (m02 - m20) / s, "x": (m01 + m10) / s, "y": 0.25 * s, "z": (m12 + m21) / s}
+    s = sqrt(1.0 + m22 - m00 - m11) * 2.0
+    return {"w": (m10 - m01) / s, "x": (m02 + m20) / s, "y": (m12 + m21) / s, "z": 0.25 * s}
+
+
+def xf_vec3(value: Mapping[str, Any] | Sequence[Any] | None, *, default: float = 0.0) -> dict[str, float]:
+    if isinstance(value, Mapping):
+        return {
+            "x": float(value.get("x", default)),
+            "y": float(value.get("y", default)),
+            "z": float(value.get("z", default)),
+        }
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)) and len(value) >= 3:
+        return {"x": float(value[0]), "y": float(value[1]), "z": float(value[2])}
+    return {"x": default, "y": default, "z": default}
+
+
+def xf_quat(value: Mapping[str, Any] | Sequence[Any] | None) -> dict[str, float]:
+    if isinstance(value, Mapping):
+        return quat_normalize(
+            {
+                "w": float(value.get("w", 1.0)),
+                "x": float(value.get("x", 0.0)),
+                "y": float(value.get("y", 0.0)),
+                "z": float(value.get("z", 0.0)),
+            }
+        )
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)) and len(value) >= 4:
+        return quat_normalize(
+            {"w": float(value[0]), "x": float(value[1]), "y": float(value[2]), "z": float(value[3])}
+        )
+    return dict(IDENTITY_ROTATION)
+
+
+def xf_scale(value: Mapping[str, Any] | Sequence[Any] | None) -> dict[str, float]:
+    return xf_vec3(value, default=1.0)
+
+
+def xf_to_mat34(xf: Mapping[str, Any] | None) -> list[list[float]]:
+    """Dashboard TransformTRS -> OpenVR 3x4. Scale is applied to the 3x3 columns."""
+    xf = xf if isinstance(xf, Mapping) else {}
+    rot = xf_quat(xf.get("rotation"))
+    trans = xf_vec3(xf.get("translation"))
+    scale = xf_scale(xf.get("scale"))
+    right = quat_rotate(rot, Vec3(1.0, 0.0, 0.0)).scale(scale["x"])
+    up = quat_rotate(rot, Vec3(0.0, 1.0, 0.0)).scale(scale["y"])
+    back = quat_rotate(rot, Vec3(0.0, 0.0, 1.0)).scale(scale["z"])
+    return [
+        [right.x, up.x, back.x, trans["x"]],
+        [right.y, up.y, back.y, trans["y"]],
+        [right.z, up.z, back.z, trans["z"]],
+    ]
+
+
+def mat34_to_xf(
+    matrix: Sequence[Sequence[float]],
+    scale: Mapping[str, Any] | Sequence[Any] | None = None,
+) -> dict[str, dict[str, float]]:
+    """Standing-space TransformTRS. Rotation is taken from the unscaled 3x3."""
+    unscaled, _axis = unscale_mat34(matrix)
+    return {
+        "translation": mat34_translation(unscaled),
+        "rotation": quat_normalize(mat34_to_quat(unscaled)),
+        "scale": xf_scale(scale),
+    }
+
+
+def tracked_pose_mat34(pose: Mapping[str, Any] | None) -> list[list[float]] | None:
+    """World 3x4 of an HMD or controller sample. None when the pose is missing/invalid."""
+    if not isinstance(pose, Mapping):
+        return None
+    if pose.get("valid") is False:
+        return None
+    matrix = matrix_from_pose(dict(pose))
+    if matrix is not None:
+        return matrix
+    pos = pose.get("position") if isinstance(pose.get("position"), Mapping) else None
+    if pos is None:
+        return None
+    return identity_mat34(pos)
+
+
+def parent_device_pose_mat34(
+    state: Mapping[str, Any] | None, parent_device: str | None
+) -> list[list[float]] | None:
+    """Live standing-space pose of ``sParentDevice`` from ``get_spatial_state``."""
+    path = str(parent_device or "").strip()
+    if not path or not isinstance(state, Mapping):
+        return None
+    lowered = path.lower()
+    if lowered.startswith("/user/head") or lowered in {"head", "hmd", "/user/head"}:
+        hmd = state.get("hmd")
+        return tracked_pose_mat34(hmd if isinstance(hmd, Mapping) else None)
+    controllers = state.get("controllers") if isinstance(state.get("controllers"), Mapping) else {}
+    role = None
+    if "/user/hand/left" in lowered or lowered.endswith("/left") or lowered == "left":
+        role = "left"
+    elif "/user/hand/right" in lowered or lowered.endswith("/right") or lowered == "right":
+        role = "right"
+    if role is None:
+        return None
+    hand = controllers.get(role) if isinstance(controllers, Mapping) else None
+    if not isinstance(hand, Mapping):
+        return None
+    if hand.get("connected") is False or hand.get("valid") is False:
+        return None
+    pose = hand.get("pose") if isinstance(hand.get("pose"), Mapping) else hand
+    return tracked_pose_mat34(pose if isinstance(pose, Mapping) else None)
+
+
+def overlay_world_xf(
+    overlay: Mapping[str, Any] | None,
+    scale: Mapping[str, Any] | Sequence[Any] | None = None,
+) -> dict[str, dict[str, float]] | None:
+    """Unscaled standing-space xfTransform from a daemon overlay sample.
+
+    Overlay poses come from ``GetTransformForOverlayCoordinates``; the 3x3 is
+    unscaled so overlay width is not written into dashboard ``xfTransform.scale``.
+    """
+    if not isinstance(overlay, Mapping):
+        return None
+    pose = overlay.get("pose") if isinstance(overlay.get("pose"), Mapping) else None
+    if pose is not None and pose.get("valid") is False:
+        return None
+    matrix = tracked_pose_mat34(pose) if pose is not None else None
+    if matrix is None:
+        return None
+    return mat34_to_xf(matrix, scale)
+
+
+def compose_world_xf(
+    parent_mat: Sequence[Sequence[float]],
+    local_xf: Mapping[str, Any] | None,
+) -> dict[str, dict[str, float]]:
+    """``T_world = T_parent * T_local`` in dashboard TransformTRS form.
+
+    ``T_parent`` is an OpenVR 3x4 (HMD/controller). ``T_local`` is dashboard
+    ``xfTransform`` in parent space. The local dashboard scale is preserved on
+    the result rather than baking overlay-width axis scale into ``scale``.
+    """
+    local = local_xf if isinstance(local_xf, Mapping) else {}
+    world_mat = mat34_mul(parent_mat, xf_to_mat34(local))
+    return mat34_to_xf(world_mat, xf_scale(local.get("scale")))
+
+
+def xf_has_pose(xf: Mapping[str, Any] | None) -> bool:
+    if not isinstance(xf, Mapping):
+        return False
+    return "translation" in xf or "rotation" in xf
+
+
+def find_overlay_in_state(
+    state: Mapping[str, Any] | None, overlay_key: str | None
+) -> dict[str, Any] | None:
+    if not overlay_key or not isinstance(state, Mapping):
+        return None
+    for raw in state.get("overlays") or []:
+        if isinstance(raw, dict) and str(raw.get("key") or "") == overlay_key:
+            return raw
+    return None
+
+
+def world_xf_for_freeze(
+    *,
+    parent_device: str | None,
+    local_xf: Mapping[str, Any] | None,
+    spatial_state: Mapping[str, Any] | None,
+    overlay_key: str | None = None,
+) -> dict[str, Any]:
+    """Plan a standing-space xfTransform for freeze() without writing CDP.
+
+    Already-world windows (``sParentDevice == ""``) return ``needs_write=False``
+    so freeze does not clobber the current ``xfTransform``.
+    """
+    parent = str(parent_device or "").strip()
+    local = local_xf if isinstance(local_xf, Mapping) else None
+    world_position = xf_vec3((local or {}).get("translation")) if local else dict(IDENTITY_TRANSLATION)
+    result: dict[str, Any] = {
+        "previous_parent_device": parent,
+        "needs_write": bool(parent),
+        "world_pose_snapshotted": False,
+        "world_pose_source": WORLD_POSE_UNCHANGED if not parent else WORLD_POSE_PARENT_CLEARED_ONLY,
+        "xfTransform": dict(local) if local else None,
+        "world_position": world_position,
+        "warning": None,
+    }
+    if not parent:
+        return result
+
+    scale = xf_scale((local or {}).get("scale") if local else None)
+    parent_mat = parent_device_pose_mat34(spatial_state, parent)
+    if parent_mat is not None and xf_has_pose(local):
+        world = compose_world_xf(parent_mat, local)
+        result["xfTransform"] = world
+        result["world_position"] = world["translation"]
+        result["world_pose_snapshotted"] = True
+        result["world_pose_source"] = WORLD_POSE_PARENT_TIMES_LOCAL
+        return result
+
+    overlay = find_overlay_in_state(spatial_state, overlay_key)
+    overlay_xf = overlay_world_xf(overlay, scale)
+    if overlay_xf is not None:
+        result["xfTransform"] = overlay_xf
+        result["world_position"] = overlay_xf["translation"]
+        result["world_pose_snapshotted"] = True
+        result["world_pose_source"] = WORLD_POSE_OVERLAY_UNSCALED
+        if parent_mat is None:
+            result["warning"] = (
+                "parent device pose unavailable; used unscaled overlay world pose"
+            )
+        elif not xf_has_pose(local):
+            result["warning"] = (
+                "local xfTransform missing; used unscaled overlay world pose"
+            )
+        return result
+
+    result["warning"] = (
+        "parent device pose unavailable; xfTransform left in parent space"
+        if parent_mat is None
+        else "local xfTransform missing and overlay world pose unavailable"
+    )
+    return result
 
 
 def hmd_axes(pose_matrix: Sequence[Sequence[float]] | None) -> tuple[Vec3, Vec3, Vec3]:

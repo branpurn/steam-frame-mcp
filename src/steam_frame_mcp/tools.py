@@ -23,6 +23,7 @@ from steam_frame_mcp.daemon_client import DaemonClient, DaemonError
 from steam_frame_mcp.dashboard_cdp import (
     DEFAULT_GAP_M,
     PLACEMENT_RETRY_S,
+    inspect_floating_window,
     resolve_placement_pose,
 )
 from steam_frame_mcp.dashboard_cdp import control_dashboard as control_dashboard_cdp
@@ -77,6 +78,8 @@ from steam_frame_mcp.snapshots import project_points as project_snapshot_points_
 from steam_frame_mcp.snapshots import project_region as project_snapshot_region_impl
 from steam_frame_mcp.spatial import (
     CURSOR_STATUS,
+    WORLD_POSE_PARENT_CLEARED_ONLY,
+    WORLD_POSE_UNCHANGED,
     Chaperone,
     Panel,
     Vec3,
@@ -84,6 +87,7 @@ from steam_frame_mcp.spatial import (
     matrix_from_pose,
     normalize_controllers,
     park_beside_panel,
+    world_xf_for_freeze,
 )
 from steam_frame_mcp.window_follow import (
     FOLLOW_HMD,
@@ -1943,26 +1947,129 @@ def _window_match(ident: str) -> dict[str, Any] | None:
     return None
 
 
+def _copy_freeze_diagnostics(result: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    for key in (
+        "previous_parent_device",
+        "world_pose_snapshotted",
+        "world_pose_source",
+        "world_position",
+        "xfTransform",
+        "detach_ok",
+        "sParentDevice",
+    ):
+        if key in extra:
+            result[key] = extra[key]
+    if extra.get("detach_warning"):
+        result["detach_warning"] = extra["detach_warning"]
+        result["ok"] = True
+    return result
+
+
 def _freeze_window(overlay_key: str, window_id: int | None, frozen: bool) -> dict[str, Any]:
     extra: dict[str, Any] = {}
     if frozen:
+        extra.update(_snapshot_and_clear_window_parent(overlay_key))
+    result = mark_window_frozen(
+        overlay_key, window_id=window_id, frozen=frozen, extra=extra or None
+    )
+    if frozen:
+        _copy_freeze_diagnostics(result, extra)
+        if "sParentDevice" not in result:
+            result["sParentDevice"] = extra.get("sParentDevice", "")
+    else:
+        result["sParentDevice"] = result.get("sParentDevice", "")
+    return _hint_if_still_docked(result)
+
+
+def _snapshot_and_clear_window_parent(overlay_key: str) -> dict[str, Any]:
+    """Clear sParentDevice after writing a standing-space snapshot of the live pose.
+
+    When the window is already in world space (``sParentDevice == ""``), the
+    current ``xfTransform`` is left untouched. When it is parented to a tracked
+    device, ``T_world = T_parent * T_local`` is written so the window stays
+    where it is floating in the room.
+    """
+    extra: dict[str, Any] = {
+        "sParentDevice": "",
+        "previous_parent_device": "",
+        "world_pose_snapshotted": False,
+        "world_pose_source": WORLD_POSE_PARENT_CLEARED_ONLY,
+    }
+    inspected = inspect_floating_window(overlay_key)
+    if not inspected.get("ok"):
         detached = apply_window_follow(overlay_key, FOLLOW_WORLD)
         extra["sParentDevice"] = detached.get("sParentDevice", "")
         extra["detach_ok"] = bool(detached.get("ok"))
+        xf = detached.get("xfTransform") or detached.get("new_xf")
+        if isinstance(xf, dict):
+            extra["xfTransform"] = xf
+            trans = xf.get("translation")
+            if isinstance(trans, dict):
+                extra["world_position"] = trans
         if not detached.get("ok"):
             extra["detach_warning"] = str(
                 detached.get("hint") or detached.get("error") or "sParentDevice clear failed"
             )
-    result = mark_window_frozen(
-        overlay_key, window_id=window_id, frozen=frozen, extra=extra or None
+        return extra
+
+    parent = str(inspected.get("sParentDevice") or "")
+    local_xf = inspected.get("xf") if isinstance(inspected.get("xf"), dict) else None
+    if local_xf is None and isinstance(inspected.get("xfTransform"), dict):
+        local_xf = inspected.get("xfTransform")
+    extra["previous_parent_device"] = parent
+    extra["sParentDevice"] = ""
+
+    if not parent.strip():
+        extra["detach_ok"] = True
+        extra["world_pose_snapshotted"] = False
+        extra["world_pose_source"] = WORLD_POSE_UNCHANGED
+        if isinstance(local_xf, dict):
+            extra["xfTransform"] = local_xf
+            trans = local_xf.get("translation")
+            if isinstance(trans, dict):
+                extra["world_position"] = trans
+        return extra
+
+    state = _daemon_call("get_spatial_state")
+    if "error" in state and not state.get("overlays") and not state.get("hmd"):
+        state = {}
+    plan = world_xf_for_freeze(
+        parent_device=parent,
+        local_xf=local_xf,
+        spatial_state=state,
+        overlay_key=overlay_key,
     )
-    if extra.get("detach_warning"):
-        result["detach_warning"] = extra["detach_warning"]
-        result["ok"] = True
-    result["sParentDevice"] = extra.get("sParentDevice", "") if frozen else result.get(
-        "sParentDevice", ""
-    )
-    return _hint_if_still_docked(result)
+    extra["previous_parent_device"] = plan.get("previous_parent_device", parent)
+    extra["world_pose_source"] = plan.get("world_pose_source", WORLD_POSE_PARENT_CLEARED_ONLY)
+    extra["world_pose_snapshotted"] = bool(plan.get("world_pose_snapshotted"))
+    if plan.get("world_position") is not None:
+        extra["world_position"] = plan["world_position"]
+    if plan.get("xfTransform") is not None:
+        extra["xfTransform"] = plan["xfTransform"]
+
+    write_kwargs: dict[str, Any] = {}
+    world_xf = plan.get("xfTransform") if plan.get("world_pose_snapshotted") else None
+    if isinstance(world_xf, dict):
+        write_kwargs["translation"] = world_xf.get("translation")
+        write_kwargs["rotation"] = world_xf.get("rotation")
+        write_kwargs["scale"] = world_xf.get("scale")
+    detached = apply_window_follow(overlay_key, FOLLOW_WORLD, **write_kwargs)
+    extra["sParentDevice"] = detached.get("sParentDevice", "")
+    extra["detach_ok"] = bool(detached.get("ok"))
+    written = detached.get("xfTransform") or detached.get("new_xf")
+    if isinstance(written, dict):
+        extra["xfTransform"] = written
+        trans = written.get("translation")
+        if isinstance(trans, dict):
+            extra["world_position"] = trans
+    if plan.get("warning"):
+        extra["detach_warning"] = str(plan["warning"])
+    if not detached.get("ok"):
+        extra["detach_warning"] = str(
+            detached.get("hint") or detached.get("error") or extra.get("detach_warning")
+            or "sParentDevice clear failed"
+        )
+    return extra
 
 
 def _freeze_snapshot(snapshot_id: str, frozen: bool) -> dict[str, Any]:

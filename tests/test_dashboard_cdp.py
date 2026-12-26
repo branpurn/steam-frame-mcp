@@ -236,13 +236,24 @@ class MockCDPServer:
         if "switchToOverlayInternal(p.overlayKey" in expression:
             return {"ok": True, "overlay_key": payload.get("overlayKey")}
         if "dock_location" in expression and "setState" not in expression:
+            xf: dict[str, Any] = {}
+            if not self.xf_missing:
+                xf = {
+                    "rotation": dict(
+                        self.existing_xf.get("rotation")
+                        or {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0}
+                    ),
+                    "scale": dict(
+                        self.existing_xf.get("scale") or {"x": 1.0, "y": 1.0, "z": 1.0}
+                    ),
+                    "translation": dict(
+                        self.existing_xf.get("translation")
+                        or {"x": 0.0, "y": 0.06, "z": -0.06}
+                    ),
+                }
             return {
                 "ok": True,
-                "xf": {
-                    "rotation": {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0},
-                    "scale": {"x": 1.0, "y": 1.0, "z": 1.0},
-                    "translation": {"x": 0.0, "y": 0.06, "z": -0.06},
-                },
+                "xf": xf,
                 "sParentDevice": self.existing_parent,
                 "dock_location": 4,
             }

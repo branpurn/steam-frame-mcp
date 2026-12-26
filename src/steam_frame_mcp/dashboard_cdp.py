@@ -55,6 +55,8 @@ _IDENTITY_ROTATION = {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0}
 _IDENTITY_SCALE = {"x": 1.0, "y": 1.0, "z": 1.0}
 _IDENTITY_TRANSLATION = {"x": 0.0, "y": 0.0, "z": 0.0}
 PARENT_HEAD = "/user/head"
+PARENT_LEFT_HAND = "/user/hand/left"
+PARENT_RIGHT_HAND = "/user/hand/right"
 
 HINT_DEBUGGER_OFF = (
     "vrwebhelper DevTools is not listening on 127.0.0.1:{port}. "
