@@ -112,6 +112,16 @@ int main(int argc, char** argv) {
     stop();
     return fail("draw_callout");
   }
+  const std::string callout_id = drawn.at("result").at("id").as_string();
+  reply = rpc(sock, std::string("{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"scroll_callout\","
+                                "\"params\":{\"id\":\"") +
+                        callout_id + "\",\"scroll_offset\":0}}");
+  sf::Json scrolled = sf::Json::parse(reply, &err);
+  if (!scrolled.at("result").at("ok").as_bool() ||
+      scrolled.at("result").at("scroll_offset").as_int() != 0) {
+    stop();
+    return fail("scroll_callout");
+  }
 
   reply = rpc(sock,
               "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"spawn_3d_model\",\"params\":{"

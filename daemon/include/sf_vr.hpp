@@ -31,6 +31,8 @@ struct ControllerSample {
   bool menu = false;
   float trigger_value = 0.f;
   float grip_value = 0.f;
+  // Thumbstick / trackpad Y in [-1, 1]. Positive is forward/up on the pad.
+  float stick_y = 0.f;
 };
 
 constexpr const char* kControllerTipComponent = "tip";

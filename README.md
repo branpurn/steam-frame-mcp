@@ -110,7 +110,8 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `remove_3d_model` | Remove a spawned native 3D model by `model_id`. |
 | `apply_impulse` | Apply a world-space linear impulse `[ix, iy, iz]` to a physics-enabled model. |
 | `set_object_physics` | Enable or update rigid-body physics (`mass`, `restitution`, `friction`, `velocity`) on a spawned model. |
-| `draw_callout` | Create a 3D floating callout card (cursor glides to the staging point first by default). |
+| `draw_callout` | Create a 3D floating callout card (cursor glides to the staging point first by default). Tall cards auto-size up to a readable max and grow a scroll pill when the body still overflows. |
+| `scroll_callout` | Set or nudge the scroll offset of an overflowing callout card (`scroll_offset` or `delta`). Hovering a controller laser and using the thumbstick Y-axis also scrolls live. |
 | `draw_3d_object` | Create a lightweight 3D overlay primitive (`cube`, `sphere`, `pyramid`, `ring`). |
 | `clear_drawings` | Clear one drawing by `drawing_id`, or all MCP drawings and native 3D models. |
 

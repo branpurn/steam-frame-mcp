@@ -30,6 +30,7 @@ EXPECTED_TOOLS = {
     "cursor_hide",
     "cursor_bubble",
     "draw_callout",
+    "scroll_callout",
     "draw_3d_object",
     "clear_drawings",
     "spawn_3d_model",
@@ -115,6 +116,21 @@ def test_draw_tools_cursor_first(mock_client: DaemonClient) -> None:
     assert obj["ok"] is True
     cleared = tools.clear_drawings()
     assert cleared["ok"] is True
+
+
+def test_scroll_callout_clamps_offset(mock_client: DaemonClient) -> None:
+    body = "\n".join(f"line {i}" for i in range(24))
+    callout = tools.draw_callout("Recipe", body, move_cursor=False)
+    assert callout["ok"] is True
+    assert callout["overflowing"] is True
+    assert callout["max_scroll"] > 0
+    high = tools.scroll_callout(callout["id"], scroll_offset=callout["max_scroll"] + 500)
+    assert high["ok"] is True
+    assert high["scroll_offset"] == callout["max_scroll"]
+    low = tools.scroll_callout(callout["id"], scroll_offset=-40)
+    assert low["scroll_offset"] == 0
+    nudged = tools.scroll_callout(callout["id"], delta=80)
+    assert nudged["scroll_offset"] == 80
 
 
 def test_consecutive_auto_staged_drawings_do_not_overlap(mock_client: DaemonClient) -> None:

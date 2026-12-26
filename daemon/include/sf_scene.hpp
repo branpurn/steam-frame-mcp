@@ -29,6 +29,7 @@ class Scene {
   Json cursor_hide();
   Json cursor_bubble(const Json& params);
   Json draw_callout(const Json& params);
+  Json scroll_callout(const Json& params);
   Json draw_3d_object(const Json& params);
   Json clear_drawings(const Json& params);
   Json stage_point(const Json& params);
@@ -60,6 +61,15 @@ class Scene {
     std::string overlay_key;
     Vec3 position;
     float width_m = 0.45f;
+    std::string title;
+    std::string body;
+    std::string badge;
+    uint8_t accent_r = 56, accent_g = 189, accent_b = 248, accent_a = 255;
+    int scroll_offset = 0;
+    int max_scroll = 0;
+    int canvas_w = 960;
+    int canvas_h = 480;
+    bool overflowing = false;
   };
 
   Vec3 current_cursor_pos() const;
@@ -110,6 +120,12 @@ class Scene {
   };
 
   void tick_locked(float dt, const std::chrono::steady_clock::time_point& now);
+  Json apply_callout_scroll(Drawing* d, int scroll_offset, std::string* error);
+  Json callout_scroll_json(const Drawing& d, bool ok = true, const std::string& error = {}) const;
+  OverlayQuad callout_overlay_quad(const Drawing& d, const PoseSample& hmd) const;
+  bool refresh_callout_texture(Drawing* d, std::string* error);
+  void tick_callout_scroll(float dt, const PoseSample& hmd,
+                           const std::vector<ControllerSample>& controllers);
   void tick_resting(float dt, const PoseSample& hmd,
                     const std::vector<ControllerSample>& controllers);
   void poll_playspace_reset();

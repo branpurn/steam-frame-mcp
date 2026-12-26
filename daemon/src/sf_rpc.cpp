@@ -106,6 +106,9 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "draw_callout") {
     return json_rpc_result(id, scene_->draw_callout(params));
   }
+  if (method == "scroll_callout") {
+    return json_rpc_result(id, scene_->scroll_callout(params));
+  }
   if (method == "draw_3d_object") {
     return json_rpc_result(id, scene_->draw_3d_object(params));
   }

@@ -1187,6 +1187,19 @@ def draw_callout(
     return result
 
 
+def scroll_callout(
+    drawing_id: str,
+    scroll_offset: int | None = None,
+    delta: int | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"id": str(drawing_id)}
+    if scroll_offset is not None:
+        params["scroll_offset"] = int(scroll_offset)
+    elif delta is not None:
+        params["delta"] = int(delta)
+    return _daemon_call("scroll_callout", params)
+
+
 def draw_3d_object(
     kind: str = "cube",
     x: float | None = None,

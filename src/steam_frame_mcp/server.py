@@ -393,6 +393,16 @@ def draw_callout(
 
 
 @mcp.tool
+def scroll_callout(
+    drawing_id: str,
+    scroll_offset: int | None = None,
+    delta: int | None = None,
+) -> dict[str, Any]:
+    """Scroll an overflowing 3D callout card. Prefer scroll_offset for absolute position, or delta."""
+    return tools.scroll_callout(drawing_id=drawing_id, scroll_offset=scroll_offset, delta=delta)
+
+
+@mcp.tool
 def draw_3d_object(
     kind: str = "cube",
     x: float | None = None,
