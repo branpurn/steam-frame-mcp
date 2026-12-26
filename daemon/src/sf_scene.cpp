@@ -803,7 +803,7 @@ void Scene::apply_bubble_pose(float dt, const PoseSample& hmd) {
       width * (static_cast<float>(kBubbleCanvasH) / static_cast<float>(kBubbleCanvasW));
   const Vec3 target =
       cursor + right * kBubbleOffsetXM + up * kBubbleOffsetYM + up * (height_m * 0.5f);
-  if (!bubble_pose_valid_) {
+  if (!bubble_pose_valid_ || cursor_is_ray_held()) {
     bubble_pos_ = target;
     bubble_pose_valid_ = true;
   } else {
@@ -1923,7 +1923,40 @@ void Scene::publish_dragged_models() {
   }
 }
 
-void Scene::tick_ray_drag(float dt, const std::vector<ControllerSample>& controllers) {
+OverlayQuad Scene::cursor_overlay_quad(const PoseSample& hmd) const {
+  OverlayQuad q;
+  q.key = kCursorKey;
+  q.visible = cursor_visible_ && cursor_alpha_ > 0.01f;
+  const Vec3 pos = current_cursor_pos();
+  const Vec3 hmd_pos = hmd.valid ? hmd.position : pos + Vec3{0.f, 0.f, 1.f};
+  q.pose = billboard_facing_hmd(pos, hmd_pos);
+  q.width_m = kCursorOverlayWidthM;
+  q.height_m = kCursorOverlayWidthM;
+  return q;
+}
+
+OverlayQuad Scene::bubble_overlay_quad(const PoseSample& hmd) const {
+  OverlayQuad q;
+  q.key = kCursorBubblesOverlayKey;
+  q.visible = bubbles_visible_ && bubble_alpha_ > 0.01f && bubble_pose_valid_ && !bubbles_.empty();
+  const Vec3 hmd_pos = hmd.valid ? hmd.position : bubble_pos_ + Vec3{0.f, 0.f, 1.f};
+  q.pose = billboard_facing_hmd(bubble_pos_, hmd_pos);
+  q.width_m = bubble_width_m_;
+  q.height_m = bubble_width_m_ * (static_cast<float>(kBubbleCanvasH) / static_cast<float>(kBubbleCanvasW));
+  return q;
+}
+
+bool Scene::ray_hits_mcp_cursor(Vec3 origin, Vec3 direction, const PoseSample& hmd,
+                                float* t_hit) const {
+  const OverlayQuad cursor_q = cursor_overlay_quad(hmd);
+  OverlayQuad bubble_q = bubble_overlay_quad(hmd);
+  const OverlayQuad* bubble = bubble_q.visible ? &bubble_q : nullptr;
+  return ray_hits_cursor_family(origin, direction, current_cursor_pos(), kCursorOverlayWidthM,
+                                &cursor_q, bubble, t_hit);
+}
+
+void Scene::tick_ray_drag(float dt, const PoseSample& hmd,
+                          const std::vector<ControllerSample>& controllers) {
   bool pose_changed = false;
   bool occupying_cursor = false;
   std::vector<std::string> occupying_models;
@@ -1966,9 +1999,7 @@ void Scene::tick_ray_drag(float dt, const std::vector<ControllerSample>& control
 
     if (trigger_down && cursor_visible_ && cursor_alpha_ > 0.01f && !occupying_cursor) {
       float t = 0.f;
-      if (ray_hits_cursor_overlay(c.origin, c.direction, current_cursor_pos(), kCursorOverlayWidthM,
-                                  &t) &&
-          t < best_t) {
+      if (ray_hits_mcp_cursor(c.origin, c.direction, hmd, &t) && t < best_t) {
         best_kind = RayDragState::Target::Cursor;
         best_t = t;
         best_pos = current_cursor_pos();
@@ -2286,6 +2317,14 @@ void Scene::tick_anchored_models(float dt, const PoseSample& hmd,
 }
 
 void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& now) {
+  const PoseSample hmd = backend_->hmd_pose();
+  // Poses/buttons only. Overlay hit tests used to spawn `vrcmd --overlays` every tick.
+  const auto controllers = backend_->controllers(false);
+  poll_playspace_reset();
+  sync_grip_gestures(controllers);
+  // Grab before the glide step so a trigger-laser hold cancels an in-flight
+  // glide on the same tick instead of fighting the user's hand.
+  tick_ray_drag(dt, hmd, controllers);
   if (gliding_ && !cursor_is_ray_held()) {
     const float elapsed = std::chrono::duration<float>(now - glide_start_).count();
     if (elapsed >= glide_duration_s_) {
@@ -2297,7 +2336,6 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
     }
   }
   apply_cursor_idle(now);
-  const PoseSample hmd = backend_->hmd_pose();
   const bool cursor_active = cursor_visible_ && cursor_alpha_ > 0.01f;
   if (cursor_overlay_ready_ && (cursor_active || overlay_is_shown(kCursorKey))) {
     const CursorPillLayout layout = cursor_pill_layout(320, cursor_status_);
@@ -2315,14 +2353,9 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
     const float alpha = st.alpha < 0.f ? 1.f : st.alpha;
     present_overlay(kv.second.overlay_key, m, alpha, true);
   }
-  // Poses/buttons only. Overlay hit tests used to spawn `vrcmd --overlays` every tick.
-  const auto controllers = backend_->controllers(false);
-  poll_playspace_reset();
-  sync_grip_gestures(controllers);
   tick_resting(dt, hmd, controllers);
   tick_outline(dt, controllers);
   tick_anchored_models(dt, hmd, controllers);
-  tick_ray_drag(dt, controllers);
   tick_physics(dt, controllers);
 }
 

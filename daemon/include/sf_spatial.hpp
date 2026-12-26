@@ -79,10 +79,19 @@ Vec3 clamp_to_chaperone(Vec3 point, const ChaperoneBounds& bounds, float inset_m
 StagingResult compute_staging_point(const StagingInput& in);
 
 bool is_cursor_overlay_key(const std::string& key);
+bool is_cursor_family_overlay_key(const std::string& key);
 bool is_helper_overlay_key(const std::string& key);
 float overlay_height_m(float width_m, float height_m);
 bool ray_hits_overlay(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, OverlayHit* out);
+// Plane/quad intersection. Unlike ray_hits_overlay this does not skip helper
+// keys, so the MCP cursor pill and thought/reply bubble can be laser-grabbed.
+bool ray_hits_overlay_quad(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, OverlayHit* out);
 OverlayHit closest_overlay_hit(Vec3 origin, Vec3 direction, const std::vector<OverlayQuad>& overlays);
+// Trigger-laser grab of the MCP cursor: orb sphere, full cursor overlay quad
+// (name/status pill), and optional attached thought/reply bubble overlay.
+bool ray_hits_cursor_family(Vec3 origin, Vec3 direction, Vec3 cursor_pos, float cursor_width_m,
+                            const OverlayQuad* cursor_quad, const OverlayQuad* bubble_quad,
+                            float* t_hit);
 Vec3 open_air_aim_point(Vec3 origin, Vec3 direction, float distance_m = kOpenAirAimDistanceM);
 
 // Standing-space laser from a world pose (origin + local -Z). Used for both the

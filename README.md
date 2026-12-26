@@ -58,6 +58,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 - **Messenger-Style Cursor Bubbles:**
   - `cursor_bubble` shows up to 3 reply / thought / typing pills on a single companion overlay tethered beside the cursor, with distance-aware width, HMD billboarding, and TTL fade-out (no per-frame texture uploads).
   - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide.
+  - The cursor orb, name/status label, and thought/reply bubbles draw on top of callout cards and other MCP overlays. Aim either controller laser at the cursor (or its label/bubble) and hold trigger to drag it out of the way; releasing parks it (and cancels any in-flight glide).
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
   - Configurable capture shutter sound, controller haptic feedback, and automatic 3D cursor/thought bubbles via `set_capture_preferences`.
@@ -99,7 +100,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | Tool | Description |
 | --- | --- |
 | `input_action` | Send one on-demand `libei` action (`move`, `click`, `scroll`, `key`, `text`) and disconnect immediately. |
-| `cursor_glide` | Glide the free-floating 3D AI cursor overlay to `(x, y, z)` or an auto-staged nearby point. Optional `thought` / `thought_ttl_s` posts a thought bubble in the same call. |
+| `cursor_glide` | Glide the free-floating 3D AI cursor overlay to `(x, y, z)` or an auto-staged nearby point. Optional `thought` / `thought_ttl_s` posts a thought bubble in the same call. Always drawn on top of other MCP overlays; trigger-laser grab on the orb, label, or bubble parks it at the new pose. |
 | `cursor_hide` | Hide the 3D AI cursor overlay and clear any active cursor bubbles. |
 | `cursor_bubble` | Show a messenger-style `reply`, `thought`, or `typing` bubble beside the cursor (`clear=true` removes all). |
 

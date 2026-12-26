@@ -148,15 +148,43 @@ static void test_controller_rays_and_overlay_hits() {
   cursor.width_m = 0.16f;
   cursor.height_m = 0.16f;
   CHECK(sf::is_cursor_overlay_key(cursor.key));
+  CHECK(sf::is_cursor_family_overlay_key(cursor.key));
+  CHECK(sf::is_cursor_family_overlay_key("steam.frame.mcp.cursor_bubbles"));
+  CHECK(!sf::is_cursor_family_overlay_key("steam.frame.mcp.callout-1"));
   CHECK(sf::is_helper_overlay_key("steam.frame.mcp.cursor_bubbles"));
   CHECK(!sf::ray_hits_overlay({-0.1f, 1.4f, -0.2f}, {0.f, 0.f, -1.f}, cursor, nullptr));
+  CHECK(sf::ray_hits_overlay_quad({-0.1f, 1.4f, -0.2f}, {0.f, 0.f, -1.f}, cursor, nullptr));
 
   sf::OverlayQuad bubbles;
   bubbles.key = "steam.frame.mcp.cursor_bubbles";
   bubbles.visible = true;
   bubbles.pose = sf::identity_at({0.1f, 1.5f, -0.7f});
   bubbles.width_m = 0.32f;
+  bubbles.height_m = 0.40f;
   CHECK(!sf::ray_hits_overlay({0.1f, 1.5f, -0.2f}, {0.f, 0.f, -1.f}, bubbles, nullptr));
+  CHECK(sf::ray_hits_overlay_quad({0.1f, 1.5f, -0.2f}, {0.f, 0.f, -1.f}, bubbles, nullptr));
+
+  // Name/status pill sits on the overlay square; the orb sphere misses the corner.
+  sf::OverlayQuad pill = cursor;
+  pill.pose = sf::identity_at({0.f, 1.4f, -1.f});
+  const sf::Vec3 corner_aim{-0.078f, 1.322f, 0.f};
+  CHECK(!sf::ray_hits_cursor_overlay(corner_aim, {0.f, 0.f, -1.f}, {0.f, 1.4f, -1.f},
+                                     sf::kCursorOverlayWidthM, nullptr));
+  CHECK(sf::ray_hits_overlay_quad(corner_aim, {0.f, 0.f, -1.f}, pill, nullptr));
+  float t_family = -1.f;
+  CHECK(sf::ray_hits_cursor_family(corner_aim, {0.f, 0.f, -1.f}, {0.f, 1.4f, -1.f},
+                                   sf::kCursorOverlayWidthM, &pill, nullptr, &t_family));
+  CHECK(t_family > 0.9f && t_family < 1.1f);
+
+  // Thought bubble is offset from the orb; grabbing it still counts as a cursor hit.
+  sf::OverlayQuad bubble_grab = bubbles;
+  bubble_grab.pose = sf::identity_at({0.28f, 1.55f, -1.f});
+  const sf::Vec3 bubble_aim{0.28f, 1.55f, 0.f};
+  CHECK(!sf::ray_hits_cursor_overlay(bubble_aim, {0.f, 0.f, -1.f}, {0.f, 1.4f, -1.f},
+                                     sf::kCursorOverlayWidthM, nullptr));
+  CHECK(sf::ray_hits_cursor_family(bubble_aim, {0.f, 0.f, -1.f}, {0.f, 1.4f, -1.f},
+                                   sf::kCursorOverlayWidthM, &pill, &bubble_grab, &t_family));
+  CHECK(t_family > 0.9f && t_family < 1.1f);
 
   std::vector<sf::OverlayQuad> overlays{dashboard, cursor};
   sf::OverlayHit closest =
@@ -291,13 +319,22 @@ static void test_overlay_facing_and_flags() {
   sf::OverlayPresentConfig callout = sf::mcp_overlay_present_config(false);
   CHECK(callout.flags & sf::kOverlayFlagVisibleInDashboard);
   CHECK(callout.flags & sf::kOverlayFlagHideLaserIntersection);
+  CHECK(callout.flags & sf::kOverlayFlagSortWithNonSceneOverlays);
   CHECK((callout.flags & sf::kOverlayFlagNoBackside) == 0);
+  CHECK(callout.sort_order == sf::kMcpOverlaySortOrder);
   sf::OverlayPresentConfig cursor = sf::mcp_overlay_present_config(true);
   CHECK(cursor.flags & sf::kOverlayFlagVisibleInDashboard);
   CHECK(cursor.flags & sf::kOverlayFlagSortWithNonSceneOverlays);
   CHECK(cursor.steam_frame_flags & sf::kSteamFrameOverlayNoDepthTest);
   CHECK(cursor.steam_frame_flags & sf::kSteamFrameOverlayNoDepthWrite);
+  CHECK(cursor.sort_order == sf::kMcpCursorSortOrder);
   CHECK(cursor.sort_order > callout.sort_order);
+  CHECK(sf::mcp_overlay_present_config_for_key("steam.frame.mcp.cursor").sort_order ==
+        sf::kMcpCursorSortOrder);
+  CHECK(sf::mcp_overlay_present_config_for_key("steam.frame.mcp.cursor_bubbles").sort_order ==
+        sf::kMcpCursorSortOrder);
+  CHECK(sf::mcp_overlay_present_config_for_key("steam.frame.mcp.callout-1").sort_order ==
+        sf::kMcpOverlaySortOrder);
 }
 
 static void test_vrchap() {
@@ -621,13 +658,17 @@ static void test_mock_scene() {
     if (key == "steam.frame.mcp.callout-1") {
       saw_callout_flags = true;
       CHECK(o.at("flags").as_int() & sf::kOverlayFlagVisibleInDashboard);
+      CHECK(o.at("flags").as_int() & sf::kOverlayFlagSortWithNonSceneOverlays);
       CHECK((o.at("flags").as_int() & sf::kOverlayFlagNoBackside) == 0);
+      CHECK(o.at("sort_order").as_int() == static_cast<int>(sf::kMcpOverlaySortOrder));
       const auto& pose = o.at("pose");
       CHECK(pose.at("matrix").is_array());
     }
     if (key == "steam.frame.mcp.cursor") {
       saw_cursor_depth = true;
       CHECK(o.at("flags").as_int() & sf::kOverlayFlagVisibleInDashboard);
+      CHECK(o.at("flags").as_int() & sf::kOverlayFlagSortWithNonSceneOverlays);
+      CHECK(o.at("sort_order").as_int() == static_cast<int>(sf::kMcpCursorSortOrder));
       CHECK(o.at("steam_frame_flags").as_number() >=
             static_cast<double>(sf::kSteamFrameOverlayNoDepthTest));
     }
@@ -2176,6 +2217,132 @@ static void test_ray_trigger_model_and_cursor_drag() {
   std::filesystem::remove_all(cfg, ec);
 }
 
+static const sf::Json* overlay_by_key(const sf::Json& spatial, const char* key) {
+  for (const auto& o : spatial.at("overlays").items()) {
+    if (o.at("key").as_string() == key) return &o;
+  }
+  return nullptr;
+}
+
+static void test_cursor_always_on_top_and_laser_drag() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-cursor-top-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const float dt = 1.f / 60.f;
+  sf::ControllerSample idle = resting_hand("left", {-0.4f, 1.4f, 0.2f});
+  sf::mock_set_controllers(backend.get(), {idle});
+
+  sf::Json place = sf::Json::object();
+  place.set("x", sf::Json(0.0));
+  place.set("y", sf::Json(1.4));
+  place.set("z", sf::Json(-0.7));
+  place.set("duration_s", sf::Json(0.0));
+  CHECK(scene.cursor_glide(place).at("ok").as_bool());
+
+  sf::Json call = sf::Json::object();
+  call.set("id", sf::Json("callout-top"));
+  call.set("title", sf::Json("Card"));
+  call.set("body", sf::Json("in the way"));
+  call.set("x", sf::Json(0.55));
+  call.set("y", sf::Json(1.4));
+  call.set("z", sf::Json(-1.05));
+  call.set("move_cursor", sf::Json(false));
+  CHECK(scene.draw_callout(call).at("ok").as_bool());
+
+  sf::Json thought = sf::Json::object();
+  thought.set("kind", sf::Json("thought"));
+  thought.set("text", sf::Json("parking here"));
+  thought.set("ttl_s", sf::Json(30.0));
+  CHECK(scene.cursor_bubble(thought).at("ok").as_bool());
+  scene.tick(dt);
+
+  sf::Json spatial = scene.spatial_state();
+  const sf::Json* cursor_ov = overlay_by_key(spatial, "steam.frame.mcp.cursor");
+  const sf::Json* bubble_ov = overlay_by_key(spatial, "steam.frame.mcp.cursor_bubbles");
+  const sf::Json* callout_ov = overlay_by_key(spatial, "steam.frame.mcp.callout-top");
+  CHECK(cursor_ov != nullptr);
+  CHECK(bubble_ov != nullptr);
+  CHECK(callout_ov != nullptr);
+  if (cursor_ov && bubble_ov && callout_ov) {
+    CHECK(cursor_ov->at("sort_order").as_int() == static_cast<int>(sf::kMcpCursorSortOrder));
+    CHECK(bubble_ov->at("sort_order").as_int() == static_cast<int>(sf::kMcpCursorSortOrder));
+    CHECK(callout_ov->at("sort_order").as_int() == static_cast<int>(sf::kMcpOverlaySortOrder));
+    CHECK(cursor_ov->at("sort_order").as_int() > callout_ov->at("sort_order").as_int());
+    CHECK(cursor_ov->at("flags").as_int() & sf::kOverlayFlagSortWithNonSceneOverlays);
+    CHECK(bubble_ov->at("flags").as_int() & sf::kOverlayFlagSortWithNonSceneOverlays);
+    CHECK(callout_ov->at("flags").as_int() & sf::kOverlayFlagSortWithNonSceneOverlays);
+    CHECK(cursor_ov->at("steam_frame_flags").as_number() >=
+          static_cast<double>(sf::kSteamFrameOverlayNoDepthTest));
+    CHECK(bubble_ov->at("steam_frame_flags").as_number() >=
+          static_cast<double>(sf::kSteamFrameOverlayNoDepthTest));
+    CHECK(bubble_ov->at("visible").as_bool());
+  }
+
+  sf::Json glide = sf::Json::object();
+  glide.set("x", sf::Json(0.85));
+  glide.set("y", sf::Json(1.4));
+  glide.set("z", sf::Json(-0.7));
+  glide.set("duration_s", sf::Json(2.0));
+  CHECK(scene.cursor_glide(glide).at("ok").as_bool());
+  CHECK(scene.cursor_state().at("gliding").as_bool());
+  scene.tick(dt);
+
+  spatial = scene.spatial_state();
+  bubble_ov = overlay_by_key(spatial, "steam.frame.mcp.cursor_bubbles");
+  CHECK(bubble_ov != nullptr);
+  sf::Vec3 bubble_pos{0.f, 1.5f, -0.7f};
+  if (bubble_ov) {
+    const auto& p = bubble_ov->at("pose").at("position");
+    bubble_pos.x = static_cast<float>(p.at("x").as_number());
+    bubble_pos.y = static_cast<float>(p.at("y").as_number());
+    bubble_pos.z = static_cast<float>(p.at("z").as_number());
+  }
+  const sf::Json cursor_before = scene.cursor_state();
+  const sf::Vec3 cursor_now{
+      static_cast<float>(cursor_before.at("position").at("x").as_number()),
+      static_cast<float>(cursor_before.at("position").at("y").as_number()),
+      static_cast<float>(cursor_before.at("position").at("z").as_number())};
+  // Aim at the thought bubble, not the orb center.
+  CHECK(sf::length(bubble_pos - cursor_now) > sf::cursor_overlay_hit_radius(sf::kCursorOverlayWidthM));
+
+  sf::ControllerSample ray =
+      aiming_hand("right", bubble_pos + sf::Vec3{0.f, 0.f, 0.9f}, bubble_pos, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 4; ++i) scene.tick(dt);
+  CHECK(scene.cursor_state().at("gliding").as_bool() == false);
+  CHECK(scene.cursor_state().at("visible").as_bool());
+  CHECK(scene.cursor_state().at("alpha").as_number() > 0.9);
+
+  const sf::Vec3 park_origin{0.4f, 1.55f, 0.1f};
+  ray = aiming_hand("right", park_origin, park_origin + sf::Vec3{0.f, 0.f, -1.f}, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 8; ++i) scene.tick(dt);
+  const double parked_x = scene.cursor_state().at("position").at("x").as_number();
+  CHECK(parked_x > 0.2);
+  spatial = scene.spatial_state();
+  bubble_ov = overlay_by_key(spatial, "steam.frame.mcp.cursor_bubbles");
+  CHECK(bubble_ov != nullptr);
+  if (bubble_ov) {
+    CHECK(bubble_ov->at("pose").at("position").at("x").as_number() > 0.2);
+  }
+
+  ray.trigger_value = 0.f;
+  ray.trigger = false;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(dt);
+  scene.tick(dt);
+  CHECK(scene.cursor_state().at("visible").as_bool());
+  CHECK(std::fabs(scene.cursor_state().at("position").at("x").as_number() - parked_x) < 0.05);
+  CHECK(scene.cursor_state().at("gliding").as_bool() == false);
+
+  backend->shutdown();
+  std::error_code ec2;
+  std::filesystem::remove_all(cfg, ec2);
+}
+
 static sf::Json spawn_cube(sf::Scene* scene, const char* id, sf::Vec3 pos, bool physics) {
   sf::Json spawn = sf::Json::object();
   spawn.set("source", sf::Json("unit_cube"));
@@ -3039,6 +3206,7 @@ int main() {
   test_overlay_dirty_flags();
   test_bubble_never_shows_without_cursor();
   test_ray_trigger_model_and_cursor_drag();
+  test_cursor_always_on_top_and_laser_drag();
   test_analog_grip_gesture_grab();
   test_hmd_welding();
   test_scenegraph_manager();

@@ -141,9 +141,12 @@ bool is_cursor_overlay_key(const std::string& key) {
   return n >= m && key.compare(n - m, m, suffix) == 0;
 }
 
+bool is_cursor_family_overlay_key(const std::string& key) {
+  return is_cursor_overlay_key(key) || key == "steam.frame.mcp.cursor_bubbles";
+}
+
 bool is_helper_overlay_key(const std::string& key) {
-  return is_cursor_overlay_key(key) || key == "steam.frame.mcp.scenegraph" ||
-         key == "steam.frame.mcp.cursor_bubbles";
+  return is_cursor_family_overlay_key(key) || key == "steam.frame.mcp.scenegraph";
 }
 
 float overlay_height_m(float width_m, float height_m) {
@@ -151,8 +154,8 @@ float overlay_height_m(float width_m, float height_m) {
   return width_m * (kDefaultOverlayAspectH / kDefaultOverlayAspectW);
 }
 
-bool ray_hits_overlay(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, OverlayHit* out) {
-  if (!overlay.visible || is_helper_overlay_key(overlay.key)) return false;
+bool ray_hits_overlay_quad(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, OverlayHit* out) {
+  if (!overlay.visible) return false;
   const Vec3 dir = normalize(direction);
   const Vec3 center = mat_translation(overlay.pose);
   const Vec3 normal = overlay_front_normal(overlay.pose);
@@ -182,6 +185,36 @@ bool ray_hits_overlay(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, O
     out->distance_m = t;
   }
   return true;
+}
+
+bool ray_hits_overlay(Vec3 origin, Vec3 direction, const OverlayQuad& overlay, OverlayHit* out) {
+  if (is_helper_overlay_key(overlay.key)) return false;
+  return ray_hits_overlay_quad(origin, direction, overlay, out);
+}
+
+bool ray_hits_cursor_family(Vec3 origin, Vec3 direction, Vec3 cursor_pos, float cursor_width_m,
+                            const OverlayQuad* cursor_quad, const OverlayQuad* bubble_quad,
+                            float* t_hit) {
+  float best = 1e9f;
+  bool hit = false;
+  float t = 0.f;
+  if (ray_hits_cursor_overlay(origin, direction, cursor_pos, cursor_width_m, &t) && t < best) {
+    hit = true;
+    best = t;
+  }
+  OverlayHit quad;
+  if (cursor_quad && ray_hits_overlay_quad(origin, direction, *cursor_quad, &quad) &&
+      quad.distance_m < best) {
+    hit = true;
+    best = quad.distance_m;
+  }
+  if (bubble_quad && ray_hits_overlay_quad(origin, direction, *bubble_quad, &quad) &&
+      quad.distance_m < best) {
+    hit = true;
+    best = quad.distance_m;
+  }
+  if (hit && t_hit) *t_hit = best;
+  return hit;
 }
 
 OverlayHit closest_overlay_hit(Vec3 origin, Vec3 direction,

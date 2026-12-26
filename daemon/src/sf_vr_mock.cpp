@@ -236,8 +236,7 @@ class MockBackend : public VrBackend {
     o.height_m = overlay_height_m(width_m, 0.f);
     o.visible = false;
     o.transform = identity_at({0.f, 1.4f, -1.f});
-    const bool cursor = key.find(".cursor") != std::string::npos;
-    const OverlayPresentConfig cfg = mcp_overlay_present_config(cursor);
+    const OverlayPresentConfig cfg = mcp_overlay_present_config_for_key(key);
     o.flags = cfg.flags;
     o.sort_order = cfg.sort_order;
     o.steam_frame_flags = cfg.steam_frame_flags;

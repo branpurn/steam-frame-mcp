@@ -115,7 +115,11 @@ class Scene {
   void poll_playspace_reset();
   void promote_surface(Surface* surface);
   void tick_outline(float dt, const std::vector<ControllerSample>& controllers);
-  void tick_ray_drag(float dt, const std::vector<ControllerSample>& controllers);
+  void tick_ray_drag(float dt, const PoseSample& hmd,
+                     const std::vector<ControllerSample>& controllers);
+  OverlayQuad cursor_overlay_quad(const PoseSample& hmd) const;
+  OverlayQuad bubble_overlay_quad(const PoseSample& hmd) const;
+  bool ray_hits_mcp_cursor(Vec3 origin, Vec3 direction, const PoseSample& hmd, float* t_hit) const;
   void tick_physics(float dt, const std::vector<ControllerSample>& controllers);
   void tick_anchored_models(float dt, const PoseSample& hmd,
                             const std::vector<ControllerSample>& controllers);

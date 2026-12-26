@@ -68,15 +68,27 @@ struct OverlayPresentConfig {
   uint32_t sort_order = 0;
 };
 
+// Callouts / drawings share one compositor sort list. Cursor family (orb, name
+// pill, thought/reply bubbles) uses a much higher order so it stays on top of
+// other MCP overlays and typical dashboard chrome.
+constexpr uint32_t kMcpOverlaySortOrder = 100u;
+constexpr uint32_t kMcpCursorSortOrder = 10000u;
+
 inline OverlayPresentConfig mcp_overlay_present_config(bool cursor) {
   OverlayPresentConfig cfg;
-  cfg.flags = kOverlayFlagVisibleInDashboard | kOverlayFlagHideLaserIntersection;
-  cfg.sort_order = cursor ? 200u : 100u;
+  // Same sort bucket for every MCP overlay so SetOverlaySortOrder actually
+  // compares cursor family vs callout cards / floating MCP overlays.
+  cfg.flags = kOverlayFlagVisibleInDashboard | kOverlayFlagHideLaserIntersection |
+              kOverlayFlagSortWithNonSceneOverlays;
+  cfg.sort_order = cursor ? kMcpCursorSortOrder : kMcpOverlaySortOrder;
   if (cursor) {
-    cfg.flags |= kOverlayFlagSortWithNonSceneOverlays;
     cfg.steam_frame_flags = kSteamFrameOverlayNoDepthTest | kSteamFrameOverlayNoDepthWrite;
   }
   return cfg;
+}
+
+inline OverlayPresentConfig mcp_overlay_present_config_for_key(const std::string& key) {
+  return mcp_overlay_present_config(is_cursor_family_overlay_key(key));
 }
 
 struct OverlayTexture {
