@@ -440,16 +440,16 @@ class OpenVrBackend : public VrBackend {
     vr::VROverlay()->SetOverlayWidthInMeters(handle, width_m);
     vr::VROverlay()->SetOverlayAlpha(handle, 1.0f);
     vr::VROverlay()->SetOverlayColor(handle, 1.0f, 1.0f, 1.0f);
-    const bool cursor = key.find(".cursor") != std::string::npos;
-    const OverlayPresentConfig cfg = mcp_overlay_present_config(cursor);
+    const OverlayPresentConfig cfg = mcp_overlay_present_config_for_key(key);
     auto set_flag = [&](uint32_t bit, bool enabled) {
       vr::VROverlay()->SetOverlayFlag(handle, static_cast<vr::VROverlayFlags>(bit), enabled);
     };
     set_flag(kOverlayFlagVisibleInDashboard, true);
     set_flag(kOverlayFlagHideLaserIntersection, true);
     set_flag(kOverlayFlagNoBackside, false);
-    if (cursor) {
-      set_flag(kOverlayFlagSortWithNonSceneOverlays, true);
+    set_flag(kOverlayFlagSortWithNonSceneOverlays,
+             (cfg.flags & kOverlayFlagSortWithNonSceneOverlays) != 0);
+    if (cfg.steam_frame_flags & kSteamFrameOverlayNoDepthTest) {
       // Public OpenVR 2.18 VROverlayFlags is 32-bit, so bits 32/33 cannot be named in
       // the enum. When a Steam Frame runtime widens the flag type, apply the same
       // no_depth_test / no_depth_write bits that system.pointer uses (0x300200000).

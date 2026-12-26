@@ -248,9 +248,10 @@ def test_avatar_cursor_status_and_opt_out(tmp_path: Path) -> None:
 
         tools.draw_callout("Hi")
         tools.spawn_3d_model("unit_cube")
-        assert any(item.get("status") == "spawning 3D" for item in daemon.glides)
+        assert any(item.get("status") == "Spawning unit_cube" for item in daemon.glides)
+        assert any(item.get("thought") == "Spawning unit_cube" for item in daemon.glides)
         tools.clear_drawings()
-        assert any(item.get("status") == "clearing" for item in daemon.glides)
+        assert any(item.get("status") == "Clearing" for item in daemon.glides)
 
         before = len(daemon.glides)
         skipped = tools.draw_callout("Quiet", move_cursor=False)
@@ -258,6 +259,48 @@ def test_avatar_cursor_status_and_opt_out(tmp_path: Path) -> None:
         assert skipped["sequence"] == ["spawn"]
         tools.clear_drawings(move_cursor=False)
         assert len(daemon.glides) == before
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_auto_cursor_preference_default_on_and_configured_off(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("STEAM_FRAME_MCP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("STEAM_FRAME_MCP_AUTO_CURSOR", raising=False)
+    sock = str(tmp_path / "auto-cursor.sock")
+    daemon = MockDaemon(sock)
+    daemon.start()
+    client = DaemonClient(socket_path=sock)
+    tools.set_client(client)
+    try:
+        spawned = tools.spawn_3d_model("soccer_ball", x=0.1, y=1.2, z=-0.7)
+        assert spawned["ok"] is True
+        assert spawned["move_cursor"] is True
+        assert any(item.get("status") == "Spawning soccer_ball" for item in daemon.glides)
+        assert any(item.get("thought") == "Spawning soccer_ball" for item in daemon.glides)
+        callout = tools.draw_callout("Hello")
+        assert callout["move_cursor"] is True
+        assert callout.get("active_count", 0) >= 1
+        removed = tools.remove_3d_model(spawned["id"])
+        assert removed["move_cursor"] is True
+
+        tools.set_capture_preferences(auto_cursor=False)
+        before = len(daemon.glides)
+        quiet = tools.spawn_3d_model("unit_cube", x=0.2, y=1.3, z=-0.8)
+        assert quiet["move_cursor"] is False
+        assert quiet["sequence"] == ["spawn"]
+        muted = tools.draw_callout("Silent")
+        assert muted["move_cursor"] is False
+        tools.remove_3d_model(quiet["id"])
+        tools.clear_drawings()
+        assert len(daemon.glides) == before
+
+        forced = tools.spawn_3d_model("unit_sphere", x=0.0, y=1.1, z=-0.6, move_cursor=True)
+        assert forced["move_cursor"] is True
+        assert len(daemon.glides) == before + 1
+        assert daemon.glides[-1].get("status") == "Spawning unit_sphere"
     finally:
         tools.set_client(None)
         daemon.stop()

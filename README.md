@@ -58,9 +58,10 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 - **Messenger-Style Cursor Bubbles:**
   - `cursor_bubble` shows up to 3 reply / thought / typing pills on a single companion overlay tethered beside the cursor, with distance-aware width, HMD billboarding, and TTL fade-out (no per-frame texture uploads).
   - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide.
+  - The cursor orb, name/status label, and thought/reply bubbles draw on top of callout cards and other MCP overlays. Aim either controller laser at the cursor (or its label/bubble) and hold trigger to drag it out of the way; releasing parks it (and cancels any in-flight glide).
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
-  - Configurable capture shutter sound, controller haptic feedback, and in-headset SteamVR toast via `set_capture_preferences`.
+  - Configurable capture shutter sound, controller haptic feedback, in-headset SteamVR toast, and automatic 3D cursor/thought bubbles via `set_capture_preferences`.
 
 ---
 
@@ -93,13 +94,13 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `project_snapshot_points` | Unproject one or more 2D `(u, v)` coordinates from a frozen snapshot into Standing world `(x, y, z)` using cached stereo depth. Independent of live HMD pose. Optional `fallback_distance_m` when disparity is invalid or the snapshot is mono. |
 | `project_snapshot_region` | Sample a 2D box `[x_min, y_min, x_max, y_max]` or polygon, fit a RANSAC 3D plane, and return world center, normal, axes, physical width/height, inlier ratio, and 3D corners. |
 | `capture_screen` | Capture the Gamescope display via `gamescopectl screenshot` (fallback: `xwd`). |
-| `set_capture_preferences` | Persist capture `shutter_sound`, `shutter_haptic`, and in-headset `toast` preferences. |
+| `set_capture_preferences` | Persist capture `shutter_sound`, `shutter_haptic`, in-headset `toast`, and `auto_cursor` preferences (all default on). |
 
 ### Input & 3D Cursor Avatar
 | Tool | Description |
 | --- | --- |
 | `input_action` | Send one on-demand `libei` action (`move`, `click`, `scroll`, `key`, `text`) and disconnect immediately. |
-| `cursor_glide` | Glide the free-floating 3D AI cursor overlay to `(x, y, z)` or an auto-staged nearby point. Optional `thought` / `thought_ttl_s` posts a thought bubble in the same call. |
+| `cursor_glide` | Glide the free-floating 3D AI cursor overlay to `(x, y, z)` or an auto-staged nearby point. Optional `thought` / `thought_ttl_s` posts a thought bubble in the same call. Always drawn on top of other MCP overlays; trigger-laser grab on the orb, label, or bubble parks it at the new pose. |
 | `cursor_hide` | Hide the 3D AI cursor overlay and clear any active cursor bubbles. |
 | `cursor_bubble` | Show a messenger-style `reply`, `thought`, or `typing` bubble beside the cursor (`clear=true` removes all). |
 

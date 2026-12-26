@@ -20,6 +20,8 @@ class Canvas {
   int height() const { return height_; }
   OverlayTexture texture() const;
   void clear(Color c);
+  void set_clip(int x, int y, int w, int h);
+  void clear_clip();
   void set_pixel(int x, int y, Color c);
   void blend_pixel(int x, int y, Color c);
   void fill_rect(int x, int y, int w, int h, Color c);
@@ -31,12 +33,21 @@ class Canvas {
   int text_width(const std::string& text, int scale = 2) const;
 
  private:
+  bool in_clip(int x, int y) const;
+
   int width_;
   int height_;
   std::vector<uint8_t> rgba_;
+  bool clip_ = false;
+  int clip_x0_ = 0;
+  int clip_y0_ = 0;
+  int clip_x1_ = 0;
+  int clip_y1_ = 0;
 };
 
-OverlayTexture render_cursor_orb(int size = 320, const std::string& status = "");
+std::string sanitize_overlay_text(const std::string& text);
+OverlayTexture render_cursor_orb(int size = 320, const std::string& status = "",
+                                 float marquee_elapsed_s = 0.f);
 std::string cursor_label();
 std::string sanitize_cursor_status(const std::string& status);
 std::string format_cursor_label(const std::string& status = "");
@@ -44,6 +55,9 @@ OverlayTexture render_callout(const std::string& title, const std::string& body,
                               const std::string& badge, Color accent);
 OverlayTexture render_primitive(const std::string& kind, Color color);
 
+constexpr const char* kCursorLabelSep = " - ";
+constexpr float kCursorMarqueePauseS = 0.7f;
+constexpr float kCursorMarqueePxPerS = 40.f;
 constexpr const char* kCursorBubblesOverlayKey = "steam.frame.mcp.cursor_bubbles";
 constexpr int kBubbleMaxVisible = 3;
 constexpr int kBubbleWrapChars = 36;
@@ -88,9 +102,51 @@ struct BubbleDrawItem {
   float dim = 1.f;
 };
 
+struct BubbleLayout {
+  int x = 0, y = 0, w = 0, h = 0;
+  int pad_x = 0, pad_y = 0;
+  int font_px = 22;
+  bool bold = true;
+  std::vector<std::string> lines;
+  std::string kind;
+  bool newest = false;
+  float dim = 1.f;
+  Color fill{};
+  Color border{};
+  Color text{};
+};
+
+struct CursorPillLayout {
+  int size = 0;
+  int text_px = 0;
+  int pad_x = 0;
+  int pad_y = 0;
+  int max_pill_w = 0;
+  int pill_x = 0;
+  int pill_y = 0;
+  int pill_w = 0;
+  int pill_h = 0;
+  int prefix_w = 0;
+  int status_w = 0;
+  int status_x = 0;
+  int status_window_w = 0;
+  int overflow_px = 0;
+  bool marquee = false;
+  std::string prefix;
+  std::string status;
+};
+
 std::vector<std::string> wrap_bubble_text(const std::string& text, int max_chars = kBubbleWrapChars,
                                           int max_lines = kBubbleMaxLines);
+std::vector<std::string> wrap_bubble_text_to_width(const std::string& text, int max_width_px,
+                                                   int font_px, bool bold,
+                                                   int max_lines = kBubbleMaxLines);
+std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem>& items,
+                                                int width = kBubbleCanvasW,
+                                                int height = kBubbleCanvasH);
 OverlayTexture render_cursor_bubbles(const std::vector<BubbleDrawItem>& items,
                                      int width = kBubbleCanvasW, int height = kBubbleCanvasH);
+CursorPillLayout cursor_pill_layout(int size, const std::string& status);
+float cursor_marquee_offset_px(float elapsed_s, int overflow_px);
 
 }  // namespace sf

@@ -33,7 +33,7 @@ from steam_frame_mcp.input_ei import input_action as input_action_impl
 from steam_frame_mcp.model_convert import resolve_model_source
 from steam_frame_mcp.parsers import parse_vrcmd_overlays
 from steam_frame_mcp.runtime import run_cmd, vrcmd_path
-from steam_frame_mcp.settings import resolve_capture_preferences
+from steam_frame_mcp.settings import resolve_auto_cursor, resolve_capture_preferences
 from steam_frame_mcp.settings import set_capture_preferences as store_prefs
 from steam_frame_mcp.shutter import HAPTIC_DURATION_US, play_shutter_sound
 from steam_frame_mcp.snapshots import (
@@ -68,6 +68,7 @@ from steam_frame_mcp.windows import list_windows as list_windows_impl
 
 _CLIENT: DaemonClient | None = None
 _BUBBLE_KINDS = {"reply", "thought", "typing"}
+_AUTO_CURSOR_THOUGHT_TTL_S = 3.0
 
 
 def get_client() -> DaemonClient:
@@ -231,17 +232,38 @@ def _focused_overlay_key() -> str | None:
     return None
 
 
+def _vec3_from_mapping(data: Any) -> Vec3 | None:
+    if not isinstance(data, dict):
+        return None
+    try:
+        return Vec3(float(data["x"]), float(data["y"]), float(data["z"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _spawn_status(source: str) -> str:
+    name = Path(str(source or "")).name or str(source or "model")
+    stem = Path(name).stem if "." in name else name
+    label = stem or "model"
+    return f"Spawning {label}"
+
+
 def _avatar_glide(
     status: str,
     *,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
     point: Vec3 | None = None,
     overlay_key: str | None = None,
+    thought: str | None = None,
 ) -> dict[str, Any] | None:
-    """Glide the OEM Grok cursor as the agent avatar. No-op when move_cursor is false."""
-    if not move_cursor:
+    """Glide the OEM Grok cursor as the agent avatar. Honors auto_cursor preference."""
+    if not resolve_auto_cursor(move_cursor):
         return None
     params: dict[str, Any] = {"status": status, "duration_s": 0.4}
+    bubble = thought if thought is not None else status
+    if bubble:
+        params["thought"] = bubble
+        params["thought_ttl_s"] = _AUTO_CURSOR_THOUGHT_TTL_S
     state = _daemon_call("get_spatial_state")
     if "error" not in state:
         hmd, panels, chaperone, hmd_matrix = _spatial_from_state(state)
@@ -297,7 +319,7 @@ def launch_floating_app(
     command: Sequence[str] | str,
     timeout_s: float = 8.0,
     dock_location: str = "world",
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
     position: str | None = None,
     x: float | None = None,
     y: float | None = None,
@@ -326,7 +348,8 @@ def launch_floating_app(
         dock_location = "world"
         launch_x = launch_y = launch_z = None
         launch_position = None
-    avatar = _avatar_glide(CURSOR_STATUS["launch"], move_cursor=move_cursor)
+    use_cursor = resolve_auto_cursor(move_cursor)
+    avatar = _avatar_glide("Launching window", move_cursor=use_cursor)
     result = launch_floating_app_impl(
         argv,
         timeout_s=timeout_s,
@@ -340,9 +363,9 @@ def launch_floating_app(
         restore_previous_window=restore_previous_window,
     )
     parked = None
-    if move_cursor and result.overlay_key:
+    if use_cursor and result.overlay_key:
         parked = _avatar_glide(
-            CURSOR_STATUS["launch"], move_cursor=True, overlay_key=result.overlay_key
+            "Launching window", move_cursor=True, overlay_key=result.overlay_key
         )
     out: dict[str, Any] = {
         "ok": True,
@@ -354,7 +377,7 @@ def launch_floating_app(
         "dock_location": result.dock_location,
         "docked": result.docked,
         "notes": result.notes,
-        "move_cursor": move_cursor,
+        "move_cursor": use_cursor,
         "previous_overlay_key": result.previous_overlay_key,
         "restore_previous_window": bool(restore_previous_window and dock_location == "world"),
     }
@@ -391,6 +414,7 @@ def move_floating_window(
     offset_x: float | None = None,
     offset_y: float | None = None,
     offset_z: float | None = None,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     """Move an already-floating Gamescope window via vrwebhelper CDP."""
     if not overlay_key:
@@ -409,6 +433,12 @@ def move_floating_window(
             )
             started = follow_controller.start(overlay_key, follow_mode, offset)
             started["overlay_key"] = overlay_key
+            use_cursor = resolve_auto_cursor(move_cursor)
+            started["move_cursor"] = use_cursor
+            if use_cursor:
+                avatar = _avatar_glide("Moving window", move_cursor=True, overlay_key=overlay_key)
+                if avatar:
+                    started["cursor"] = avatar
             return started
     state = _daemon_call("get_spatial_state")
     if "error" in state and not state.get("overlays"):
@@ -443,6 +473,19 @@ def move_floating_window(
         moved["relative_to"] = pose["relative_to"]
     if follow_mode is not None:
         moved["follow"] = follow_mode
+    use_cursor = resolve_auto_cursor(move_cursor)
+    moved["move_cursor"] = use_cursor
+    if use_cursor:
+        trans = None
+        new_xf = moved.get("new_xf") if isinstance(moved.get("new_xf"), dict) else {}
+        trans = _vec3_from_mapping(new_xf.get("translation") if isinstance(new_xf, dict) else None)
+        if trans is None:
+            trans = _vec3_from_mapping(pose.get("translation"))
+        avatar = _avatar_glide(
+            "Moving window", move_cursor=True, point=trans, overlay_key=overlay_key
+        )
+        if avatar:
+            moved["cursor"] = avatar
     return moved
 
 
@@ -454,18 +497,19 @@ def control_dashboard(action: str = "open", recenter: bool = True) -> dict[str, 
 def close_window(
     pid: int | None = None,
     window_id: int | None = None,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     overlay_key = _overlay_key_for_window(pid, window_id)
+    use_cursor = resolve_auto_cursor(move_cursor)
     avatar = None
     if pid is not None or window_id is not None:
         avatar = _avatar_glide(
-            CURSOR_STATUS["close"], move_cursor=move_cursor, overlay_key=overlay_key
+            "Closing window", move_cursor=use_cursor, overlay_key=overlay_key
         )
     if overlay_key:
         follow_controller.stop(overlay_key, reason="closed")
     result = close_window_impl(pid=pid, window_id=window_id)
-    result["move_cursor"] = move_cursor
+    result["move_cursor"] = use_cursor
     if avatar:
         result["cursor"] = avatar
     return result
@@ -825,6 +869,7 @@ async def capture_spatial_snapshot(
     video_device: str = "/dev/video99",
     shutter_sound: bool | None = None,
     toast: bool | None = None,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     """Freeze a mixed-reality still plus shutter-time HMD pose for later 2D→3D projection."""
     t0 = time.monotonic()
@@ -921,6 +966,12 @@ async def capture_spatial_snapshot(
     payload.update(
         _fire_capture_cues(None, shutter_sound, toast=toast, toast_text=toast_text)
     )
+    use_cursor = resolve_auto_cursor(move_cursor)
+    payload["move_cursor"] = use_cursor
+    if use_cursor:
+        avatar = _avatar_glide("Capturing snapshot", move_cursor=True)
+        if avatar:
+            payload["cursor"] = avatar
     return _attach_image_fields(payload, preview, include_base64)
 
 
@@ -1009,13 +1060,20 @@ def set_capture_preferences(
     shutter_sound: bool | None = None,
     shutter_haptic: bool | None = None,
     toast: bool | None = None,
+    auto_cursor: bool | None = None,
 ) -> dict[str, Any]:
-    prefs = store_prefs(shutter_sound=shutter_sound, shutter_haptic=shutter_haptic, toast=toast)
+    prefs = store_prefs(
+        shutter_sound=shutter_sound,
+        shutter_haptic=shutter_haptic,
+        toast=toast,
+        auto_cursor=auto_cursor,
+    )
     return {
         "ok": True,
         "shutter_sound": prefs.shutter_sound,
         "shutter_haptic": prefs.shutter_haptic,
         "toast": prefs.toast,
+        "auto_cursor": prefs.auto_cursor,
     }
 
 
@@ -1094,14 +1152,15 @@ def input_action(
     key: str | None = None,
     text: str | None = None,
     dry_run: bool = False,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     avatar = None
+    use_cursor = resolve_auto_cursor(move_cursor)
     if not dry_run:
-        overlay_key = _focused_overlay_key() if move_cursor else None
+        overlay_key = _focused_overlay_key() if use_cursor else None
         avatar = _avatar_glide(
             CURSOR_STATUS.get(action, "clicking"),
-            move_cursor=move_cursor,
+            move_cursor=use_cursor,
             overlay_key=overlay_key,
         )
     result = input_action_impl(
@@ -1117,7 +1176,7 @@ def input_action(
         text=text,
         dry_run=dry_run,
     )
-    result["move_cursor"] = bool(move_cursor and not dry_run)
+    result["move_cursor"] = bool(use_cursor and not dry_run)
     if avatar:
         result["cursor"] = avatar
     return result
@@ -1192,16 +1251,17 @@ def draw_callout(
     y: float | None = None,
     z: float | None = None,
     cursor_first: bool = True,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
-    use_cursor = bool(cursor_first and move_cursor)
+    use_cursor = bool(cursor_first and resolve_auto_cursor(move_cursor))
+    status = f"Drawing {title}".strip() if title else "Drawing"
     params: dict[str, Any] = {
         "title": title,
         "body": body,
         "badge": badge,
         "cursor_first": use_cursor,
         "move_cursor": use_cursor,
-        "status": CURSOR_STATUS["draw"] if use_cursor else "",
+        "status": status if use_cursor else "",
     }
     if x is not None and y is not None and z is not None:
         params.update({"x": x, "y": y, "z": z})
@@ -1215,6 +1275,11 @@ def draw_callout(
     result = _daemon_call("draw_callout", params)
     result.setdefault("sequence", ["cursor_glide", "spawn"] if use_cursor else ["spawn"])
     result["move_cursor"] = use_cursor
+    if use_cursor:
+        thought = cursor_bubble(status, kind="thought", ttl_s=_AUTO_CURSOR_THOUGHT_TTL_S)
+        if thought.get("ok"):
+            result["bubbles"] = thought.get("bubbles")
+            result["active_count"] = thought.get("active_count")
     return result
 
 
@@ -1225,15 +1290,16 @@ def draw_3d_object(
     z: float | None = None,
     width_m: float = 0.28,
     cursor_first: bool = True,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
-    use_cursor = bool(cursor_first and move_cursor)
+    use_cursor = bool(cursor_first and resolve_auto_cursor(move_cursor))
+    status = f"Drawing {kind}".strip() if kind else "Drawing"
     params: dict[str, Any] = {
         "kind": kind,
         "width_m": width_m,
         "cursor_first": use_cursor,
         "move_cursor": use_cursor,
-        "status": CURSOR_STATUS["draw"] if use_cursor else "",
+        "status": status if use_cursor else "",
     }
     if x is not None and y is not None and z is not None:
         params.update({"x": x, "y": y, "z": z})
@@ -1246,6 +1312,11 @@ def draw_3d_object(
     result = _daemon_call("draw_3d_object", params)
     result.setdefault("sequence", ["cursor_glide", "spawn"] if use_cursor else ["spawn"])
     result["move_cursor"] = use_cursor
+    if use_cursor:
+        thought = cursor_bubble(status, kind="thought", ttl_s=_AUTO_CURSOR_THOUGHT_TTL_S)
+        if thought.get("ok"):
+            result["bubbles"] = thought.get("bubbles")
+            result["active_count"] = thought.get("active_count")
     return result
 
 
@@ -1263,7 +1334,7 @@ def spawn_3d_model(
     wireframe: bool = False,
     model_id: str | None = None,
     auto_stage: bool = True,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
     physics: bool = False,
     mass: float = 1.0,
     restitution: float = 0.45,
@@ -1329,19 +1400,21 @@ def spawn_3d_model(
             params.update({"x": 0.0, "y": 1.4, "z": -1.0})
 
     avatar = None
+    use_cursor = resolve_auto_cursor(move_cursor)
+    status = _spawn_status(str(resolved.get("source") or source))
     has_all_coords = "x" in params and "y" in params and "z" in params
-    if move_cursor and has_all_coords:
+    if use_cursor and has_all_coords:
         point = Vec3(float(params["x"]), float(params["y"]), float(params["z"]))
-        avatar = _avatar_glide(CURSOR_STATUS["spawn"], move_cursor=True, point=point)
+        avatar = _avatar_glide(status, move_cursor=True, point=point)
 
     result = _daemon_call("spawn_3d_model", params)
-    if move_cursor and not has_all_coords and result.get("ok") and isinstance(result.get("model"), dict):
+    if use_cursor and not has_all_coords and result.get("ok") and isinstance(result.get("model"), dict):
         m = result["model"]
         if all(k in m for k in ("x", "y", "z")):
             point = Vec3(float(m["x"]), float(m["y"]), float(m["z"]))
-            avatar = _avatar_glide(CURSOR_STATUS["spawn"], move_cursor=True, point=point)
-    result.setdefault("sequence", ["cursor_glide", "spawn"] if move_cursor else ["spawn"])
-    result["move_cursor"] = move_cursor
+            avatar = _avatar_glide(status, move_cursor=True, point=point)
+    result.setdefault("sequence", ["cursor_glide", "spawn"] if use_cursor else ["spawn"])
+    result["move_cursor"] = use_cursor
     result["converted"] = bool(resolved.get("converted"))
     result["source"] = resolved["source"]
     result["staged"] = staged
@@ -1350,10 +1423,11 @@ def spawn_3d_model(
     return result
 
 
-def remove_3d_model(model_id: str, move_cursor: bool = True) -> dict[str, Any]:
-    avatar = _avatar_glide(CURSOR_STATUS["clear"], move_cursor=move_cursor)
+def remove_3d_model(model_id: str, move_cursor: bool | None = None) -> dict[str, Any]:
+    use_cursor = resolve_auto_cursor(move_cursor)
+    avatar = _avatar_glide("Removing model", move_cursor=use_cursor)
     result = _daemon_call("remove_3d_model", {"id": model_id})
-    result["move_cursor"] = move_cursor
+    result["move_cursor"] = use_cursor
     if avatar:
         result["cursor"] = avatar
     return result
@@ -1361,16 +1435,17 @@ def remove_3d_model(model_id: str, move_cursor: bool = True) -> dict[str, Any]:
 
 def clear_drawings(
     drawing_id: str | None = None,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
     include_models: bool = True,
 ) -> dict[str, Any]:
     overlay_key = f"steam.frame.mcp.{drawing_id}" if drawing_id else None
-    avatar = _avatar_glide(CURSOR_STATUS["clear"], move_cursor=move_cursor, overlay_key=overlay_key)
+    use_cursor = resolve_auto_cursor(move_cursor)
+    avatar = _avatar_glide("Clearing", move_cursor=use_cursor, overlay_key=overlay_key)
     params: dict[str, Any] = {"include_models": bool(include_models and not drawing_id)}
     if drawing_id:
         params["id"] = drawing_id
     result = _daemon_call("clear_drawings", params)
-    result["move_cursor"] = move_cursor
+    result["move_cursor"] = use_cursor
     result["include_models"] = params["include_models"]
     if avatar:
         result["cursor"] = avatar

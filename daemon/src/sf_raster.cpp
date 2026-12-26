@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
@@ -34,8 +35,26 @@ void Canvas::clear(Color c) {
   }
 }
 
+void Canvas::set_clip(int x, int y, int w, int h) {
+  clip_ = true;
+  clip_x0_ = x;
+  clip_y0_ = y;
+  clip_x1_ = x + w;
+  clip_y1_ = y + h;
+  if (clip_x0_ > clip_x1_) std::swap(clip_x0_, clip_x1_);
+  if (clip_y0_ > clip_y1_) std::swap(clip_y0_, clip_y1_);
+}
+
+void Canvas::clear_clip() { clip_ = false; }
+
+bool Canvas::in_clip(int x, int y) const {
+  if (x < 0 || y < 0 || x >= width_ || y >= height_) return false;
+  if (clip_ && (x < clip_x0_ || y < clip_y0_ || x >= clip_x1_ || y >= clip_y1_)) return false;
+  return true;
+}
+
 void Canvas::set_pixel(int x, int y, Color c) {
-  if (x < 0 || y < 0 || x >= width_ || y >= height_) return;
+  if (!in_clip(x, y)) return;
   const int i = (y * width_ + x) * 4;
   rgba_[i + 0] = c.r;
   rgba_[i + 1] = c.g;
@@ -44,7 +63,7 @@ void Canvas::set_pixel(int x, int y, Color c) {
 }
 
 void Canvas::blend_pixel(int x, int y, Color c) {
-  if (x < 0 || y < 0 || x >= width_ || y >= height_) return;
+  if (!in_clip(x, y)) return;
   const int i = (y * width_ + x) * 4;
   const float src_a = c.a / 255.f;
   const float dst_a = rgba_[i + 3] / 255.f;
@@ -140,12 +159,12 @@ void Canvas::draw_line(int x0, int y0, int x1, int y1, Color c) {
 }
 
 int Canvas::text_width(const std::string& text, int scale) const {
-  return static_cast<int>(text.size()) * 6 * scale;
+  return static_cast<int>(sanitize_overlay_text(text).size()) * 6 * scale;
 }
 
 void Canvas::draw_text(int x, int y, const std::string& text, Color c, int scale) {
   int cx = x;
-  for (unsigned char ch : text) {
+  for (unsigned char ch : sanitize_overlay_text(text)) {
     if (ch < 32 || ch > 126) ch = '?';
     const uint8_t* glyph = kFont5x7[ch - 32];
     for (int row = 0; row < 7; ++row) {
@@ -159,17 +178,95 @@ void Canvas::draw_text(int x, int y, const std::string& text, Color c, int scale
   }
 }
 
+std::string sanitize_overlay_text(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  const auto* p = reinterpret_cast<const unsigned char*>(text.data());
+  const auto* end = p + text.size();
+  while (p < end) {
+    const unsigned char c = *p;
+    if (c < 0x80) {
+      if (c == '\t') {
+        out.push_back(' ');
+      } else if (c == '\n' || (c >= 32 && c <= 126)) {
+        out.push_back(static_cast<char>(c));
+      }
+      ++p;
+      continue;
+    }
+    uint32_t cp = 0;
+    int extra = 0;
+    if ((c & 0xE0) == 0xC0) {
+      cp = c & 0x1F;
+      extra = 1;
+    } else if ((c & 0xF0) == 0xE0) {
+      cp = c & 0x0F;
+      extra = 2;
+    } else if ((c & 0xF8) == 0xF0) {
+      cp = c & 0x07;
+      extra = 3;
+    } else {
+      ++p;
+      continue;
+    }
+    bool ok = p + extra < end;
+    for (int i = 1; ok && i <= extra; ++i) {
+      if ((p[i] & 0xC0) != 0x80) ok = false;
+      else cp = (cp << 6) | (p[i] & 0x3F);
+    }
+    if (!ok) {
+      ++p;
+      continue;
+    }
+    p += 1 + extra;
+    switch (cp) {
+      case 0x00B7:  // middle dot
+      case 0x2010:
+      case 0x2011:
+      case 0x2012:
+      case 0x2013:  // en dash
+      case 0x2014:  // em dash
+      case 0x2212:
+        out.push_back('-');
+        break;
+      case 0x2026:
+        out += "...";
+        break;
+      case 0x2018:
+      case 0x2019:
+      case 0x201A:
+        out.push_back('\'');
+        break;
+      case 0x201C:
+      case 0x201D:
+      case 0x201E:
+        out.push_back('"');
+        break;
+      case 0x2022:
+        out.push_back('*');
+        break;
+      case 0x00A0:
+        out.push_back(' ');
+        break;
+      default:
+        if (cp > 127) out.push_back('?');
+        break;
+    }
+  }
+  return out;
+}
+
 std::string cursor_label() {
   if (const char* env = std::getenv("SF_CURSOR_LABEL")) {
-    return env;
+    const std::string cleaned = sanitize_overlay_text(env);
+    if (!cleaned.empty()) return cleaned;
   }
   return "Grok";
 }
 
 std::string sanitize_cursor_status(const std::string& status) {
   std::string out;
-  for (unsigned char c : status) {
-    if (out.size() >= 16) break;
+  for (unsigned char c : sanitize_overlay_text(status)) {
     if (std::isalnum(c) || c == ' ' || c == '-' || c == '_') {
       out.push_back(static_cast<char>(c));
     }
@@ -184,7 +281,63 @@ std::string format_cursor_label(const std::string& status) {
   if (base.empty()) return {};
   const std::string clean = sanitize_cursor_status(status);
   if (clean.empty()) return base;
-  return base + " · " + clean;
+  return base + kCursorLabelSep + clean;
+}
+
+CursorPillLayout cursor_pill_layout(int size, const std::string& status) {
+  CursorPillLayout L;
+  L.size = std::max(32, size);
+  type_init();
+  L.status = sanitize_cursor_status(status);
+  const std::string base = cursor_label();
+  L.prefix = L.status.empty() ? base : (base + kCursorLabelSep);
+  L.text_px = L.size >= 280 ? 32 : (L.size >= 160 ? 20 : 13);
+  L.max_pill_w = L.size - 16;
+  L.pad_x = std::max(8, L.size / 28);
+  L.pad_y = std::max(5, L.size / 48);
+  const int min_px = L.size >= 280 ? 18 : (L.size >= 160 ? 14 : 11);
+  const std::string full = L.prefix + L.status;
+  while (L.text_px > min_px &&
+         type_text_width(full, L.text_px, true) + L.pad_x * 2 > L.max_pill_w) {
+    L.text_px -= 1;
+  }
+  L.prefix_w = type_text_width(L.prefix, L.text_px, true);
+  L.status_w = type_text_width(L.status, L.text_px, true);
+  const int th = type_line_height(L.text_px, true);
+  L.pill_h = th + L.pad_y * 2;
+  const int inner_max = std::max(0, L.max_pill_w - L.pad_x * 2);
+  const int full_w = L.prefix_w + L.status_w;
+  if (full_w <= inner_max) {
+    L.marquee = false;
+    L.overflow_px = 0;
+    L.pill_w = std::min(L.max_pill_w, full_w + L.pad_x * 2);
+    L.status_window_w = L.status_w;
+  } else {
+    L.marquee = !L.status.empty();
+    L.pill_w = L.max_pill_w;
+    L.status_window_w = std::max(0, inner_max - L.prefix_w);
+    L.overflow_px = std::max(0, L.status_w - L.status_window_w);
+  }
+  L.pill_x = (L.size - L.pill_w) / 2;
+  L.pill_y = L.size - L.pill_h - 8;
+  L.status_x = L.pill_x + L.pad_x + L.prefix_w;
+  return L;
+}
+
+float cursor_marquee_offset_px(float elapsed_s, int overflow_px) {
+  if (overflow_px <= 0) return 0.f;
+  const float travel = static_cast<float>(overflow_px) / kCursorMarqueePxPerS;
+  const float cycle = 2.f * (kCursorMarqueePauseS + travel);
+  if (cycle <= 1e-6f) return 0.f;
+  float t = std::fmod(std::max(0.f, elapsed_s), cycle);
+  if (t < 0.f) t += cycle;
+  if (t < kCursorMarqueePauseS) return 0.f;
+  t -= kCursorMarqueePauseS;
+  if (t < travel) return t * kCursorMarqueePxPerS;
+  t -= travel;
+  if (t < kCursorMarqueePauseS) return static_cast<float>(overflow_px);
+  t -= kCursorMarqueePauseS;
+  return std::max(0.f, static_cast<float>(overflow_px) - t * kCursorMarqueePxPerS);
 }
 
 namespace {
@@ -276,7 +429,7 @@ OverlayTexture fallback_breeze_pointer(int size) {
 
 }  // namespace
 
-OverlayTexture render_cursor_orb(int size, const std::string& status) {
+OverlayTexture render_cursor_orb(int size, const std::string& status, float marquee_elapsed_s) {
   if (size < 32) size = 32;
   type_init();
   Canvas canvas(size, size);
@@ -290,17 +443,10 @@ OverlayTexture render_cursor_orb(int size, const std::string& status) {
     pointer = fallback_breeze_pointer(std::max(64, size * 3 / 4));
   }
 
-  const std::string label = format_cursor_label(status);
-  int text_px = size >= 280 ? 32 : (size >= 160 ? 20 : 13);
-  const int max_pill_w = size - 16;
-  const int pad_x = std::max(8, size / 28);
-  const int pad_y = std::max(5, size / 48);
-  if (!label.empty()) {
-    while (text_px > 11 && type_text_width(label, text_px, true) + pad_x * 2 > max_pill_w) {
-      text_px -= 1;
-    }
-  }
-  const int label_band = label.empty() ? 0 : std::max(24, type_line_height(text_px, true) + pad_y * 2 + 10);
+  const CursorPillLayout pill = cursor_pill_layout(size, status);
+  const bool has_label = !pill.prefix.empty();
+  const int label_band =
+      has_label ? std::max(24, type_line_height(pill.text_px, true) + pill.pad_y * 2 + 10) : 0;
   const int avail_h = std::max(8, size - label_band - 8);
   const int avail_w = size - 12;
   float scale = std::min(static_cast<float>(avail_w) / static_cast<float>(std::max(1, pointer.width)),
@@ -314,18 +460,26 @@ OverlayTexture render_cursor_orb(int size, const std::string& status) {
   const int dst_y = 6;
   blit_bilinear(canvas, pointer, dst_x, dst_y, dst_w, dst_h);
 
-  if (!label.empty()) {
-    const int tw = type_text_width(label, text_px, true);
-    const int th = type_line_height(text_px, true);
-    const int pill_w = std::min(max_pill_w, tw + pad_x * 2);
-    const int pill_h = th + pad_y * 2;
-    const int pill_x = (size - pill_w) / 2;
-    const int pill_y = size - pill_h - 8;
-    canvas.fill_round_rect(pill_x - 1, pill_y - 1, pill_w + 2, pill_h + 2, pill_h / 2 + 1,
-                           {84, 105, 130, 255});
-    canvas.fill_round_rect(pill_x, pill_y, pill_w, pill_h, pill_h / 2, {23, 29, 37, 235});
-    type_draw_text(canvas, pill_x + pad_x, pill_y + pad_y, label, {242, 245, 249, 255}, text_px,
-                   true);
+  if (has_label) {
+    canvas.fill_round_rect(pill.pill_x - 1, pill.pill_y - 1, pill.pill_w + 2, pill.pill_h + 2,
+                           pill.pill_h / 2 + 1, {84, 105, 130, 255});
+    canvas.fill_round_rect(pill.pill_x, pill.pill_y, pill.pill_w, pill.pill_h, pill.pill_h / 2,
+                           {23, 29, 37, 235});
+    const Color label_color{242, 245, 249, 255};
+    const int text_y = pill.pill_y + pill.pad_y;
+    canvas.set_clip(pill.pill_x + pill.pad_x, pill.pill_y, pill.pill_w - pill.pad_x * 2, pill.pill_h);
+    if (!pill.marquee) {
+      type_draw_text(canvas, pill.pill_x + pill.pad_x, text_y, pill.prefix + pill.status, label_color,
+                     pill.text_px, true);
+    } else {
+      type_draw_text(canvas, pill.pill_x + pill.pad_x, text_y, pill.prefix, label_color, pill.text_px,
+                     true);
+      const int offset = static_cast<int>(cursor_marquee_offset_px(marquee_elapsed_s, pill.overflow_px) + 0.5f);
+      canvas.set_clip(pill.status_x, pill.pill_y, pill.status_window_w, pill.pill_h);
+      type_draw_text(canvas, pill.status_x - offset, text_y, pill.status, label_color, pill.text_px,
+                     true);
+    }
+    canvas.clear_clip();
   }
   return canvas.texture();
 }
@@ -373,6 +527,7 @@ void outlined_round_rect(Canvas& canvas, int x, int y, int w, int h, int radius,
 std::vector<std::string> wrap_bubble_text(const std::string& text, int max_chars, int max_lines) {
   max_chars = std::max(4, max_chars);
   max_lines = std::max(1, max_lines);
+  const std::string clean = sanitize_overlay_text(text);
   std::vector<std::string> lines;
   std::string line;
   std::string word;
@@ -400,7 +555,7 @@ std::vector<std::string> wrap_bubble_text(const std::string& text, int max_chars
       flush_line();
     }
   };
-  for (char ch : text) {
+  for (char ch : clean) {
     if (ch == '\n') {
       take_word(word);
       word.clear();
@@ -429,38 +584,97 @@ std::vector<std::string> wrap_bubble_text(const std::string& text, int max_chars
   return lines;
 }
 
-OverlayTexture render_cursor_bubbles(const std::vector<BubbleDrawItem>& items, int width,
-                                     int height) {
+std::vector<std::string> wrap_bubble_text_to_width(const std::string& text, int max_width_px,
+                                                   int font_px, bool bold, int max_lines) {
+  type_init();
+  max_width_px = std::max(4, max_width_px);
+  max_lines = std::max(1, max_lines);
+  const std::string clean = sanitize_overlay_text(text);
+  auto width_of = [&](const std::string& s) { return type_text_width(s, font_px, bold); };
+  auto fit_prefix = [&](const std::string& w) -> size_t {
+    if (w.empty()) return 0;
+    if (width_of(w) <= max_width_px) return w.size();
+    size_t lo = 1, hi = w.size(), best = 1;
+    while (lo <= hi) {
+      const size_t mid = (lo + hi) / 2;
+      if (width_of(w.substr(0, mid)) <= max_width_px) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return std::max<size_t>(1, best);
+  };
+
+  std::vector<std::string> lines;
+  std::string line;
+  std::string word;
+  auto flush_line = [&]() {
+    if (line.empty()) return;
+    lines.push_back(std::move(line));
+    line.clear();
+  };
+  auto take_word = [&](std::string w) {
+    while (!w.empty()) {
+      if (line.empty()) {
+        if (width_of(w) <= max_width_px) {
+          line = std::move(w);
+          return;
+        }
+        const size_t n = fit_prefix(w);
+        lines.push_back(w.substr(0, n));
+        w = w.substr(n);
+        continue;
+      }
+      const std::string trial = line + " " + w;
+      if (width_of(trial) <= max_width_px) {
+        line = trial;
+        return;
+      }
+      flush_line();
+    }
+  };
+  for (char ch : clean) {
+    if (ch == '\n') {
+      take_word(word);
+      word.clear();
+      flush_line();
+    } else if (ch == ' ' || ch == '\t') {
+      take_word(word);
+      word.clear();
+    } else {
+      word.push_back(ch);
+    }
+  }
+  take_word(word);
+  flush_line();
+  if (lines.empty()) return lines;
+  if (static_cast<int>(lines.size()) > max_lines) {
+    lines.resize(static_cast<size_t>(max_lines));
+    std::string& last = lines.back();
+    const std::string ellipsis = "...";
+    while (!last.empty() && width_of(last + ellipsis) > max_width_px) last.pop_back();
+    last += ellipsis;
+  }
+  return lines;
+}
+
+std::vector<BubbleLayout> layout_cursor_bubbles(const std::vector<BubbleDrawItem>& items, int width,
+                                                int height) {
   if (width < 64) width = 64;
   if (height < 64) height = 64;
   type_init();
-  Canvas canvas(width, height);
-  canvas.clear({0, 0, 0, 0});
-  if (items.empty()) return canvas.texture();
-
-  struct LaidOut {
-    int x = 0, y = 0, w = 0, h = 0;
-    std::vector<std::string> lines;
-    std::string kind;
-    bool newest = false;
-    float dim = 1.f;
-    int font_px = 22;
-    bool bold = true;
-    Color fill{};
-    Color border{};
-    Color text{};
-  };
-
   const int left_pad = 28;
   const int right_pad = 16;
   const int bottom_pad = 18;
   const int gap = 12;
-  std::vector<LaidOut> laid;
+  std::vector<BubbleLayout> laid;
   laid.reserve(items.size());
   int y = height - bottom_pad;
   for (int i = static_cast<int>(items.size()) - 1; i >= 0; --i) {
     const BubbleDrawItem& item = items[static_cast<size_t>(i)];
-    LaidOut L;
+    BubbleLayout L;
     L.kind = item.kind;
     L.newest = item.newest;
     L.dim = clampf(item.dim, 0.35f, 1.f);
@@ -468,21 +682,21 @@ OverlayTexture render_cursor_bubbles(const std::vector<BubbleDrawItem>& items, i
     const bool typing = item.kind == "typing";
     L.font_px = typing ? 20 : (thought ? 18 : 22);
     L.bold = !thought;
-    const int pad_x = typing ? 16 : (thought ? 12 : 16);
-    const int pad_y = typing ? 8 : (thought ? 8 : 10);
+    L.pad_x = typing ? 16 : (thought ? 14 : 16);
+    L.pad_y = typing ? 10 : (thought ? 10 : 12);
     const std::string raw =
-        typing ? std::string("• • •") : (item.text.empty() ? std::string(" ") : item.text);
-    L.lines = wrap_bubble_text(raw, kBubbleWrapChars, kBubbleMaxLines);
-    if (L.lines.empty()) L.lines.emplace_back(typing ? "• • •" : " ");
+        typing ? std::string("* * *") : (item.text.empty() ? std::string(" ") : item.text);
+    const int max_w = std::max(32, width - left_pad - right_pad);
+    const int inner_w = std::max(8, max_w - L.pad_x * 2);
+    L.lines = wrap_bubble_text_to_width(raw, inner_w, L.font_px, L.bold, kBubbleMaxLines);
+    if (L.lines.empty()) L.lines.emplace_back(typing ? "* * *" : " ");
     const int line_h = std::max(L.font_px + 6, type_line_height(L.font_px, L.bold) + 4);
     int text_w = 0;
     for (const std::string& line : L.lines) {
       text_w = std::max(text_w, type_text_width(line, L.font_px, L.bold));
     }
-    const int max_w = width - left_pad - right_pad;
-    L.w = std::min(max_w, std::max(typing ? 72 : 96, text_w + pad_x * 2));
-    if (thought) L.w = std::min(L.w, std::max(88, static_cast<int>(L.w * 0.92f)));
-    L.h = pad_y * 2 + line_h * static_cast<int>(L.lines.size());
+    L.w = std::min(max_w, std::max(typing ? 72 : 96, text_w + L.pad_x * 2));
+    L.h = L.pad_y * 2 + line_h * static_cast<int>(L.lines.size());
     L.x = left_pad;
     y -= L.h;
     L.y = y;
@@ -498,10 +712,22 @@ OverlayTexture render_cursor_bubbles(const std::vector<BubbleDrawItem>& items, i
     }
     laid.push_back(std::move(L));
   }
+  return laid;
+}
+
+OverlayTexture render_cursor_bubbles(const std::vector<BubbleDrawItem>& items, int width,
+                                     int height) {
+  if (width < 64) width = 64;
+  if (height < 64) height = 64;
+  type_init();
+  Canvas canvas(width, height);
+  canvas.clear({0, 0, 0, 0});
+  if (items.empty()) return canvas.texture();
+  std::vector<BubbleLayout> laid = layout_cursor_bubbles(items, width, height);
 
   // Draw oldest first so the newest (with tail) sits on top.
   for (int i = static_cast<int>(laid.size()) - 1; i >= 0; --i) {
-    LaidOut& L = laid[static_cast<size_t>(i)];
+    BubbleLayout& L = laid[static_cast<size_t>(i)];
     const Color fill = scale_alpha(L.fill, L.dim);
     const Color border = scale_alpha(L.border, L.dim);
     const Color text = scale_alpha(L.text, L.dim);
@@ -513,14 +739,14 @@ OverlayTexture render_cursor_bubbles(const std::vector<BubbleDrawItem>& items, i
       fill_triangle(canvas, tip_x, mid_y, L.x + 2, mid_y - 11, L.x + 2, mid_y + 11, border);
       fill_triangle(canvas, tip_x + 3, mid_y, L.x + 4, mid_y - 8, L.x + 4, mid_y + 8, fill);
     }
-    const int pad_x = L.kind == "typing" ? 16 : (L.kind == "thought" ? 12 : 16);
-    const int pad_y = L.kind == "typing" ? 8 : (L.kind == "thought" ? 8 : 10);
     const int line_h = std::max(L.font_px + 6, type_line_height(L.font_px, L.bold) + 4);
-    int ty = L.y + pad_y;
+    canvas.set_clip(L.x, L.y, L.w, L.h);
+    int ty = L.y + L.pad_y;
     for (const std::string& line : L.lines) {
-      type_draw_text(canvas, L.x + pad_x, ty, line, text, L.font_px, L.bold);
+      type_draw_text(canvas, L.x + L.pad_x, ty, line, text, L.font_px, L.bold);
       ty += line_h;
     }
+    canvas.clear_clip();
   }
   return canvas.texture();
 }

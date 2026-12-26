@@ -43,6 +43,7 @@ class CapturePreferences:
     shutter_sound: bool = True
     shutter_haptic: bool = True
     toast: bool = True
+    auto_cursor: bool = True
 
 
 def load_settings() -> dict[str, Any]:
@@ -69,6 +70,7 @@ def set_capture_preferences(
     shutter_sound: bool | None = None,
     shutter_haptic: bool | None = None,
     toast: bool | None = None,
+    auto_cursor: bool | None = None,
 ) -> CapturePreferences:
     data = load_settings()
     if shutter_sound is not None:
@@ -77,6 +79,8 @@ def set_capture_preferences(
         data["shutter_haptic"] = bool(shutter_haptic)
     if toast is not None:
         data["toast"] = bool(toast)
+    if auto_cursor is not None:
+        data["auto_cursor"] = bool(auto_cursor)
     save_settings(data)
     return stored_capture_preferences()
 
@@ -87,6 +91,7 @@ def stored_capture_preferences() -> CapturePreferences:
         shutter_sound=_parse_bool(data.get("shutter_sound"), True),
         shutter_haptic=_parse_bool(data.get("shutter_haptic"), True),
         toast=_parse_bool(data.get("toast"), True),
+        auto_cursor=_parse_bool(data.get("auto_cursor"), True),
     )
 
 
@@ -112,4 +117,17 @@ def resolve_capture_preferences(
         shutter_sound=sound,
         shutter_haptic=stored.shutter_haptic,
         toast=toast_pref,
+        auto_cursor=resolve_auto_cursor(),
     )
+
+
+def resolve_auto_cursor(move_cursor: bool | None = None) -> bool:
+    """Per-call move_cursor > STEAM_FRAME_MCP_AUTO_CURSOR env > settings.json > default true."""
+    stored = stored_capture_preferences()
+    enabled = stored.auto_cursor
+    env = os.environ.get("STEAM_FRAME_MCP_AUTO_CURSOR")
+    if env is not None and env != "":
+        enabled = _parse_bool(env, enabled)
+    if move_cursor is not None:
+        enabled = bool(move_cursor)
+    return enabled
