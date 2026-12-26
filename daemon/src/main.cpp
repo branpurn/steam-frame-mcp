@@ -82,7 +82,8 @@ int main(int argc, char** argv) {
 
   sf::Scene scene(backend.get());
   // JSON-RPC: spawn_3d_model, update_3d_model, remove_3d_model, clear_3d_models,
-  // list_3d_models, plus models[] on get_spatial_state. IVRMailbox_002 is bound
+  // list_3d_models, set_frozen, list_frozen, plus models[] on get_spatial_state.
+  // IVRMailbox_002 is bound
   // when the live compositor interface exists; mock OpenVR uses an in-memory mailbox.
   if (sf::IVRMailbox* mailbox = sf::openvr_mailbox_interface()) {
     scene.bind_scenegraph_mailbox(mailbox);

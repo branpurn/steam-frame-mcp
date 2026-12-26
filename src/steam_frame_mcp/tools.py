@@ -35,6 +35,19 @@ from steam_frame_mcp.fov import (
     scale_laser_2d,
     uses_screenshot_fov,
 )
+from steam_frame_mcp.freeze import (
+    KIND_ALL,
+    KIND_CALLOUT,
+    KIND_MODEL,
+    KIND_SNAPSHOT,
+    KIND_WINDOW,
+    frozen_windows,
+    ident_text,
+    is_all_target,
+    is_window_frozen,
+    mark_window_frozen,
+    normalize_kind,
+)
 from steam_frame_mcp.health import health_check as health_check_impl
 from steam_frame_mcp.input_ei import input_action as input_action_impl
 from steam_frame_mcp.model_convert import resolve_model_source
@@ -313,6 +326,11 @@ def get_spatial_state() -> dict[str, Any]:
     if "error" in state and not state.get("overlays"):
         state = {"ok": False, "error": state.get("error"), "overlays": []}
     state["controllers"] = normalize_controllers(state.get("controllers"))
+    for window in windows:
+        window["frozen"] = is_window_frozen(window.get("overlay_key"), window.get("window_id"))
+    for overlay in state.get("overlays") or []:
+        if isinstance(overlay, dict):
+            overlay["frozen"] = is_window_frozen(overlay.get("key"))
     state["gamescope_windows"] = windows
     state["vrcmd_overlays"] = overlays_cli
     return state
@@ -320,6 +338,8 @@ def get_spatial_state() -> dict[str, Any]:
 
 def list_windows() -> dict[str, Any]:
     windows = list_windows_impl()
+    for window in windows:
+        window["frozen"] = is_window_frozen(window.get("overlay_key"), window.get("window_id"))
     return {"ok": True, "windows": windows, "count": len(windows)}
 
 
@@ -436,6 +456,13 @@ def move_floating_window(
     """Move an already-floating Gamescope window via vrwebhelper CDP."""
     if not overlay_key:
         return {"ok": False, "error": "overlay_key is required"}
+    if is_window_frozen(overlay_key):
+        return {
+            "ok": False,
+            "error": "window is frozen",
+            "overlay_key": overlay_key,
+            "frozen": True,
+        }
     follow_mode = None
     if follow is not None:
         try:
@@ -1533,3 +1560,346 @@ def clear_drawings(
     if avatar:
         result["cursor"] = avatar
     return result
+
+
+def _window_match(ident: str) -> dict[str, Any] | None:
+    if not ident:
+        return None
+    windows = _listed_windows()
+    for window in windows:
+        key = str(window.get("overlay_key") or "")
+        if key and key == ident:
+            return window
+    try:
+        wid = int(ident)
+    except ValueError:
+        wid = None
+    if wid is not None:
+        for window in windows:
+            if window.get("window_id") == wid:
+                return window
+    for record in frozen_windows().values():
+        if record.get("overlay_key") == ident:
+            return {
+                "overlay_key": ident,
+                "window_id": record.get("window_id"),
+            }
+        if wid is not None and record.get("window_id") == wid:
+            return {
+                "overlay_key": record.get("overlay_key"),
+                "window_id": wid,
+            }
+    return None
+
+
+def _freeze_window(overlay_key: str, window_id: int | None, frozen: bool) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if frozen:
+        detached = apply_window_follow(overlay_key, FOLLOW_WORLD)
+        extra["sParentDevice"] = detached.get("sParentDevice", "")
+        extra["detach_ok"] = bool(detached.get("ok"))
+        if not detached.get("ok"):
+            extra["detach_warning"] = str(
+                detached.get("hint") or detached.get("error") or "sParentDevice clear failed"
+            )
+    result = mark_window_frozen(
+        overlay_key, window_id=window_id, frozen=frozen, extra=extra or None
+    )
+    if extra.get("detach_warning"):
+        result["detach_warning"] = extra["detach_warning"]
+        result["ok"] = True
+    result["sParentDevice"] = extra.get("sParentDevice", "") if frozen else result.get(
+        "sParentDevice", ""
+    )
+    return result
+
+
+def _freeze_snapshot(snapshot_id: str, frozen: bool) -> dict[str, Any]:
+    store = get_store()
+    snap = store.get(snapshot_id)
+    if snap is None:
+        return {"ok": False, "error": f"unknown snapshot_id {snapshot_id}", "kind": KIND_SNAPSHOT}
+    snap.frozen = bool(frozen)
+    store.put(snap)
+    payload = snap.public_dict()
+    payload["ok"] = True
+    payload["kind"] = KIND_SNAPSHOT
+    payload["id"] = snap.snapshot_id
+    payload["frozen"] = bool(snap.frozen)
+    payload["persistent"] = True
+    return payload
+
+
+def _freeze_daemon(ident: str, kind: str | None, frozen: bool) -> dict[str, Any]:
+    params: dict[str, Any] = {"id": ident, "frozen": frozen}
+    if kind:
+        params["kind"] = kind
+    return _daemon_call("set_frozen", params)
+
+
+def _collect_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    items = payload.get("items")
+    if isinstance(items, list):
+        return [item for item in items if isinstance(item, dict)]
+    if payload.get("ok") and payload.get("id"):
+        return [
+            {
+                "kind": payload.get("kind"),
+                "id": payload.get("id"),
+                "frozen": payload.get("frozen"),
+                "overlay_key": payload.get("overlay_key"),
+            }
+        ]
+    return []
+
+
+def _set_frozen(
+    frozen: bool,
+    *,
+    id: str | None = None,
+    kind: str | None = None,
+    target: str | None = None,
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+) -> dict[str, Any]:
+    try:
+        kind_n = normalize_kind(kind)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc), "frozen": frozen}
+
+    ident = ident_text(id if id is not None else target)
+    key = ident_text(overlay_key)
+    if window_id is not None and kind_n is None:
+        kind_n = KIND_WINDOW
+    if key and kind_n is None:
+        kind_n = KIND_WINDOW
+    if not key and window_id is None and (
+        is_all_target(ident, kind_n) or (kind_n is not None and not ident)
+    ):
+        return _set_frozen_all(frozen, kind_n)
+
+    if kind_n == KIND_WINDOW or key or window_id is not None:
+        match = None
+        if key:
+            match = _window_match(key) or {"overlay_key": key, "window_id": window_id}
+        elif window_id is not None:
+            match = _window_match(str(window_id)) or {"overlay_key": "", "window_id": window_id}
+        elif ident:
+            match = _window_match(ident)
+        overlay = str((match or {}).get("overlay_key") or key or ident)
+        if not overlay:
+            return {"ok": False, "error": "overlay_key is required", "kind": KIND_WINDOW}
+        wid = (match or {}).get("window_id")
+        if wid is None:
+            wid = window_id
+        return _freeze_window(overlay, wid if isinstance(wid, int) else None, frozen)
+
+    if kind_n == KIND_SNAPSHOT:
+        if not ident:
+            return {"ok": False, "error": "id is required", "kind": KIND_SNAPSHOT}
+        return _freeze_snapshot(ident, frozen)
+
+    if kind_n in {KIND_MODEL, KIND_CALLOUT}:
+        if not ident:
+            return {"ok": False, "error": "id is required", "kind": kind_n}
+        result = _freeze_daemon(ident, kind_n, frozen)
+        if result.get("ok"):
+            result.setdefault("frozen", frozen)
+            result.setdefault("kind", kind_n)
+            result.setdefault("id", ident)
+        return result
+
+    # Auto-detect: window, then daemon model/callout, then snapshot.
+    if ident:
+        match = _window_match(ident)
+        if match and match.get("overlay_key"):
+            wid = match.get("window_id")
+            return _freeze_window(
+                str(match["overlay_key"]),
+                wid if isinstance(wid, int) else None,
+                frozen,
+            )
+        daemon = _freeze_daemon(ident, None, frozen)
+        if daemon.get("ok"):
+            daemon.setdefault("frozen", frozen)
+            daemon.setdefault("id", ident)
+            return daemon
+        snap = get_store().get(ident)
+        if snap is not None:
+            return _freeze_snapshot(ident, frozen)
+        error = str(daemon.get("error") or "unknown id")
+        return {"ok": False, "error": error, "id": ident}
+
+    return {"ok": False, "error": "id, overlay_key, or kind=all is required", "frozen": frozen}
+
+
+def _set_frozen_all(frozen: bool, kind: str | None) -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    want_window = kind in {None, KIND_ALL, KIND_WINDOW}
+    want_daemon = kind in {None, KIND_ALL, KIND_MODEL, KIND_CALLOUT}
+    want_snapshot = kind in {None, KIND_ALL, KIND_SNAPSHOT}
+
+    if want_window:
+        seen: set[str] = set()
+        for window in _listed_windows():
+            key = str(window.get("overlay_key") or "")
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            result = _freeze_window(key, window.get("window_id"), frozen)
+            items.append(result)
+            if result.get("detach_warning"):
+                warnings.append(str(result["detach_warning"]))
+        if not frozen:
+            for key in list(frozen_windows()):
+                if key in seen:
+                    continue
+                items.append(_freeze_window(key, None, False))
+
+    if want_daemon:
+        daemon_kind = None if kind in {None, KIND_ALL} else kind
+        params: dict[str, Any] = {"id": "all", "frozen": frozen}
+        if daemon_kind:
+            params["kind"] = daemon_kind
+        daemon = _daemon_call("set_frozen", params)
+        if daemon.get("ok"):
+            items.extend(_collect_items(daemon))
+        elif daemon.get("error"):
+            warnings.append(str(daemon["error"]))
+
+    if want_snapshot:
+        for snap in get_store().list():
+            items.append(_freeze_snapshot(snap.snapshot_id, frozen))
+
+    return {
+        "ok": True,
+        "frozen": frozen,
+        "count": len(items),
+        "items": items,
+        "warnings": warnings,
+    }
+
+
+def freeze(
+    id: str | None = None,
+    kind: str | None = None,
+    target: str | None = None,
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+) -> dict[str, Any]:
+    """Lock a window, 3D model, callout/marker, or snapshot at its current world pose."""
+    return _set_frozen(
+        True,
+        id=id,
+        kind=kind,
+        target=target,
+        overlay_key=overlay_key,
+        window_id=window_id,
+    )
+
+
+def unfreeze(
+    id: str | None = None,
+    kind: str | None = None,
+    target: str | None = None,
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+) -> dict[str, Any]:
+    """Clear the frozen lock so the target can move, follow, or simulate again."""
+    return _set_frozen(
+        False,
+        id=id,
+        kind=kind,
+        target=target,
+        overlay_key=overlay_key,
+        window_id=window_id,
+    )
+
+
+def list_frozen() -> dict[str, Any]:
+    """List windows, models, callouts, and snapshots currently marked frozen."""
+    windows: list[dict[str, Any]] = []
+    for overlay_key, record in frozen_windows().items():
+        item = {
+            "kind": KIND_WINDOW,
+            "id": overlay_key,
+            "overlay_key": overlay_key,
+            "window_id": record.get("window_id"),
+            "frozen": True,
+        }
+        windows.append(item)
+    for window in _listed_windows():
+        key = str(window.get("overlay_key") or "")
+        if key and is_window_frozen(key, window.get("window_id")):
+            if not any(item.get("overlay_key") == key for item in windows):
+                windows.append(
+                    {
+                        "kind": KIND_WINDOW,
+                        "id": key,
+                        "overlay_key": key,
+                        "window_id": window.get("window_id"),
+                        "frozen": True,
+                    }
+                )
+
+    daemon = _daemon_call("list_frozen")
+    models = list(daemon.get("models") or []) if daemon.get("ok") else []
+    drawings = list(daemon.get("drawings") or []) if daemon.get("ok") else []
+    if not daemon.get("ok"):
+        state = _daemon_call("get_spatial_state")
+        models = [m for m in (state.get("models") or []) if isinstance(m, dict) and m.get("frozen")]
+        drawings = [
+            d for d in (state.get("drawings") or []) if isinstance(d, dict) and d.get("frozen")
+        ]
+
+    snapshots: list[dict[str, Any]] = []
+    for snap in get_store().list():
+        if not snap.frozen:
+            continue
+        payload = snap.public_dict()
+        payload["id"] = snap.snapshot_id
+        payload["kind"] = KIND_SNAPSHOT
+        snapshots.append(payload)
+    items: list[dict[str, Any]] = []
+    items.extend(windows)
+    for model in models:
+        items.append(
+            {
+                "kind": KIND_MODEL,
+                "id": model.get("id"),
+                "frozen": True,
+                "x": model.get("x"),
+                "y": model.get("y"),
+                "z": model.get("z"),
+            }
+        )
+    for drawing in drawings:
+        items.append(
+            {
+                "kind": KIND_CALLOUT if drawing.get("kind") == "callout" else drawing.get("kind"),
+                "id": drawing.get("id"),
+                "overlay_key": drawing.get("overlay_key"),
+                "frozen": True,
+                "position": drawing.get("position"),
+            }
+        )
+    for snap in snapshots:
+        items.append(
+            {
+                "kind": KIND_SNAPSHOT,
+                "id": snap.get("snapshot_id"),
+                "snapshot_id": snap.get("snapshot_id"),
+                "frozen": True,
+                "persistent": True,
+            }
+        )
+    return {
+        "ok": True,
+        "windows": windows,
+        "models": models,
+        "callouts": drawings,
+        "snapshots": snapshots,
+        "items": items,
+        "count": len(items),
+    }

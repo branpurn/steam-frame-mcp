@@ -42,6 +42,9 @@ EXPECTED_TOOLS = {
     "remove_surface",
     "list_surfaces",
     "show_surface_outline",
+    "freeze",
+    "unfreeze",
+    "list_frozen",
 }
 
 

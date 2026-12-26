@@ -19,7 +19,8 @@ mcp = FastMCP(
         "persistent Standing world coordinates after the wearer looks away; launches floating "
         "X11 apps on DISPLAY=:0 with optional 3D placement; opens or recenters the SteamVR dashboard "
         "dock (control_dashboard); drives on-demand Gamescope input; and "
-        "spawns native 3D meshes via IVRMailbox_002 SceneGraph. The Grok cursor is the agent avatar "
+        "spawns native 3D meshes via IVRMailbox_002 SceneGraph; and freeze/unfreeze locks windows, "
+        "models, callouts, and snapshots in world space. The Grok cursor is the agent avatar "
         "on mutating actions. Frozen snapshots and world-space markers placed from them stay until "
         "explicitly deleted — never auto-removed on head movement."
     ),
@@ -153,6 +154,56 @@ def control_dashboard(
     dock forward (or opens it if hidden). status is read-only.
     """
     return tools.control_dashboard(action=action, recenter=recenter)
+
+
+@mcp.tool
+def freeze(
+    id: str | None = None,
+    kind: Literal["window", "model", "callout", "snapshot", "all"] | None = None,
+    target: str | None = None,
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+) -> dict[str, Any]:
+    """Lock a floating window, 3D model, callout/marker, or spatial snapshot in world space.
+
+    id may be an overlay key, window id, model id, drawing id, snapshot id, or "all".
+    kind disambiguates; when omitted, freeze resolves id automatically.
+    Windows: clear sParentDevice (HMD weld) and ignore later follow/move until unfrozen.
+    Models: zero velocity and pause physics plus controller drag.
+    Callouts: lock the current world pose against auto-layout/billboard follow.
+    Snapshots: already persistent; freeze includes them in list_frozen.
+    """
+    return tools.freeze(
+        id=id,
+        kind=kind,
+        target=target,
+        overlay_key=overlay_key,
+        window_id=window_id,
+    )
+
+
+@mcp.tool
+def unfreeze(
+    id: str | None = None,
+    kind: Literal["window", "model", "callout", "snapshot", "all"] | None = None,
+    target: str | None = None,
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+) -> dict[str, Any]:
+    """Clear a freeze lock so the target can move, follow, or simulate again."""
+    return tools.unfreeze(
+        id=id,
+        kind=kind,
+        target=target,
+        overlay_key=overlay_key,
+        window_id=window_id,
+    )
+
+
+@mcp.tool
+def list_frozen() -> dict[str, Any]:
+    """List windows, models, callouts, and snapshots currently marked frozen."""
+    return tools.list_frozen()
 
 
 @mcp.tool

@@ -351,10 +351,12 @@ class MockDaemon:
             self.drawings[drawing_id] = {
                 "id": drawing_id,
                 "kind": "callout",
+                "overlay_key": f"steam.frame.mcp.{drawing_id}",
                 "position": pos,
                 "scroll_offset": offset,
                 "max_scroll": max_scroll,
                 "overflowing": max_scroll > 0,
+                "frozen": False,
             }
             result = {
                 "ok": True,
@@ -365,6 +367,7 @@ class MockDaemon:
                 "scroll_offset": offset,
                 "max_scroll": max_scroll,
                 "overflowing": max_scroll > 0,
+                "frozen": False,
             }
         elif method == "scroll_callout":
             drawing_id = str(params.get("id") or params.get("drawing_id") or "")
@@ -396,8 +399,20 @@ class MockDaemon:
             if params.get("cursor_first", True):
                 self.cursor.update({**pos, "visible": True})
             kind = params.get("kind", "cube")
-            self.drawings[drawing_id] = {"id": drawing_id, "kind": kind, "position": pos}
-            result = {"ok": True, "id": drawing_id, "kind": kind, "position": pos}
+            self.drawings[drawing_id] = {
+                "id": drawing_id,
+                "kind": kind,
+                "overlay_key": f"steam.frame.mcp.{drawing_id}",
+                "position": pos,
+                "frozen": False,
+            }
+            result = {
+                "ok": True,
+                "id": drawing_id,
+                "kind": kind,
+                "position": pos,
+                "frozen": False,
+            }
         elif method == "spawn_3d_model":
             model_id = str(params.get("id") or f"model-{len(self.models) + 1}")
             scale = params.get("scale", 0.2)
@@ -504,6 +519,7 @@ class MockDaemon:
                     if params.get("color"):
                         model["color"] = params["color"]
                     model["physics"] = bool(params.get("physics", False))
+                    model["frozen"] = False
                     model["grabbed_by"] = None
                     if model["physics"]:
                         model["mass"] = float(params.get("mass", 1.0))
@@ -521,6 +537,10 @@ class MockDaemon:
             model = self.models.get(model_id)
             if not model:
                 result = {"ok": False, "error": "unknown model id"}
+            elif model.get("frozen") and any(
+                k in params for k in ("x", "y", "z", "rotation", "anchor", "scale", "velocity", "physics")
+            ):
+                result = {"ok": False, "error": "model is frozen", "id": model_id, "frozen": True}
             else:
                 for key in ("x", "y", "z", "source", "solid", "opacity", "wireframe", "color", "anchor"):
                     if key in params:
@@ -715,6 +735,8 @@ class MockDaemon:
             model = self.models.get(object_id)
             if not model:
                 result = {"ok": False, "error": "unknown model id"}
+            elif model.get("frozen"):
+                result = {"ok": False, "error": "model is frozen", "id": object_id, "frozen": True}
             else:
                 model["physics"] = True
                 model["sleeping"] = False
@@ -737,6 +759,8 @@ class MockDaemon:
             model = self.models.get(object_id)
             if not model:
                 result = {"ok": False, "error": "unknown model id"}
+            elif model.get("frozen"):
+                result = {"ok": False, "error": "model is frozen", "id": object_id, "frozen": True}
             else:
                 model["physics"] = bool(params.get("physics", True))
                 for key in ("mass", "restitution", "friction"):
@@ -746,6 +770,128 @@ class MockDaemon:
                     model["velocity"] = [float(v) for v in params["velocity"]]
                     model["sleeping"] = False
                 result = {"ok": True, "id": object_id, "model": model}
+        elif method in {"set_frozen", "freeze", "unfreeze"}:
+            ident = str(params.get("id") or params.get("target") or "")
+            kind = str(params.get("kind") or "").strip().lower()
+            frozen = bool(params["frozen"]) if "frozen" in params else method != "unfreeze"
+            all_targets = ident in {"", "all", "*"} or kind == "all"
+
+            def _freeze_model(model: dict[str, Any]) -> dict[str, Any]:
+                if frozen:
+                    model["frozen"] = True
+                    model["velocity"] = [0.0, 0.0, 0.0]
+                    model["sleeping"] = True
+                    model["grabbed_by"] = None
+                    if str(model.get("anchor") or "world") not in {"", "world"}:
+                        model["anchor"] = "world"
+                else:
+                    model["frozen"] = False
+                return {
+                    "kind": "model",
+                    "id": model["id"],
+                    "frozen": bool(model["frozen"]),
+                }
+
+            def _freeze_drawing(drawing: dict[str, Any]) -> dict[str, Any]:
+                drawing["frozen"] = frozen
+                kind_out = "callout" if drawing.get("kind") == "callout" else drawing.get("kind")
+                return {
+                    "kind": kind_out,
+                    "id": drawing["id"],
+                    "overlay_key": drawing.get("overlay_key"),
+                    "frozen": frozen,
+                    "drawing": drawing,
+                }
+
+            if all_targets:
+                items: list[dict[str, Any]] = []
+                want_model = kind in {"", "all", "model", "models"}
+                want_drawing = kind in {
+                    "",
+                    "all",
+                    "callout",
+                    "callouts",
+                    "drawing",
+                    "drawings",
+                    "object",
+                    "objects",
+                }
+                if want_model:
+                    for model in self.models.values():
+                        items.append(_freeze_model(model))
+                if want_drawing:
+                    for drawing in self.drawings.values():
+                        items.append(_freeze_drawing(drawing))
+                result = {"ok": True, "frozen": frozen, "count": len(items), "items": items}
+            else:
+                matched: dict[str, Any] | None = None
+                want_model = kind in {"", "model", "models"}
+                want_drawing = kind in {
+                    "",
+                    "callout",
+                    "callouts",
+                    "drawing",
+                    "drawings",
+                    "object",
+                    "objects",
+                    "marker",
+                    "markers",
+                }
+                if want_model and ident in self.models:
+                    model = self.models[ident]
+                    item = _freeze_model(model)
+                    result = {
+                        "ok": True,
+                        "kind": "model",
+                        "id": ident,
+                        "frozen": frozen,
+                        "model": model,
+                        "items": [item],
+                    }
+                    matched = result
+                elif want_drawing:
+                    drawing = self.drawings.get(ident)
+                    if drawing is None:
+                        for item_d in self.drawings.values():
+                            if item_d.get("overlay_key") == ident:
+                                drawing = item_d
+                                break
+                    if drawing is not None:
+                        item = _freeze_drawing(drawing)
+                        result = {
+                            "ok": True,
+                            "kind": item["kind"],
+                            "id": drawing["id"],
+                            "overlay_key": drawing.get("overlay_key"),
+                            "frozen": frozen,
+                            "drawing": drawing,
+                            "items": [item],
+                        }
+                        matched = result
+                if matched is None:
+                    result = {"ok": False, "error": "unknown id", "id": ident}
+        elif method == "list_frozen":
+            models = [m for m in self.models.values() if m.get("frozen")]
+            drawings = [d for d in self.drawings.values() if d.get("frozen")]
+            items = []
+            for model in models:
+                items.append({"kind": "model", "id": model["id"], "frozen": True})
+            for drawing in drawings:
+                items.append(
+                    {
+                        "kind": "callout" if drawing.get("kind") == "callout" else drawing.get("kind"),
+                        "id": drawing["id"],
+                        "overlay_key": drawing.get("overlay_key"),
+                        "frozen": True,
+                    }
+                )
+            result = {
+                "ok": True,
+                "models": models,
+                "drawings": drawings,
+                "items": items,
+                "count": len(items),
+            }
         elif method == "clear_drawings":
             drawing_id = params.get("id")
             include_models = params.get("include_models", True)

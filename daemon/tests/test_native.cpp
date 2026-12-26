@@ -3609,6 +3609,104 @@ static void test_callout_cards() {
   std::filesystem::remove_all(cfg, ec);
 }
 
+static void test_freeze_lock_models_and_callouts() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-freeze-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  const float dt = 1.f / 60.f;
+
+  sf::Json spawn = sf::Json::object();
+  spawn.set("source", sf::Json("unit_cube"));
+  spawn.set("id", sf::Json("freeze-cube"));
+  spawn.set("x", sf::Json(0.0));
+  spawn.set("y", sf::Json(1.2));
+  spawn.set("z", sf::Json(-0.8));
+  spawn.set("scale", sf::Json(0.2));
+  spawn.set("physics", sf::Json(true));
+  CHECK(scene.spawn_3d_model(spawn).at("ok").as_bool());
+  for (int i = 0; i < 12; ++i) scene.tick(dt);
+  sf::Json listed = scene.list_3d_models();
+  const double y_before = listed.at("models").items()[0].at("y").as_number();
+  CHECK(y_before < 1.2);
+
+  sf::Json freeze = sf::Json::object();
+  freeze.set("id", sf::Json("freeze-cube"));
+  freeze.set("kind", sf::Json("model"));
+  freeze.set("frozen", sf::Json(true));
+  sf::Json froze = scene.set_frozen(freeze);
+  CHECK(froze.at("ok").as_bool());
+  CHECK(froze.at("frozen").as_bool());
+  CHECK(froze.at("model").at("frozen").as_bool());
+  CHECK(std::fabs(froze.at("model").at("velocity").items()[1].as_number()) < 1e-6);
+
+  const double y_frozen = scene.list_3d_models().at("models").items()[0].at("y").as_number();
+  for (int i = 0; i < 60; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("frozen").as_bool());
+  CHECK(std::fabs(listed.at("models").items()[0].at("y").as_number() - y_frozen) < 1e-4);
+
+  sf::Json impulse = sf::Json::object();
+  impulse.set("object_id", sf::Json("freeze-cube"));
+  sf::Json imp = sf::Json::array();
+  imp.push(sf::Json(0.0));
+  imp.push(sf::Json(4.0));
+  imp.push(sf::Json(0.0));
+  impulse.set("impulse", std::move(imp));
+  CHECK(!scene.apply_impulse(impulse).at("ok").as_bool());
+
+  sf::ControllerSample idle = resting_hand("left", {-0.4f, 1.4f, 0.2f});
+  sf::Vec3 cube_pos{0.f, static_cast<float>(y_frozen), -0.8f};
+  sf::ControllerSample ray = aiming_hand("right", {0.f, static_cast<float>(y_frozen), 0.f}, cube_pos, 1.f);
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  for (int i = 0; i < 8; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("grabbed_by").is_null());
+  CHECK(std::fabs(listed.at("models").items()[0].at("y").as_number() - y_frozen) < 1e-4);
+
+  sf::Json thaw = sf::Json::object();
+  thaw.set("id", sf::Json("freeze-cube"));
+  thaw.set("frozen", sf::Json(false));
+  CHECK(scene.set_frozen(thaw).at("ok").as_bool());
+  CHECK(!scene.list_3d_models().at("models").items()[0].at("frozen").as_bool());
+  CHECK(scene.apply_impulse(impulse).at("ok").as_bool());
+
+  sf::Json call = sf::Json::object();
+  call.set("title", sf::Json("Pinned"));
+  call.set("body", sf::Json("Stay"));
+  call.set("cursor_first", sf::Json(false));
+  call.set("x", sf::Json(0.2));
+  call.set("y", sf::Json(1.3));
+  call.set("z", sf::Json(-0.9));
+  sf::Json drawn = scene.draw_callout(call);
+  CHECK(drawn.at("ok").as_bool());
+  const std::string callout_id = drawn.at("id").as_string();
+  CHECK(!drawn.at("frozen").as_bool());
+  sf::Json freeze_call = sf::Json::object();
+  freeze_call.set("id", sf::Json(callout_id));
+  freeze_call.set("kind", sf::Json("callout"));
+  freeze_call.set("frozen", sf::Json(true));
+  CHECK(scene.set_frozen(freeze_call).at("ok").as_bool());
+  sf::Json frozen_list = scene.list_frozen();
+  CHECK(frozen_list.at("ok").as_bool());
+  CHECK(frozen_list.at("count").as_int() >= 1);
+  bool saw_callout = false;
+  sf::Json state = scene.spatial_state();
+  for (const auto& d : state.at("drawings").items()) {
+    if (d.at("id").as_string() == callout_id) {
+      CHECK(d.at("frozen").as_bool());
+      saw_callout = true;
+    }
+  }
+  CHECK(saw_callout);
+
+  backend->shutdown();
+  std::error_code ec2;
+  std::filesystem::remove_all(cfg, ec2);
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -3645,6 +3743,7 @@ int main() {
   test_show_toast();
   test_obj_aabb_pivot_and_surface_spawn();
   test_controller_tracking_diagnostics();
+  test_freeze_lock_models_and_callouts();
   std::error_code ec;
   std::filesystem::remove_all(cfg, ec);
   if (g_fails) {
