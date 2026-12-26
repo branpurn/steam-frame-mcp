@@ -52,6 +52,7 @@ from steam_frame_mcp.health import health_check as health_check_impl
 from steam_frame_mcp.input_ei import input_action as input_action_impl
 from steam_frame_mcp.model_convert import resolve_model_source
 from steam_frame_mcp.parsers import parse_vrcmd_overlays
+from steam_frame_mcp.power import performance_mode as performance_mode_impl
 from steam_frame_mcp.runtime import run_cmd, vrcmd_path
 from steam_frame_mcp.settings import (
     resolve_auto_bubble,
@@ -366,6 +367,23 @@ def _avatar_glide(
 
 def health_check() -> dict[str, Any]:
     return health_check_impl(get_client())
+
+
+def performance_mode(mode: str | None = None, status: str | None = None) -> dict[str, Any]:
+    """Get or set the Steam Frame OEM performance profile via steamosctl.
+
+    Omit mode for a read-only get. Reads skip auto-bubble unless status is passed.
+    Mutations piggyback a thought bubble ("Setting performance mode" by default).
+    """
+    mutating = mode is not None
+    if mutating or status is not None:
+        status_text, bubble = _emit_status_bubble(status, "Setting performance mode")
+    else:
+        status_text, bubble = None, None
+    result = performance_mode_impl(mode)
+    if mutating or status is not None:
+        return _attach_status(result, status_text, bubble)
+    return result
 
 
 def get_spatial_state() -> dict[str, Any]:
