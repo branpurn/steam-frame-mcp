@@ -69,6 +69,62 @@ class MockDaemon:
                 "screenshot_fov_v_deg": 85.0,
             },
         }
+        self.dashboard_visible = False
+        self.left_controller: dict[str, Any] = {
+            "role": "left",
+            "connected": True,
+            "valid": True,
+            "tracking_result": 200,
+            "tracking_result_name": "Running_OK",
+            "origin": {"x": -0.1, "y": 1.4, "z": -0.2},
+            "direction": {"x": 0.0, "y": 0.0, "z": -1.0},
+            "tip_calibrated": False,
+            "pose": {
+                "valid": True,
+                "position": {"x": -0.1, "y": 1.4, "z": -0.2},
+            },
+            "buttons": {
+                "trigger": True,
+                "grip": False,
+                "grip_touched": False,
+                "menu": False,
+                "trigger_value": 1.0,
+                "grip_value": 0.0,
+            },
+            "hit": {
+                "overlay_key": "valve.steam.gamepadui.main",
+                "name": "valve.steam.gamepadui.main",
+                "point": {"x": -0.1, "y": 1.4, "z": -1.2},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "distance_m": 1.0,
+                "uv": {"u": 0.428571, "v": 0.5},
+            },
+            "aim_point": {"x": -0.1, "y": 1.4, "z": -1.2},
+        }
+        self.right_controller: dict[str, Any] = {
+            "role": "right",
+            "connected": True,
+            "valid": True,
+            "tracking_result": 200,
+            "tracking_result_name": "Running_OK",
+            "origin": {"x": 0.3, "y": 1.5, "z": -0.2},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "tip_calibrated": False,
+            "pose": {
+                "valid": True,
+                "position": {"x": 0.3, "y": 1.5, "z": -0.2},
+            },
+            "buttons": {
+                "trigger": False,
+                "grip": False,
+                "grip_touched": False,
+                "menu": False,
+                "trigger_value": 0.0,
+                "grip_value": 0.0,
+            },
+            "hit": None,
+            "aim_point": {"x": 1.3, "y": 1.5, "z": -0.2},
+        }
 
     @staticmethod
     def _pattern_rgba(width: int, height: int, blank: bool) -> bytes:
@@ -184,59 +240,11 @@ class MockDaemon:
         elif method == "get_spatial_state":
             result = {
                 "backend": "mock",
+                "dashboard_visible": bool(self.dashboard_visible),
                 "hmd": self.hmd,
                 "controllers": {
-                    "left": {
-                        "role": "left",
-                        "connected": True,
-                        "valid": True,
-                        "origin": {"x": -0.1, "y": 1.4, "z": -0.2},
-                        "direction": {"x": 0.0, "y": 0.0, "z": -1.0},
-                        "tip_calibrated": False,
-                        "pose": {
-                            "valid": True,
-                            "position": {"x": -0.1, "y": 1.4, "z": -0.2},
-                        },
-                        "buttons": {
-                            "trigger": True,
-                            "grip": False,
-                            "grip_touched": False,
-                            "menu": False,
-                            "trigger_value": 1.0,
-                            "grip_value": 0.0,
-                        },
-                        "hit": {
-                            "overlay_key": "valve.steam.gamepadui.main",
-                            "name": "valve.steam.gamepadui.main",
-                            "point": {"x": -0.1, "y": 1.4, "z": -1.2},
-                            "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
-                            "distance_m": 1.0,
-                            "uv": {"u": 0.428571, "v": 0.5},
-                        },
-                        "aim_point": {"x": -0.1, "y": 1.4, "z": -1.2},
-                    },
-                    "right": {
-                        "role": "right",
-                        "connected": True,
-                        "valid": True,
-                        "origin": {"x": 0.3, "y": 1.5, "z": -0.2},
-                        "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
-                        "tip_calibrated": False,
-                        "pose": {
-                            "valid": True,
-                            "position": {"x": 0.3, "y": 1.5, "z": -0.2},
-                        },
-                        "buttons": {
-                            "trigger": False,
-                            "grip": False,
-                            "grip_touched": False,
-                            "menu": False,
-                            "trigger_value": 0.0,
-                            "grip_value": 0.0,
-                        },
-                        "hit": None,
-                        "aim_point": {"x": 1.3, "y": 1.5, "z": -0.2},
-                    },
+                    "left": dict(self.left_controller),
+                    "right": dict(self.right_controller),
                 },
                 "chaperone": {
                     "valid": True,

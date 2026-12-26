@@ -224,6 +224,34 @@ def test_capture_fov_overlay_hit_vs_open_air_ray(tmp_path: Path) -> None:
         )
         assert none["laser_2d"] is None
         assert none["pointed_overlay"] is None
+        assert none["controller_pose_valid"] is None
+    finally:
+        tools.set_client(None)
+        daemon.stop()
+
+
+def test_capture_fov_skips_laser_when_pose_invalid(tmp_path: Path) -> None:
+    daemon, _client_obj = _client(tmp_path)
+    try:
+        daemon.left_controller["valid"] = False
+        daemon.left_controller["pose"]["valid"] = False
+        daemon.left_controller["tracking_result"] = 201
+        daemon.left_controller["tracking_result_name"] = "Running_OutOfRange"
+        out = tmp_path / "fov-invalid.png"
+        result = _run(
+            tools.capture_fov(
+                controller="left",
+                path=str(out),
+                annotate_laser=True,
+                max_width=1920,
+            )
+        )
+        assert result["ok"] is True
+        assert result["laser_2d"] is None
+        assert result["pointed_overlay"] is None
+        assert result["controller"] == "left"
+        assert result["controller_pose_valid"] is False
+        assert any("invalid" in str(note).lower() for note in result["notes"])
     finally:
         tools.set_client(None)
         daemon.stop()

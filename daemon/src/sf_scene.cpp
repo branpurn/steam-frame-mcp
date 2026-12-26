@@ -101,6 +101,8 @@ Json Scene::controller_json(const ControllerSample& c) const {
   item.set("role", Json(c.role));
   item.set("connected", Json(c.connected));
   item.set("valid", Json(c.pose.valid));
+  item.set("tracking_result", Json(c.tracking_result));
+  item.set("tracking_result_name", Json(tracking_result_name(c.tracking_result)));
   item.set("pose", pose_json(c.pose));
   item.set("origin", vec_json(c.origin));
   item.set("direction", vec_json(c.direction));
@@ -196,6 +198,7 @@ Json Scene::spatial_state() {
   std::lock_guard<std::mutex> lock(mu_);
   Json r = Json::object();
   r.set("backend", Json(backend_->name()));
+  r.set("dashboard_visible", Json(backend_->dashboard_visible()));
   Json hmd = pose_json(backend_->hmd_pose());
   hmd.set("projection", projection_json(backend_->hmd_projection()));
   r.set("hmd", std::move(hmd));

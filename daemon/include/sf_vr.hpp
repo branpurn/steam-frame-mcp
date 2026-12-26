@@ -17,10 +17,38 @@ struct PoseSample {
   Mat34 matrix;
 };
 
+// OpenVR ETrackingResult values. Names match vr::ETrackingResult.
+constexpr int kTrackingResultUninitialized = 1;
+constexpr int kTrackingResultCalibratingInProgress = 100;
+constexpr int kTrackingResultCalibratingOutOfRange = 101;
+constexpr int kTrackingResultRunningOk = 200;
+constexpr int kTrackingResultRunningOutOfRange = 201;
+constexpr int kTrackingResultFallbackRotationOnly = 300;
+
+inline const char* tracking_result_name(int result) {
+  switch (result) {
+    case kTrackingResultUninitialized:
+      return "Uninitialized";
+    case kTrackingResultCalibratingInProgress:
+      return "Calibrating_InProgress";
+    case kTrackingResultCalibratingOutOfRange:
+      return "Calibrating_OutOfRange";
+    case kTrackingResultRunningOk:
+      return "Running_OK";
+    case kTrackingResultRunningOutOfRange:
+      return "Running_OutOfRange";
+    case kTrackingResultFallbackRotationOnly:
+      return "Fallback_RotationOnly";
+    default:
+      return "Unknown";
+  }
+}
+
 struct ControllerSample {
   std::string role;  // left, right
   bool connected = false;
   PoseSample pose;
+  int tracking_result = kTrackingResultUninitialized;
   Vec3 origin;
   Vec3 direction{0.f, 0.f, -1.f};
   bool tip_calibrated = false;  // true when origin/direction use the render-model "tip"
@@ -195,6 +223,9 @@ class VrBackend {
   // True if a play-space reset happened since the last call (VREvent_SeatedZeroPoseReset,
   // VREvent_ChaperoneUniverseHasChanged, VREvent_ChaperoneDataHasChanged). Consumes the flag.
   virtual bool poll_playspace_reset() { return false; }
+
+  // IVROverlay::IsDashboardVisible. Mock defaults to false.
+  virtual bool dashboard_visible() { return false; }
 };
 
 // Test hook for the mock backend (no-op / false on the OpenVR backend).
@@ -206,6 +237,7 @@ std::unique_ptr<VrBackend> make_openvr_backend();
 // Test hooks for the mock backend (no-ops / false on the OpenVR backend).
 bool mock_set_controllers(VrBackend* backend, const std::vector<ControllerSample>& controllers);
 bool mock_set_hmd(VrBackend* backend, const PoseSample& pose);
+bool mock_set_dashboard_visible(VrBackend* backend, bool visible);
 int mock_haptic_count(VrBackend* backend);
 std::string mock_haptic_role(VrBackend* backend);
 unsigned short mock_haptic_duration_us(VrBackend* backend);

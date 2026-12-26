@@ -148,14 +148,20 @@ def test_normalize_controllers_object_and_legacy_array() -> None:
     assert structured["left"]["hit"]["overlay_key"] == "valve.steam.gamepadui.main"
     assert structured["left"]["buttons"]["grip_value"] == 0.0
     assert structured["left"]["buttons"]["grip_touched"] is False
+    assert structured["left"]["tracking_result"] == 200
+    assert structured["left"]["tracking_result_name"] == "Running_OK"
     assert structured["right"]["connected"] is False
     assert structured["right"]["hit"] is None
+    assert structured["right"]["tracking_result"] == 1
+    assert structured["right"]["tracking_result_name"] == "Uninitialized"
 
     analog = normalize_controllers(
         {
             "right": {
                 "connected": True,
                 "valid": True,
+                "tracking_result": 201,
+                "tracking_result_name": "Running_OutOfRange",
                 "buttons": {"grip_value": 0.7, "grip_touched": True, "grip": True},
             }
         }
@@ -163,6 +169,8 @@ def test_normalize_controllers_object_and_legacy_array() -> None:
     assert analog["right"]["buttons"]["grip_value"] == 0.7
     assert analog["right"]["buttons"]["grip_touched"] is True
     assert analog["right"]["buttons"]["grip"] is True
+    assert analog["right"]["tracking_result"] == 201
+    assert analog["right"]["tracking_result_name"] == "Running_OutOfRange"
 
     legacy = normalize_controllers(
         [

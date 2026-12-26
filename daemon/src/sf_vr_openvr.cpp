@@ -177,6 +177,10 @@ class OpenVrBackend : public VrBackend {
   bool ready() const override { return ready_; }
   const char* name() const override { return "openvr"; }
 
+  bool dashboard_visible() override {
+    return vr::VROverlay() && vr::VROverlay()->IsDashboardVisible();
+  }
+
   PoseSample hmd_pose() override {
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
     vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseStanding, 0.f, poses,
@@ -688,6 +692,7 @@ class OpenVrBackend : public VrBackend {
     c.connected = p.bDeviceIsConnected || vr::VRSystem()->IsTrackedDeviceConnected(idx);
     c.pose = pose_from_matrix(from_hmd(p.mDeviceToAbsoluteTracking),
                               p.bPoseIsValid && p.bDeviceIsConnected);
+    c.tracking_result = static_cast<int>(p.eTrackingResult);
     vr::VRControllerState_t st{};
     const bool have_state = vr::VRSystem()->GetControllerState(idx, &st, sizeof(st));
     if (have_state) {

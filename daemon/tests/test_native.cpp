@@ -547,10 +547,15 @@ static void test_mock_scene() {
   CHECK(std::fabs(proj.at("right_eye").at("left").as_number() + 1.206) < 1e-3);
   CHECK(std::fabs(proj.at("screenshot_fov_h_deg").as_number() - 85.0) < 1e-3);
   CHECK(std::fabs(proj.at("screenshot_fov_v_deg").as_number() - 85.0) < 1e-3);
+  CHECK(state.at("dashboard_visible").as_bool() == false);
   const sf::Json& left = state.at("controllers").at("left");
   const sf::Json& right = state.at("controllers").at("right");
   CHECK(left.at("connected").as_bool());
   CHECK(left.at("valid").as_bool());
+  CHECK(left.at("tracking_result").as_int() == sf::kTrackingResultRunningOk);
+  CHECK(left.at("tracking_result_name").as_string() == "Running_OK");
+  CHECK(right.at("tracking_result").as_int() == sf::kTrackingResultRunningOk);
+  CHECK(right.at("tracking_result_name").as_string() == "Running_OK");
   CHECK(left.at("direction").at("z").as_number() < -0.9);
   CHECK(left.at("tip_calibrated").as_bool() == false);
   CHECK(left.at("hit").is_object());
@@ -812,9 +817,14 @@ static void test_scenegraph_manager() {
   const sf::Json& xf2 = sg_child(payload, 1);
   CHECK(xf2.at("properties").at("rotation").items().size() == 4);
   CHECK(std::fabs(xf2.at("properties").at("rotation").items()[0].as_number() - 0.707106781) < 1e-5);
-  CHECK(xf2.at("children").items()[0].at("properties").at("color").as_string() == "#38bdf8");
-  CHECK(xf2.at("children").items()[0].at("properties").at("tint").as_string() == "#38bdf8");
-  CHECK(xf2.at("children").items()[0].at("properties").at("solid").as_bool());
+  const sf::Json& tint = xf2.at("children").items()[0];
+  CHECK(tint.at("type").as_string() == "tint");
+  CHECK(tint.at("properties").at("color").as_string() == "#38bdf8");
+  CHECK(tint.at("children").items().size() == 1);
+  CHECK(tint.at("children").items()[0].at("type").as_string() == "rendermodel");
+  CHECK(tint.at("children").items()[0].at("properties").at("solid").as_bool());
+  CHECK(!tint.at("children").items()[0].at("properties").has("tint"));
+  CHECK(!tint.at("children").items()[0].at("properties").has("color"));
 
   sf::Json upd = sf::Json::object();
   upd.set("id", sf::Json("cube-a"));
@@ -838,14 +848,18 @@ static void test_scenegraph_manager() {
   CHECK(std::fabs(xf_up.at("properties").at("rotation").items()[2].as_number() - 0.7071) < 1e-3);
 
   const int sphere_xf = sg_child(payload, 1).at("properties").at("sgid").as_int();
-  const int sphere_rm = sg_child(payload, 1).at("children").items()[0].at("properties").at("sgid").as_int();
+  const sf::Json& sphere_tint = sg_child(payload, 1).at("children").items()[0];
+  CHECK(sphere_tint.at("type").as_string() == "tint");
+  const int sphere_tint_id = sphere_tint.at("properties").at("sgid").as_int();
+  const int sphere_rm = sphere_tint.at("children").items()[0].at("properties").at("sgid").as_int();
   sf::Json removed = sg.remove_3d_model(second.at("id").as_string());
   CHECK(removed.at("ok").as_bool());
   payload = sf::Json::parse(sg.last_payload(), &err);
   CHECK(payload.at("scene_graph").at("children").items().size() == 1);
-  CHECK(payload.at("retired_sgids").items().size() == 2);
+  CHECK(payload.at("retired_sgids").items().size() == 3);
   CHECK(payload.at("retired_sgids").items()[0].as_int() == sphere_xf);
-  CHECK(payload.at("retired_sgids").items()[1].as_int() == sphere_rm);
+  CHECK(payload.at("retired_sgids").items()[1].as_int() == sphere_tint_id);
+  CHECK(payload.at("retired_sgids").items()[2].as_int() == sphere_rm);
 
   sf::Json spawn3 = sf::Json::object();
   spawn3.set("source", sf::Json("arrow"));
@@ -882,8 +896,12 @@ static void test_scenegraph_manager() {
   tinted.set("color", sf::Json("#cc3333"));
   CHECK(sg.spawn_3d_model(tinted).at("ok").as_bool());
   payload = sf::Json::parse(sg.last_payload(), &err);
-  CHECK(sg_child(payload, 0).at("children").items()[0].at("properties").at("tint").as_string() ==
-        "#cc3333");
+  const sf::Json& tint_wrap = sg_child(payload, 0).at("children").items()[0];
+  CHECK(tint_wrap.at("type").as_string() == "tint");
+  CHECK(tint_wrap.at("properties").at("color").as_string() == "#cc3333");
+  CHECK(tint_wrap.at("children").items()[0].at("type").as_string() == "rendermodel");
+  CHECK(!tint_wrap.at("children").items()[0].at("properties").has("tint"));
+  CHECK(!tint_wrap.at("children").items()[0].at("properties").has("color"));
   CHECK(sg.list_models().items()[0].at("grabbed_by").is_null());
   sg.clear_3d_models();
 
@@ -1056,6 +1074,7 @@ static sf::ControllerSample resting_hand(const char* role, sf::Vec3 pos) {
   c.pose.orientation = sf::mat_to_quat(c.pose.matrix);
   c.origin = pos;
   c.direction = {0.f, 0.f, -1.f};
+  c.tracking_result = sf::kTrackingResultRunningOk;
   c.trigger = false;
   c.trigger_value = 0.f;
   return c;
@@ -1073,6 +1092,7 @@ static sf::ControllerSample aiming_hand(const char* role, sf::Vec3 origin, sf::V
   c.pose.orientation = sf::mat_to_quat(c.pose.matrix);
   c.origin = origin;
   c.direction = dir;
+  c.tracking_result = sf::kTrackingResultRunningOk;
   c.trigger = trigger >= 0.5f;
   c.trigger_value = trigger;
   return c;
@@ -1468,6 +1488,58 @@ static void test_physics_floor_surface_impulse_sleep() {
   CHECK(pulse.at("fired").as_bool());
   CHECK(sf::mock_haptic_count(backend.get()) >= 1);
   CHECK(sf::mock_haptic_duration_us(backend.get()) == 2500);
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
+static void test_physics_respawn_wakes_sleeping_body() {
+  const std::string cfg = std::string("/tmp/sf-mcp-native-phys-wake-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::ControllerSample idle_l = resting_hand("left", {-0.8f, 1.4f, 0.4f});
+  sf::ControllerSample idle_r = resting_hand("right", {0.8f, 1.4f, 0.4f});
+  CHECK(sf::mock_set_controllers(backend.get(), {idle_l, idle_r}));
+  sf::Json spawn = sf::Json::object();
+  spawn.set("source", sf::Json("unit_cube"));
+  spawn.set("x", sf::Json(0.0));
+  spawn.set("y", sf::Json(0.1));
+  spawn.set("z", sf::Json(0.0));
+  spawn.set("scale", sf::Json(0.2));
+  spawn.set("physics", sf::Json(true));
+  spawn.set("id", sf::Json("wake-cube"));
+  CHECK(scene.spawn_3d_model(spawn).at("ok").as_bool());
+  bool forced = false;
+  for (auto& model : scene.scenegraph().mutable_models()) {
+    if (model.id != "wake-cube") continue;
+    model.sleeping = true;
+    model.velocity = {};
+    forced = true;
+  }
+  CHECK(forced);
+
+  sf::Json respawn = sf::Json::object();
+  respawn.set("source", sf::Json("unit_cube"));
+  respawn.set("id", sf::Json("wake-cube"));
+  respawn.set("x", sf::Json(0.0));
+  respawn.set("y", sf::Json(1.4));
+  respawn.set("z", sf::Json(0.0));
+  respawn.set("physics", sf::Json(true));
+  CHECK(scene.spawn_3d_model(respawn).at("ok").as_bool());
+  sf::Json listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("sleeping").as_bool() == false);
+  const double y0 = listed.at("models").items()[0].at("y").as_number();
+  CHECK(std::fabs(y0 - 1.4) < 0.05);
+
+  const float dt = 1.f / 60.f;
+  for (int i = 0; i < 12; ++i) scene.tick(dt);
+  listed = scene.list_3d_models();
+  CHECK(listed.at("models").items()[0].at("sleeping").as_bool() == false);
+  CHECK(listed.at("models").items()[0].at("y").as_number() < y0 - 0.01);
+
   backend->shutdown();
   std::error_code ec;
   std::filesystem::remove_all(cfg, ec);
@@ -2599,6 +2671,38 @@ static void test_bubble_never_shows_without_cursor() {
 }
 
 
+static void test_controller_tracking_diagnostics() {
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::Json state = scene.spatial_state();
+  CHECK(state.at("dashboard_visible").as_bool() == false);
+  CHECK(state.at("controllers").at("left").at("tracking_result").as_int() ==
+        sf::kTrackingResultRunningOk);
+  CHECK(state.at("controllers").at("left").at("tracking_result_name").as_string() == "Running_OK");
+
+  CHECK(sf::mock_set_dashboard_visible(backend.get(), true));
+  sf::ControllerSample left = resting_hand("left", {-0.1f, 1.4f, -0.2f});
+  left.pose.valid = false;
+  left.tracking_result = sf::kTrackingResultRunningOutOfRange;
+  sf::ControllerSample right = resting_hand("right", {0.3f, 1.5f, -0.2f});
+  CHECK(sf::mock_set_controllers(backend.get(), {left, right}));
+  state = scene.spatial_state();
+  CHECK(state.at("dashboard_visible").as_bool());
+  CHECK(state.at("controllers").at("left").at("valid").as_bool() == false);
+  CHECK(state.at("controllers").at("left").at("tracking_result").as_int() ==
+        sf::kTrackingResultRunningOutOfRange);
+  CHECK(state.at("controllers").at("left").at("tracking_result_name").as_string() ==
+        "Running_OutOfRange");
+  CHECK(state.at("controllers").at("left").at("aim_point").is_null());
+  CHECK(state.at("controllers").at("right").at("valid").as_bool());
+  CHECK(state.at("controllers").at("right").at("tracking_result").as_int() ==
+        sf::kTrackingResultRunningOk);
+  CHECK(state.at("controllers").at("right").at("tracking_result_name").as_string() == "Running_OK");
+  backend->shutdown();
+}
+
 static void test_ei_dry_run() {
   sf::EiRequest req;
   req.action = "click";
@@ -2700,7 +2804,7 @@ static void test_hmd_welding() {
   CHECK(std::fabs(def_m->at("z").as_number() - sf::kDefaultHmdHudOffset.z) < 1e-5);
   CHECK(std::fabs(def_m->at("y").as_number() - sf::kDefaultHmdHudOffset.y) < 1e-5);
 
-  // elasticheadtransform wrap for hmd_lazy (compositor schema).
+  // Default hmd_lazy: daemon-driven fallback under parent-origin Standing.
   sg.clear_3d_models();
   sf::Json lazy_sp = sf::Json::object();
   lazy_sp.set("source", sf::Json("unit_cube"));
@@ -2711,20 +2815,12 @@ static void test_hmd_welding() {
   lazy_sp.set("z", sf::Json(-0.55));
   CHECK(sg.spawn_3d_model(lazy_sp).at("ok").as_bool());
   payload = sf::Json::parse(sg.last_payload(), &err);
-  const sf::Json* elastic = find_sg_node(payload.at("scene_graph"), "elasticheadtransform");
-  CHECK(elastic != nullptr);
-  CHECK(elastic->at("properties").at("parent-path").as_string() == "/user/head");
-  CHECK(elastic->at("properties").at("lock-to-horizon").as_bool());
-  CHECK(std::fabs(elastic->at("properties").at("start-angle").as_number() - 30.0) < 1e-4);
-  CHECK(std::fabs(elastic->at("properties").at("stop-angle").as_number() - 10.0) < 1e-4);
-  CHECK(!elastic->at("properties").has("parent-origin"));
-  const sf::Json* nested_xf = find_sg_node(*elastic, "transform");
-  CHECK(nested_xf != nullptr);
-  CHECK(!nested_xf->at("properties").has("parent-path"));
-  CHECK(!nested_xf->at("properties").has("parent-origin"));
+  CHECK(find_sg_node(payload.at("scene_graph"), "elasticheadtransform") == nullptr);
+  const sf::Json& lazy_xf = payload.at("scene_graph").at("children").items()[0];
+  CHECK(lazy_xf.at("type").as_string() == "transform");
+  CHECK(lazy_xf.at("properties").at("parent-origin").as_string() == "Standing");
+  CHECK(!lazy_xf.at("properties").has("parent-path"));
 
-  // Toggle: yaw-only daemon fallback publishes Standing world pose.
-  setenv("SF_ELASTIC_HEAD_TRANSFORM", "0", 1);
   auto backend = sf::make_mock_backend();
   CHECK(backend->init(&err));
   sf::Scene scene(backend.get());
@@ -2745,6 +2841,27 @@ static void test_hmd_welding() {
   // Identity HMD at (0,1.6,0) * offset (0,-0.12,-0.55) => (0, 1.48, -0.55)
   CHECK(std::fabs(fb_xf.at("properties").at("translation").items()[1].as_number() - 1.48) < 0.02);
   CHECK(std::fabs(fb_xf.at("properties").at("translation").items()[2].as_number() + 0.55) < 0.02);
+
+  // Opt-in compositor elasticheadtransform (SteamVR rotation-* property names).
+  setenv("SF_ELASTIC_HEAD_TRANSFORM", "1", 1);
+  sg.clear_3d_models();
+  CHECK(sg.spawn_3d_model(lazy_sp).at("ok").as_bool());
+  payload = sf::Json::parse(sg.last_payload(), &err);
+  const sf::Json* elastic = find_sg_node(payload.at("scene_graph"), "elasticheadtransform");
+  CHECK(elastic != nullptr);
+  CHECK(elastic->at("properties").at("parent-path").as_string() == "/user/head");
+  CHECK(elastic->at("properties").at("lock-to-horizon").as_bool());
+  CHECK(std::fabs(elastic->at("properties").at("rotation-start-angle-threshold").as_number() - 30.0) <
+        1e-4);
+  CHECK(std::fabs(elastic->at("properties").at("rotation-stop-angle-threshold").as_number() - 10.0) <
+        1e-4);
+  CHECK(!elastic->at("properties").has("start-angle"));
+  CHECK(!elastic->at("properties").has("stop-angle"));
+  CHECK(!elastic->at("properties").has("parent-origin"));
+  const sf::Json* nested_xf = find_sg_node(*elastic, "transform");
+  CHECK(nested_xf != nullptr);
+  CHECK(!nested_xf->at("properties").has("parent-path"));
+  CHECK(!nested_xf->at("properties").has("parent-origin"));
   unsetenv("SF_ELASTIC_HEAD_TRANSFORM");
 
   // Scene-level physics rejection and set_object_physics.
@@ -2899,8 +3016,10 @@ int main() {
   test_passive_surfaces_session_only_and_capped();
   test_corner_handle_resize();
   test_physics_floor_surface_impulse_sleep();
+  test_physics_respawn_wakes_sleeping_body();
   test_physics_poke_and_grab();
   test_obj_aabb_pivot_and_surface_spawn();
+  test_controller_tracking_diagnostics();
   std::error_code ec;
   std::filesystem::remove_all(cfg, ec);
   if (g_fails) {

@@ -480,6 +480,17 @@ def _controller_connected(sample: dict[str, Any] | None) -> bool:
     return bool(sample.get("connected") and sample.get("valid"))
 
 
+def _controller_pose_valid(sample: dict[str, Any] | None) -> bool:
+    if not isinstance(sample, dict):
+        return False
+    pose = sample.get("pose") if isinstance(sample.get("pose"), dict) else None
+    pose_valid = True
+    if isinstance(pose, dict) and "valid" in pose:
+        pose_valid = bool(pose.get("valid"))
+    top_valid = bool(sample.get("valid", pose_valid))
+    return top_valid and pose_valid
+
+
 def _pick_controller(state: dict[str, Any], controller: str) -> dict[str, Any] | None:
     hands = state.get("controllers") or {}
     role = str(controller or "auto").lower()
@@ -712,9 +723,12 @@ async def capture_fov(
     pointed_overlay = None
     laser_2d = None
     origin_2d = None
+    controller_pose_valid = _controller_pose_valid(sample) if sample else None
+    if sample and controller_pose_valid is False:
+        notes.append("controller pose invalid")
     crop_uv = cropped_16_9_for_source(source)
     screenshot_fov = uses_screenshot_fov(source, projection if isinstance(projection, dict) else None)
-    if sample:
+    if sample and controller_pose_valid:
         target, pointed_overlay, origin = _laser_target(sample, default_ray_distance_m)
         if target:
             laser_2d = project_world_point_to_fov(
@@ -789,6 +803,7 @@ async def capture_fov(
         "visible": bool(captured.get("visible", source != "headset_view")),
         "non_blank": True,
         "controller": None if not sample else sample.get("role"),
+        "controller_pose_valid": controller_pose_valid,
     }
     payload.update(_fire_capture_cues(payload["controller"], shutter_sound))
     if crop_path:

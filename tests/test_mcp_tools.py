@@ -90,11 +90,14 @@ def test_spatial_and_cursor_tools(mock_client: DaemonClient) -> None:
 
 def test_spatial_state_controller_laser_hits(mock_client: DaemonClient) -> None:
     state = tools.get_spatial_state()
+    assert state["dashboard_visible"] is False
     controllers = state["controllers"]
     left = controllers["left"]
     right = controllers["right"]
     assert left["connected"] is True
     assert left["valid"] is True
+    assert left["tracking_result"] == 200
+    assert left["tracking_result_name"] == "Running_OK"
     assert left["direction"]["z"] == -1.0
     assert left["hit"]["overlay_key"] == "valve.steam.gamepadui.main"
     assert left["hit"]["point"]["z"] == -1.2

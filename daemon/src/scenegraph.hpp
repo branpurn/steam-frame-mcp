@@ -72,6 +72,7 @@ struct Model3D {
   bool world_pose_valid = false;
   LazyHeadState lazy;
   int elastic_sgid = 0;
+  int tint_sgid = 0;
   std::string color;
   bool solid = false;
   float opacity = 1.f;
@@ -213,6 +214,8 @@ class SceneGraphManager {
   bool model_uses_elastic(const Model3D& model) const;
   bool model_uses_parent_path(const Model3D& model) const;
   void ensure_elastic_sgid(Model3D* model);
+  void ensure_tint_sgid(Model3D* model);
+  Json visual_node(const Model3D& model) const;
   bool ensure_ready(std::string* error);
   bool publish(std::string* error);
   void retire_model_sgids(const Model3D& model);

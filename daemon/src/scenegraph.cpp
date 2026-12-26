@@ -78,8 +78,10 @@ bool parse_model_anchor(const std::string& raw, std::string* out, std::string* e
 }
 
 bool elastic_head_transform_enabled() {
+  // Compositor elasticheadtransform is opt-in. Default is the daemon's own
+  // yaw-only lazy pose published under parent-origin Standing.
   const char* env = std::getenv("SF_ELASTIC_HEAD_TRANSFORM");
-  if (!env || !*env) return true;
+  if (!env || !*env) return false;
   if (env[0] == '0' && env[1] == '\0') return false;
   if (env[0] == 'f' || env[0] == 'F' || env[0] == 'n' || env[0] == 'N') return false;
   return true;
@@ -349,13 +351,24 @@ Json SceneGraphManager::rendermodel_node(const Model3D& model) const {
   props.set("solid", Json(model.solid));
   props.set("opacity", jnum(model.opacity));
   props.set("wireframe", Json(model.wireframe));
-  if (!model.color.empty()) {
-    props.set("color", Json(model.color));
-    props.set("tint", Json(model.color));
-  }
   Json node = Json::object();
   node.set("type", Json("rendermodel"));
   node.set("properties", std::move(props));
+  return node;
+}
+
+Json SceneGraphManager::visual_node(const Model3D& model) const {
+  Json rm = rendermodel_node(model);
+  if (model.color.empty()) return rm;
+  Json props = Json::object();
+  props.set("sgid", Json(model.tint_sgid));
+  props.set("color", Json(model.color));
+  Json children = Json::array();
+  children.push(std::move(rm));
+  Json node = Json::object();
+  node.set("type", Json("tint"));
+  node.set("properties", std::move(props));
+  node.set("children", std::move(children));
   return node;
 }
 
@@ -380,6 +393,16 @@ void SceneGraphManager::ensure_elastic_sgid(Model3D* model) {
   }
 }
 
+void SceneGraphManager::ensure_tint_sgid(Model3D* model) {
+  if (!model) return;
+  if (!model->color.empty()) {
+    if (model->tint_sgid == 0) model->tint_sgid = next_sgid_++;
+  } else if (model->tint_sgid != 0) {
+    pending_retired_.push_back(model->tint_sgid);
+    model->tint_sgid = 0;
+  }
+}
+
 Json SceneGraphManager::transform_node(const Model3D& model) const {
   const bool parent_path = model_uses_parent_path(model);
   const bool elastic = model_uses_elastic(model);
@@ -399,7 +422,7 @@ Json SceneGraphManager::transform_node(const Model3D& model) const {
     props.set("parent-origin", Json("Standing"));
   }
   Json children = Json::array();
-  children.push(rendermodel_node(model));
+  children.push(visual_node(model));
   Json node = Json::object();
   node.set("type", Json("transform"));
   node.set("properties", std::move(props));
@@ -410,8 +433,8 @@ Json SceneGraphManager::transform_node(const Model3D& model) const {
   eprops.set("sgid", Json(model.elastic_sgid ? model.elastic_sgid : model.transform_sgid));
   eprops.set("parent-path", Json(kParentPathHead));
   eprops.set("lock-to-horizon", Json(true));
-  eprops.set("start-angle", jnum(kElasticStartAngleDeg));
-  eprops.set("stop-angle", jnum(kElasticStopAngleDeg));
+  eprops.set("rotation-start-angle-threshold", jnum(kElasticStartAngleDeg));
+  eprops.set("rotation-stop-angle-threshold", jnum(kElasticStopAngleDeg));
   Json echildren = Json::array();
   echildren.push(std::move(node));
   Json elastic_node = Json::object();
@@ -483,7 +506,10 @@ bool SceneGraphManager::ensure_ready(std::string* error) {
 
 bool SceneGraphManager::publish(std::string* error) {
   if (!ensure_ready(error)) return false;
-  for (auto& model : models_) ensure_elastic_sgid(&model);
+  for (auto& model : models_) {
+    ensure_elastic_sgid(&model);
+    ensure_tint_sgid(&model);
+  }
   last_retired_ = pending_retired_;
   Json payload = build_payload(pending_retired_);
   last_payload_ = payload.dump();
@@ -504,6 +530,7 @@ bool SceneGraphManager::publish(std::string* error) {
 void SceneGraphManager::retire_model_sgids(const Model3D& model) {
   if (model.elastic_sgid) pending_retired_.push_back(model.elastic_sgid);
   if (model.transform_sgid) pending_retired_.push_back(model.transform_sgid);
+  if (model.tint_sgid) pending_retired_.push_back(model.tint_sgid);
   if (model.rendermodel_sgid) pending_retired_.push_back(model.rendermodel_sgid);
 }
 
@@ -672,6 +699,14 @@ Json SceneGraphManager::spawn_3d_model(const ModelSpawnSpec& spec) {
   } else if (!existing) {
     model.velocity = spec.velocity;
   }
+  if (existing) {
+    const bool position_changed = length(model.position - existing->position) > 1e-5f;
+    const bool physics_newly_enabled = model.physics && !existing->physics;
+    if (position_changed || physics_newly_enabled) {
+      model.sleeping = false;
+      if (!spec.has_velocity) model.velocity = {};
+    }
+  }
   if (model.source.empty()) {
     r.set("ok", Json(false));
     r.set("error", Json("source is required"));
@@ -691,9 +726,11 @@ Json SceneGraphManager::spawn_3d_model(const ModelSpawnSpec& spec) {
   if (existing) {
     *existing = model;
     ensure_elastic_sgid(existing);
+    ensure_tint_sgid(existing);
   } else {
     models_.push_back(model);
     ensure_elastic_sgid(&models_.back());
+    ensure_tint_sgid(&models_.back());
   }
 
   std::string err;
