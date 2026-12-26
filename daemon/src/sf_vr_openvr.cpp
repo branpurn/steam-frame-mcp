@@ -137,10 +137,10 @@ const char* notification_error_name(vr::EVRNotificationError err) {
       return "InvalidOverlayHandle";
     case vr::VRNotificationError_SystemWithUserValueAlreadyExists:
       return "SystemWithUserValueAlreadyExists";
-    case vr::VRNotificationError_ServiceUnavailable:
-      return "ServiceUnavailable";
     default:
-      return "Unknown";
+      // ServiceUnavailable (104) only exists in newer OpenVR headers; the
+      // SteamVR runtime headers installed on the Frame predate it.
+      return static_cast<int>(err) == 104 ? "ServiceUnavailable" : "Unknown";
   }
 }
 

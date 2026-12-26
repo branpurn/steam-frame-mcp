@@ -3208,7 +3208,7 @@ static void test_overlay_ascii_marquee_and_bubbles() {
   CHECK(back < 99.f);
   CHECK(back >= 0.f);
 
-  const std::string long_status = "Inspecting soccer ball";
+  const std::string long_status = "Inspecting the soccer ball closely";
   auto layout0 = sf::cursor_pill_layout(320, long_status);
   CHECK(layout0.marquee);
   CHECK(layout0.overflow_px > 0);
