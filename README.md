@@ -15,7 +15,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 40 tools)
+  steam-frame-mcp (Python FastMCP, 41 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
@@ -67,12 +67,13 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ---
 
-## Tool Reference (40 MCP Tools)
+## Tool Reference (41 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
 | --- | --- |
 | `health_check` | Check daemon Unix socket, SteamVR, Gamescope `PerAppId`, `gamescope-0-ei`, and `DISPLAY=:0`. |
+| `get_battery_status` | Read headset (and any peripheral) battery status from Linux `/sys/class/power_supply` — percent, charging, voltage/current/power, and estimated minutes remaining or to full. Pure sysfs, no polling. |
 | `get_spatial_state` | Return HMD pose, left/right controller laser rays & overlay hits, Chaperone bounds, overlays, surfaces, and Gamescope windows. |
 
 ### Windows & Floating Apps
