@@ -62,6 +62,7 @@ class MockBackend : public VrBackend {
         left.role = "left";
         left.connected = true;
         left.pose = make_pose({-0.1f, 1.4f, -0.2f});
+        left.tracking_result = kTrackingResultRunningOk;
         left.origin = left.pose.position;
         left.direction = controller_forward(left.pose.matrix);
         left.trigger = true;
@@ -70,6 +71,7 @@ class MockBackend : public VrBackend {
         right.role = "right";
         right.connected = true;
         right.pose = make_pose({0.6f, 0.85f, -0.7f});
+        right.tracking_result = kTrackingResultRunningOk;
         right.origin = right.pose.position;
         right.direction = controller_forward(right.pose.matrix);
         right.trigger = false;
@@ -83,6 +85,16 @@ class MockBackend : public VrBackend {
   void shutdown() override { ready_ = false; }
   bool ready() const override { return ready_; }
   const char* name() const override { return "mock"; }
+
+  bool dashboard_visible() override {
+    std::lock_guard<std::mutex> lock(mu_);
+    return dashboard_visible_;
+  }
+
+  void set_dashboard_visible(bool visible) {
+    std::lock_guard<std::mutex> lock(mu_);
+    dashboard_visible_ = visible;
+  }
 
   PoseSample hmd_pose() override {
     std::lock_guard<std::mutex> lock(mu_);
@@ -155,6 +167,7 @@ class MockBackend : public VrBackend {
     left.role = "left";
     left.connected = true;
     left.pose = make_pose({-0.1f, 1.4f, -0.2f});
+    left.tracking_result = kTrackingResultRunningOk;
     left.origin = left.pose.position;
     left.direction = controller_forward(left.pose.matrix);
     left.trigger = true;
@@ -169,6 +182,7 @@ class MockBackend : public VrBackend {
     const Vec3 right_origin{0.3f, 1.5f, -0.2f};
     const Vec3 right_aim{1.f, 0.f, 0.f};
     right.pose = make_aim_pose(right_origin, right_aim);
+    right.tracking_result = kTrackingResultRunningOk;
     right.origin = right.pose.position;
     right.direction = controller_forward(right.pose.matrix);
     if (compute_overlay_hits) {
@@ -455,6 +469,7 @@ class MockBackend : public VrBackend {
   };
 
   bool ready_ = false;
+  bool dashboard_visible_ = false;
   mutable std::mutex mu_;
   std::map<std::string, Overlay> overlays_;
   bool playspace_reset_ = false;
@@ -484,6 +499,13 @@ bool mock_set_hmd(VrBackend* backend, const PoseSample& pose) {
   auto* mock = dynamic_cast<MockBackend*>(backend);
   if (!mock) return false;
   mock->set_hmd(pose);
+  return true;
+}
+
+bool mock_set_dashboard_visible(VrBackend* backend, bool visible) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  if (!mock) return false;
+  mock->set_dashboard_visible(visible);
   return true;
 }
 

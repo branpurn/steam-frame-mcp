@@ -283,6 +283,8 @@ _DISCONNECTED_CONTROLLER = {
     "role": "",
     "connected": False,
     "valid": False,
+    "tracking_result": 1,
+    "tracking_result_name": "Uninitialized",
     "origin": None,
     "direction": None,
     "hit": None,
@@ -334,6 +336,14 @@ def _controller_entry(raw: dict | None, role: str) -> dict:
     entry["connected"] = bool(raw.get("connected", False))
     pose = raw.get("pose") if isinstance(raw.get("pose"), dict) else {}
     entry["valid"] = bool(raw.get("valid", pose.get("valid", False)))
+    if "tracking_result" in raw:
+        entry["tracking_result"] = int(raw.get("tracking_result") or 0)
+    else:
+        entry["tracking_result"] = 200 if entry["valid"] else 1
+    if "tracking_result_name" in raw:
+        entry["tracking_result_name"] = str(raw.get("tracking_result_name") or "Unknown")
+    else:
+        entry["tracking_result_name"] = "Running_OK" if entry["valid"] else "Uninitialized"
     if "origin" not in entry:
         pos = pose.get("position") if isinstance(pose, dict) else None
         entry["origin"] = pos
