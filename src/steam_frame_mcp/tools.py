@@ -88,7 +88,9 @@ from steam_frame_mcp.window_follow import (
     normalize_follow,
     resolve_head_offset,
 )
+from steam_frame_mcp.windows import DOCK_DASHBOARD, normalize_dock_location
 from steam_frame_mcp.windows import close_window as close_window_impl
+from steam_frame_mcp.windows import dock_overlay as dock_overlay_impl
 from steam_frame_mcp.windows import launch_floating_app as launch_floating_app_impl
 from steam_frame_mcp.windows import list_windows as list_windows_impl
 
@@ -308,6 +310,23 @@ def _attach_status(
     if bubble:
         result["bubbles"] = bubble.get("bubbles")
         result["active_count"] = bubble.get("active_count")
+    return result
+
+
+_STILL_DOCKED_HINT = (
+    "window is still docked; float it first with dock_window(..., location=\"world\")"
+)
+
+
+def _hint_if_still_docked(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep 'floating component not found' and hint that the window can be floated."""
+    blobs = (
+        str(result.get("error") or ""),
+        str(result.get("hint") or ""),
+        str(result.get("detach_warning") or ""),
+    )
+    if any("floating component not found" in blob.lower() for blob in blobs):
+        result.setdefault("hint", _STILL_DOCKED_HINT)
     return result
 
 
@@ -534,7 +553,7 @@ def move_floating_window(
                 )
                 if avatar:
                     attached["cursor"] = avatar
-            return _attach_status(attached, status_text, bubble)
+            return _attach_status(_hint_if_still_docked(attached), status_text, bubble)
     has_placement = bool(
         position
         or (x is not None and y is not None and z is not None)
@@ -601,7 +620,63 @@ def move_floating_window(
         )
         if avatar:
             moved["cursor"] = avatar
-    return _attach_status(moved, status_text, bubble)
+    return _attach_status(_hint_if_still_docked(moved), status_text, bubble)
+
+
+def dock_window(
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+    location: str = "world",
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Dock or undock an already-open Gamescope window via vrcmd --dock-overlay."""
+    try:
+        loc = normalize_dock_location(location)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    default_status = "Docking window" if loc == DOCK_DASHBOARD else "Floating window"
+    status_text, bubble = _emit_status_bubble(status, default_status)
+
+    key = ident_text(overlay_key) or None
+    match = None
+    if key:
+        match = _window_match(key)
+    elif window_id is not None:
+        match = _window_match(str(window_id))
+    else:
+        return _attach_status(
+            {"ok": False, "error": "overlay_key or window_id is required"},
+            status_text,
+            bubble,
+        )
+
+    resolved_key = str((match or {}).get("overlay_key") or key or "")
+    resolved_wid = (match or {}).get("window_id")
+    if not isinstance(resolved_wid, int):
+        resolved_wid = window_id if isinstance(window_id, int) else None
+    if not resolved_key:
+        missing: dict[str, Any] = {"ok": False, "error": "window not found"}
+        if resolved_wid is not None:
+            missing["window_id"] = resolved_wid
+        return _attach_status(missing, status_text, bubble)
+
+    docked = dock_overlay_impl(resolved_key, loc, allow_dashboard=True)
+    out: dict[str, Any] = {
+        "ok": bool(docked.get("ok")),
+        "overlay_key": resolved_key,
+        "window_id": resolved_wid,
+        "dock_location": loc,
+        "docked": bool(docked.get("docked")),
+    }
+    if docked.get("error"):
+        out["error"] = docked["error"]
+    if is_window_frozen(resolved_key, resolved_wid):
+        out["frozen"] = True
+        if loc == DOCK_DASHBOARD:
+            out["notes"] = [
+                "window freeze flag left in place; unfreeze before moving after re-float"
+            ]
+    return _attach_status(out, status_text, bubble)
 
 
 def control_dashboard(action: str = "open", recenter: bool = True) -> dict[str, Any]:
@@ -1768,7 +1843,7 @@ def _freeze_window(overlay_key: str, window_id: int | None, frozen: bool) -> dic
     result["sParentDevice"] = extra.get("sParentDevice", "") if frozen else result.get(
         "sParentDevice", ""
     )
-    return result
+    return _hint_if_still_docked(result)
 
 
 def _freeze_snapshot(snapshot_id: str, frozen: bool) -> dict[str, Any]:
@@ -1956,7 +2031,7 @@ def freeze(
         overlay_key=overlay_key,
         window_id=window_id,
     )
-    return _attach_status(result, status_text, bubble)
+    return _attach_status(_hint_if_still_docked(result), status_text, bubble)
 
 
 def unfreeze(

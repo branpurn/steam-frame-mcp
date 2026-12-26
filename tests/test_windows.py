@@ -8,6 +8,7 @@ from steam_frame_mcp.windows import (
     dock_overlay,
     launch_floating_app,
     list_windows,
+    normalize_dock_location,
     parse_flatpak_apps,
     resolve_flatpak_app_id,
     resolve_launch_command,
@@ -75,6 +76,38 @@ def test_dock_overlay_dashboard_is_noop() -> None:
     assert result["ok"] is True
     assert result["docked"] is False
     assert result.get("skipped") is True
+
+
+def test_dock_overlay_dashboard_allow_invokes_vrcmd(monkeypatch) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(args, timeout_s=5.0, env=None, input_bytes=None):
+        seen.append(list(args))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(windows, "vrcmd_path", lambda: "/opt/steamvr/bin/linuxarm64/vrcmd")
+    monkeypatch.setattr(windows, "run_cmd", fake_run)
+    result = dock_overlay(
+        "gamescope.gamescope-0.window.4242", "dashboard", allow_dashboard=True
+    )
+    assert result["ok"] is True
+    assert result["docked"] is False
+    assert "skipped" not in result
+    assert seen[0][-3:] == ["--dock-overlay", "dashboard", "gamescope.gamescope-0.window.4242"]
+
+
+def test_normalize_dock_location_aliases() -> None:
+    assert normalize_dock_location("undock") == "world"
+    assert normalize_dock_location("float") == "world"
+    assert normalize_dock_location("dock") == "dashboard"
+    assert normalize_dock_location("lefthand") == "lefthand"
+    try:
+        normalize_dock_location("pocket")
+    except ValueError as exc:
+        assert "world" in str(exc)
+        assert "dashboard" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
 
 
 def test_launch_docks_only_new_window_overlay(monkeypatch) -> None:
