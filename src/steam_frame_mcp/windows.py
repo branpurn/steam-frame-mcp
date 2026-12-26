@@ -38,6 +38,19 @@ DOCK_LEFT = "lefthand"
 DOCK_RIGHT = "righthand"
 DOCK_DASHBOARD = "dashboard"
 DOCK_LOCATIONS = (DOCK_WORLD, DOCK_LEFT, DOCK_RIGHT, DOCK_DASHBOARD)
+DOCK_ALIASES = {
+    "undock": DOCK_WORLD,
+    "float": DOCK_WORLD,
+    "world": DOCK_WORLD,
+    "lefthand": DOCK_LEFT,
+    "left_hand": DOCK_LEFT,
+    "left": DOCK_LEFT,
+    "righthand": DOCK_RIGHT,
+    "right_hand": DOCK_RIGHT,
+    "right": DOCK_RIGHT,
+    "dock": DOCK_DASHBOARD,
+    "dashboard": DOCK_DASHBOARD,
+}
 
 
 @dataclass
@@ -216,6 +229,7 @@ def resolve_launch_command(command: Sequence[str], listing: str | None = None) -
 
 def normalize_dock_location(location: str | None) -> str:
     value = (location or DOCK_WORLD).strip().lower()
+    value = DOCK_ALIASES.get(value, value)
     if value not in DOCK_LOCATIONS:
         raise ValueError(
             f"dock_location must be one of {', '.join(DOCK_LOCATIONS)}"
@@ -223,10 +237,20 @@ def normalize_dock_location(location: str | None) -> str:
     return value
 
 
-def dock_overlay(overlay_key: str, location: str = DOCK_WORLD) -> dict[str, Any]:
-    """Float a Gamescope overlay out of the dashboard tab bar via vrcmd --dock-overlay."""
+def dock_overlay(
+    overlay_key: str,
+    location: str = DOCK_WORLD,
+    *,
+    allow_dashboard: bool = False,
+) -> dict[str, Any]:
+    """Float or re-dock a Gamescope overlay via vrcmd --dock-overlay.
+
+    Dashboard is a no-op by default so launch_floating_app can leave a newly
+    spawned window on the dashboard tab. Pass allow_dashboard=True to invoke
+    ``vrcmd --dock-overlay dashboard <overlay_key>`` (re-dock an existing window).
+    """
     loc = normalize_dock_location(location)
-    if loc == DOCK_DASHBOARD:
+    if loc == DOCK_DASHBOARD and not allow_dashboard:
         return {"ok": True, "docked": False, "dock_location": loc, "skipped": True}
     if not is_gamescope_window_overlay(overlay_key):
         return {
@@ -250,7 +274,7 @@ def dock_overlay(overlay_key: str, location: str = DOCK_WORLD) -> dict[str, Any]
             "dock_location": loc,
             "error": (proc.stderr or proc.stdout).strip() or "vrcmd --dock-overlay failed",
         }
-    return {"ok": True, "docked": True, "dock_location": loc}
+    return {"ok": True, "docked": loc != DOCK_DASHBOARD, "dock_location": loc}
 
 
 def _new_window_overlay_keys(current_keys: Sequence[str], before_keys: set[str]) -> list[str]:

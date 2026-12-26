@@ -139,6 +139,27 @@ def move_floating_window(
 
 
 @mcp.tool
+def dock_window(
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+    location: str = "world",
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Dock or undock an already-open Gamescope window via vrcmd --dock-overlay.
+
+    location is world (float/undock), lefthand, righthand, or dashboard (re-dock).
+    Aliases: undock/float -> world, dock -> dashboard. Resolve by overlay_key or
+    window_id. Optional status piggybacks a cursor thought bubble.
+    """
+    return tools.dock_window(
+        overlay_key=overlay_key,
+        window_id=window_id,
+        location=location,
+        status=status,
+    )
+
+
+@mcp.tool
 def control_dashboard(
     action: Literal["open", "close", "toggle", "recenter", "status"] = "open",
     recenter: bool = True,
