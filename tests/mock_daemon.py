@@ -281,7 +281,7 @@ class MockDaemon:
                     "status": status,
                 }
             )
-            label = "Grok · " + status if status else "Grok"
+            label = "Grok - " + status if status else "Grok"
             thought = str(params.get("thought") or "")
             if thought:
                 ttl = params.get("thought_ttl_s")

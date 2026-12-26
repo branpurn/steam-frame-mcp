@@ -48,7 +48,7 @@ def launch_floating_app(
     command: list[str] | str,
     timeout_s: float = 8.0,
     dock_location: str = "world",
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
     position: Literal["right", "left", "above", "below"] | None = None,
     x: float | None = None,
     y: float | None = None,
@@ -107,6 +107,7 @@ def move_floating_window(
     offset_x: float | None = None,
     offset_y: float | None = None,
     offset_z: float | None = None,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     """Move an already-floating Gamescope window in standing space via dashboard CDP.
 
@@ -132,6 +133,7 @@ def move_floating_window(
         offset_x=offset_x,
         offset_y=offset_y,
         offset_z=offset_z,
+        move_cursor=move_cursor,
     )
 
 
@@ -153,7 +155,7 @@ def control_dashboard(
 
 @mcp.tool
 def close_window(
-    pid: int | None = None, window_id: int | None = None, move_cursor: bool = True
+    pid: int | None = None, window_id: int | None = None, move_cursor: bool | None = None
 ) -> dict[str, Any]:
     """Close a tracked window by PID or X11 id using WM_DELETE_WINDOW and/or SIGTERM."""
     return tools.close_window(pid=pid, window_id=window_id, move_cursor=move_cursor)
@@ -201,6 +203,7 @@ async def capture_spatial_snapshot(
     prefer_v4l2: bool = False,
     video_device: str = "/dev/video99",
     shutter_sound: bool | None = None,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     """Freeze a mixed-reality still plus shutter-time HMD pose for later 2D→3D world projection.
 
@@ -214,6 +217,7 @@ async def capture_spatial_snapshot(
         prefer_v4l2=prefer_v4l2,
         video_device=video_device,
         shutter_sound=shutter_sound,
+        move_cursor=move_cursor,
     )
 
 
@@ -288,9 +292,12 @@ def project_snapshot_region(
 def set_capture_preferences(
     shutter_sound: bool | None = None,
     shutter_haptic: bool | None = None,
+    auto_cursor: bool | None = None,
 ) -> dict[str, Any]:
-    """Persist capture shutter sound and haptic preferences (enabled by default)."""
-    return tools.set_capture_preferences(shutter_sound=shutter_sound, shutter_haptic=shutter_haptic)
+    """Persist capture shutter/haptic and auto 3D cursor preferences (enabled by default)."""
+    return tools.set_capture_preferences(
+        shutter_sound=shutter_sound, shutter_haptic=shutter_haptic, auto_cursor=auto_cursor
+    )
 
 
 @mcp.tool
@@ -306,7 +313,7 @@ def input_action(
     key: str | None = None,
     text: str | None = None,
     dry_run: bool = False,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     """Send one on-demand libei action through gamescope-0-ei, then disconnect immediately."""
     return tools.input_action(
@@ -377,7 +384,7 @@ def draw_callout(
     y: float | None = None,
     z: float | None = None,
     cursor_first: bool = True,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     """Create a 3D callout card. By default the cursor glides to the staging point first."""
     return tools.draw_callout(
@@ -400,7 +407,7 @@ def draw_3d_object(
     z: float | None = None,
     width_m: float = 0.28,
     cursor_first: bool = True,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
 ) -> dict[str, Any]:
     """Create a simple 3D object overlay (cube, sphere, pyramid, ring) in play space."""
     return tools.draw_3d_object(
@@ -429,7 +436,7 @@ def spawn_3d_model(
     wireframe: bool = False,
     model_id: str | None = None,
     auto_stage: bool = True,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
     physics: bool = False,
     mass: float = 1.0,
     restitution: float = 0.45,
@@ -542,7 +549,7 @@ def list_surfaces() -> dict[str, Any]:
 
 
 @mcp.tool
-def remove_3d_model(model_id: str, move_cursor: bool = True) -> dict[str, Any]:
+def remove_3d_model(model_id: str, move_cursor: bool | None = None) -> dict[str, Any]:
     """Remove a spawned native 3D model by id."""
     return tools.remove_3d_model(model_id, move_cursor=move_cursor)
 
@@ -550,7 +557,7 @@ def remove_3d_model(model_id: str, move_cursor: bool = True) -> dict[str, Any]:
 @mcp.tool
 def clear_drawings(
     drawing_id: str | None = None,
-    move_cursor: bool = True,
+    move_cursor: bool | None = None,
     include_models: bool = True,
 ) -> dict[str, Any]:
     """Clear one drawing by id, or all MCP drawings and native 3D models when id is omitted."""

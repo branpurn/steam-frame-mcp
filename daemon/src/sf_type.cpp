@@ -130,12 +130,13 @@ void log_ui_assets() {
 
 int type_text_width(const std::string& text, int pixel_size, bool bold) {
   type_init();
+  const std::string clean = sanitize_overlay_text(text);
 #ifdef SF_HAVE_FREETYPE
   FT_Face face = bold ? g_bold : g_regular;
   if (face && pixel_size > 0) {
     FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(pixel_size));
     int width = 0;
-    for (unsigned char ch : text) {
+    for (unsigned char ch : clean) {
       if (FT_Load_Char(face, ch, FT_LOAD_DEFAULT) != 0) continue;
       width += static_cast<int>(face->glyph->advance.x >> 6);
     }
@@ -143,7 +144,7 @@ int type_text_width(const std::string& text, int pixel_size, bool bold) {
   }
 #endif
   const int scale = std::max(1, pixel_size / 8);
-  return static_cast<int>(text.size()) * 6 * scale;
+  return static_cast<int>(clean.size()) * 6 * scale;
 }
 
 int type_line_height(int pixel_size, bool bold) {
@@ -161,13 +162,14 @@ int type_line_height(int pixel_size, bool bold) {
 void type_draw_text(Canvas& canvas, int x, int y, const std::string& text, Color color,
                     int pixel_size, bool bold) {
   type_init();
+  const std::string clean = sanitize_overlay_text(text);
 #ifdef SF_HAVE_FREETYPE
   FT_Face face = bold ? g_bold : g_regular;
   if (face && pixel_size > 0) {
     FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(pixel_size));
     const int baseline = y + static_cast<int>(face->size->metrics.ascender >> 6);
     int pen = x;
-    for (unsigned char ch : text) {
+    for (unsigned char ch : clean) {
       if (FT_Load_Char(face, ch, FT_LOAD_RENDER) != 0) continue;
       const FT_GlyphSlot glyph = face->glyph;
       const FT_Bitmap& bmp = glyph->bitmap;
@@ -187,7 +189,7 @@ void type_draw_text(Canvas& canvas, int x, int y, const std::string& text, Color
   }
 #endif
   const int scale = std::max(1, pixel_size / 8);
-  canvas.draw_text(x, y, text, color, scale);
+  canvas.draw_text(x, y, clean, color, scale);
 }
 
 }  // namespace sf

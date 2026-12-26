@@ -156,6 +156,8 @@ class Scene {
   float glide_duration_s_ = 0.45f;
   std::string cursor_status_;
   std::string rendered_status_{"\x1"};  // sentinel so the first bake always runs
+  float cursor_marquee_s_ = 0.f;
+  int rendered_marquee_px_ = -1;
   bool cursor_overlay_ready_ = false;
   float cursor_alpha_ = 1.f;
   float idle_timeout_s_ = kCursorIdleTimeoutS;

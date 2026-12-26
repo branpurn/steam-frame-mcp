@@ -18,6 +18,7 @@ def test_settings_persist_and_env_override(tmp_path: Path, monkeypatch) -> None:
     stored = settings.stored_capture_preferences()
     assert stored.shutter_sound is True
     assert stored.shutter_haptic is True
+    assert stored.auto_cursor is True
 
     tools.set_capture_preferences(shutter_sound=False, shutter_haptic=False)
     path = tmp_path / "settings.json"
@@ -38,6 +39,18 @@ def test_settings_persist_and_env_override(tmp_path: Path, monkeypatch) -> None:
     tools.set_capture_preferences(shutter_sound=True)
     assert settings.stored_capture_preferences().shutter_sound is True
     assert settings.stored_capture_preferences().shutter_haptic is False
+
+    monkeypatch.delenv("STEAM_FRAME_MCP_AUTO_CURSOR", raising=False)
+    assert settings.resolve_auto_cursor() is True
+    tools.set_capture_preferences(auto_cursor=False)
+    assert settings.stored_capture_preferences().auto_cursor is False
+    assert settings.resolve_auto_cursor() is False
+    monkeypatch.setenv("STEAM_FRAME_MCP_AUTO_CURSOR", "1")
+    assert settings.resolve_auto_cursor() is True
+    assert settings.resolve_auto_cursor(False) is False
+    monkeypatch.delenv("STEAM_FRAME_MCP_AUTO_CURSOR", raising=False)
+    tools.set_capture_preferences(auto_cursor=True)
+    assert settings.resolve_auto_cursor() is True
 
 
 def test_shutter_sound_noop_when_missing(tmp_path: Path, monkeypatch) -> None:

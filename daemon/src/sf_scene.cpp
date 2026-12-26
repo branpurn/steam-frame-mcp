@@ -362,10 +362,14 @@ Vec3 Scene::current_cursor_pos() const {
 }
 
 bool Scene::refresh_cursor_texture(std::string* error) {
-  if (rendered_status_ == cursor_status_) return true;
-  OverlayTexture tex = render_cursor_orb(320, cursor_status_);
+  const CursorPillLayout layout = cursor_pill_layout(320, cursor_status_);
+  const int offset =
+      static_cast<int>(cursor_marquee_offset_px(cursor_marquee_s_, layout.overflow_px) + 0.5f);
+  if (rendered_status_ == cursor_status_ && rendered_marquee_px_ == offset) return true;
+  OverlayTexture tex = render_cursor_orb(320, cursor_status_, cursor_marquee_s_);
   if (!backend_->set_overlay_texture(kCursorKey, tex, error)) return false;
   rendered_status_ = cursor_status_;
+  rendered_marquee_px_ = offset;
   return true;
 }
 
@@ -445,7 +449,11 @@ bool Scene::overlay_is_shown(const std::string& key) const {
 }
 
 void Scene::set_cursor_status(const std::string& status) {
-  cursor_status_ = sanitize_cursor_status(status);
+  std::string next = sanitize_cursor_status(status);
+  if (next == cursor_status_) return;
+  cursor_status_ = std::move(next);
+  cursor_marquee_s_ = 0.f;
+  rendered_marquee_px_ = -1;
 }
 
 void Scene::wake_cursor() {
@@ -471,7 +479,7 @@ void Scene::apply_cursor_idle(const std::chrono::steady_clock::time_point& now) 
   }
   const float idle = std::chrono::duration<float>(now - last_activity_).count();
   if (!cursor_status_.empty() && idle >= status_hold_s_) {
-    cursor_status_.clear();
+    set_cursor_status("");
     std::string err;
     refresh_cursor_texture(&err);
   }
@@ -480,7 +488,7 @@ void Scene::apply_cursor_idle(const std::chrono::steady_clock::time_point& now) 
   if (alpha <= 0.01f) {
     cursor_alpha_ = 0.f;
     cursor_visible_ = false;
-    cursor_status_.clear();
+    set_cursor_status("");
   }
 }
 
@@ -646,7 +654,7 @@ Json Scene::cursor_hide() {
   cursor_visible_ = false;
   gliding_ = false;
   cursor_alpha_ = 0.f;
-  cursor_status_.clear();
+  set_cursor_status("");
   OverlayPresentCache& st = overlay_present_[kCursorKey];
   std::string err;
   backend_->set_overlay_alpha(kCursorKey, 0.f, &err);
@@ -2292,6 +2300,12 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
   const PoseSample hmd = backend_->hmd_pose();
   const bool cursor_active = cursor_visible_ && cursor_alpha_ > 0.01f;
   if (cursor_overlay_ready_ && (cursor_active || overlay_is_shown(kCursorKey))) {
+    const CursorPillLayout layout = cursor_pill_layout(320, cursor_status_);
+    if (layout.marquee && cursor_active) {
+      cursor_marquee_s_ += dt;
+      std::string err;
+      refresh_cursor_texture(&err);
+    }
     apply_cursor_pose(hmd);
   }
   tick_bubbles(dt, now, hmd);

@@ -7,6 +7,7 @@
 #include "sf_png.hpp"
 #include "sf_raster.hpp"
 #include "sf_scene.hpp"
+#include "sf_type.hpp"
 #include "sf_spatial.hpp"
 #include "sf_surface.hpp"
 #include "sf_vr.hpp"
@@ -446,7 +447,7 @@ static void test_raster() {
   CHECK(label_bright);
   CHECK(sf::cursor_label() == "Grok");
   CHECK(sf::format_cursor_label("") == "Grok");
-  CHECK(sf::format_cursor_label("drawing") == "Grok · drawing");
+  CHECK(sf::format_cursor_label("drawing") == "Grok - drawing");
   CHECK(sf::sanitize_cursor_status(" launching!! ") == "launching");
   auto labeled = sf::render_cursor_orb(320, "clicking");
   CHECK(labeled.width == 320);
@@ -585,7 +586,7 @@ static void test_mock_scene() {
   CHECK(glide.at("ok").as_bool());
   CHECK(glide.at("staged").as_bool());
   CHECK(glide.at("status").as_string() == "launching");
-  CHECK(glide.at("label").as_string() == "Grok · launching");
+  CHECK(glide.at("label").as_string() == "Grok - launching");
   CHECK(std::fabs(glide.at("alpha").as_number() - 1.0) < 1e-5);
 
   sf::Json fade_params = sf::Json::object();
@@ -598,7 +599,7 @@ static void test_mock_scene() {
   fade_params.set("status", sf::Json("clicking"));
   sf::Json faded_glide = scene.cursor_glide(fade_params);
   CHECK(faded_glide.at("ok").as_bool());
-  CHECK(faded_glide.at("label").as_string() == "Grok · clicking");
+  CHECK(faded_glide.at("label").as_string() == "Grok - clicking");
   scene.tick();
   sf::Json after_idle = scene.spatial_state();
   CHECK(after_idle.at("cursor").at("visible").as_bool() == false);
@@ -2871,6 +2872,156 @@ static void test_hmd_welding() {
   backend->shutdown();
 }
 
+static bool overlay_text_like(const sf::OverlayTexture& tex, int x, int y) {
+  if (x < 0 || y < 0 || x >= tex.width || y >= tex.height) return false;
+  const size_t i = static_cast<size_t>((y * tex.width + x) * 4);
+  const uint8_t r = tex.rgba[i], g = tex.rgba[i + 1], b = tex.rgba[i + 2], a = tex.rgba[i + 3];
+  if (a < 80) return false;
+  const int lum = (static_cast<int>(r) * 3 + static_cast<int>(g) * 6 + static_cast<int>(b)) / 10;
+  if (lum < 170) return false;
+  if (b > r + 40 && b > 180) return false;
+  return true;
+}
+
+static void test_overlay_ascii_marquee_and_bubbles() {
+  CHECK(sf::sanitize_overlay_text("Grok \xC2\xB7 drawing") == "Grok - drawing");
+  CHECK(sf::sanitize_overlay_text("hello\xE2\x80\x94world") == "hello-world");
+  CHECK(sf::sanitize_overlay_text("en\xE2\x80\x93" "dash") == "en-dash");
+  CHECK(sf::sanitize_overlay_text("wait\xE2\x80\xA6") == "wait...");
+  CHECK(sf::sanitize_overlay_text("\xE2\x80\x9Cit\xE2\x80\x99s\xE2\x80\x9D") == "\"it's\"");
+  CHECK(sf::sanitize_overlay_text("\xE2\x80\xA2 \xE2\x80\xA2 \xE2\x80\xA2") == "* * *");
+  CHECK(sf::format_cursor_label("drawing").find('\xC2') == std::string::npos);
+  CHECK(sf::format_cursor_label("drawing").find('\xB7') == std::string::npos);
+  CHECK(sf::sanitize_cursor_status("Inspecting soccer ball") == "Inspecting soccer ball");
+  CHECK(sf::sanitize_cursor_status("Inspecting soccer ball").size() > 16u);
+
+  CHECK(std::fabs(sf::cursor_marquee_offset_px(0.f, 0)) < 1e-5f);
+  CHECK(std::fabs(sf::cursor_marquee_offset_px(0.f, 100)) < 1e-5f);
+  CHECK(std::fabs(sf::cursor_marquee_offset_px(sf::kCursorMarqueePauseS * 0.5f, 100)) < 1e-5f);
+  const float mid = sf::cursor_marquee_offset_px(sf::kCursorMarqueePauseS + 0.5f, 100);
+  CHECK(mid > 1.f);
+  CHECK(mid < 99.f);
+  const float travel = 100.f / sf::kCursorMarqueePxPerS;
+  const float at_end = sf::cursor_marquee_offset_px(sf::kCursorMarqueePauseS + travel, 100);
+  CHECK(std::fabs(at_end - 100.f) < 1.f);
+  const float held = sf::cursor_marquee_offset_px(sf::kCursorMarqueePauseS + travel + 0.2f, 100);
+  CHECK(std::fabs(held - 100.f) < 1.f);
+  const float back = sf::cursor_marquee_offset_px(
+      sf::kCursorMarqueePauseS + travel + sf::kCursorMarqueePauseS + 0.5f, 100);
+  CHECK(back < 99.f);
+  CHECK(back >= 0.f);
+
+  const std::string long_status = "Inspecting soccer ball";
+  auto layout0 = sf::cursor_pill_layout(320, long_status);
+  CHECK(layout0.marquee);
+  CHECK(layout0.overflow_px > 0);
+  CHECK(layout0.status == long_status);
+  auto short_layout = sf::cursor_pill_layout(320, "drawing");
+  CHECK(!short_layout.marquee);
+  CHECK(short_layout.overflow_px == 0);
+
+  auto assert_pill_clips = [&](const sf::OverlayTexture& tex, const sf::CursorPillLayout& pill) {
+    int outside = 0;
+    for (int y = pill.pill_y; y < pill.pill_y + pill.pill_h; ++y) {
+      for (int x = 0; x < tex.width; ++x) {
+        if (!overlay_text_like(tex, x, y)) continue;
+        if (x < pill.pill_x || x >= pill.pill_x + pill.pill_w) ++outside;
+      }
+    }
+    CHECK(outside == 0);
+  };
+  auto start_tex = sf::render_cursor_orb(320, long_status, 0.f);
+  assert_pill_clips(start_tex, layout0);
+  const float scroll_t = sf::kCursorMarqueePauseS + 0.8f;
+  auto mid_tex = sf::render_cursor_orb(320, long_status, scroll_t);
+  assert_pill_clips(mid_tex, layout0);
+  auto end_tex =
+      sf::render_cursor_orb(320, long_status, sf::kCursorMarqueePauseS + travel + 0.05f);
+  assert_pill_clips(end_tex, layout0);
+
+  const std::string live =
+      "Testing the 3D cursor + thought bubble right above the soccer ball!";
+  sf::BubbleDrawItem thought;
+  thought.text = live;
+  thought.kind = "thought";
+  thought.newest = true;
+  thought.dim = 1.f;
+  std::vector<sf::BubbleDrawItem> live_items{thought};
+  auto live_layout = sf::layout_cursor_bubbles(live_items);
+  CHECK(!live_layout.empty());
+  CHECK(live_layout[0].lines.size() >= 2u);
+  for (const auto& line : live_layout[0].lines) {
+    CHECK(line.find('\xC2') == std::string::npos);
+    CHECK(sf::type_text_width(line, live_layout[0].font_px, live_layout[0].bold) <=
+          live_layout[0].w - live_layout[0].pad_x * 2 + 1);
+  }
+  auto live_tex = sf::render_cursor_bubbles(live_items);
+  int live_outside = 0;
+  int live_inside = 0;
+  const auto& box = live_layout[0];
+  for (int y = 0; y < live_tex.height; ++y) {
+    for (int x = 0; x < live_tex.width; ++x) {
+      if (!overlay_text_like(live_tex, x, y)) continue;
+      if (x >= box.x && x < box.x + box.w && y >= box.y && y < box.y + box.h) {
+        ++live_inside;
+      } else {
+        ++live_outside;
+      }
+    }
+  }
+  CHECK(live_inside > 0);
+  CHECK(live_outside == 0);
+
+  sf::BubbleDrawItem unbroken;
+  unbroken.text = std::string(80, 'W');
+  unbroken.kind = "reply";
+  unbroken.newest = true;
+  unbroken.dim = 1.f;
+  std::vector<sf::BubbleDrawItem> token_items{unbroken};
+  auto token_layout = sf::layout_cursor_bubbles(token_items);
+  CHECK(!token_layout.empty());
+  CHECK(token_layout[0].lines.size() >= 2u);
+  for (const auto& line : token_layout[0].lines) {
+    CHECK(sf::type_text_width(line, token_layout[0].font_px, token_layout[0].bold) <=
+          token_layout[0].w - token_layout[0].pad_x * 2 + 1);
+  }
+  auto token_tex = sf::render_cursor_bubbles(token_items);
+  int token_outside = 0;
+  int token_inside = 0;
+  const auto& tbox = token_layout[0];
+  for (int y = 0; y < token_tex.height; ++y) {
+    for (int x = 0; x < token_tex.width; ++x) {
+      if (!overlay_text_like(token_tex, x, y)) continue;
+      if (x >= tbox.x && x < tbox.x + tbox.w && y >= tbox.y && y < tbox.y + tbox.h) {
+        ++token_inside;
+      } else {
+        ++token_outside;
+      }
+    }
+  }
+  CHECK(token_inside > 0);
+  CHECK(token_outside == 0);
+
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+  sf::Json glide_params = sf::Json::object();
+  glide_params.set("x", sf::Json(0.1));
+  glide_params.set("y", sf::Json(1.4));
+  glide_params.set("z", sf::Json(-0.8));
+  glide_params.set("status", sf::Json(long_status));
+  sf::Json glided = scene.cursor_glide(glide_params);
+  CHECK(glided.at("ok").as_bool());
+  CHECK(glided.at("status").as_string() == long_status);
+  CHECK(glided.at("label").as_string() == sf::format_cursor_label(long_status));
+  scene.tick(0.05f);
+  scene.tick(sf::kCursorMarqueePauseS + 0.4f);
+  sf::Json state = scene.spatial_state();
+  CHECK(state.at("cursor").at("status").as_string() == long_status);
+  backend->shutdown();
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -2881,6 +3032,7 @@ int main() {
   test_overlay_facing_and_flags();
   test_vrchap();
   test_raster();
+  test_overlay_ascii_marquee_and_bubbles();
   test_mock_scene();
   test_cursor_bubbles();
   test_idle_ticks_skip_shm_allocating_calls();
