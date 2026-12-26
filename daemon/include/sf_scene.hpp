@@ -46,6 +46,8 @@ class Scene {
   Json show_surface_outline_for(const Json& params);
   Json apply_impulse(const Json& params);
   Json set_object_physics(const Json& params);
+  Json set_frozen(const Json& params);
+  Json list_frozen() const;
 
   void bind_scenegraph_mailbox(IVRMailbox* mailbox);
   void shutdown_scenegraph();
@@ -71,6 +73,7 @@ class Scene {
     int canvas_w = 960;
     int canvas_h = 480;
     bool overflowing = false;
+    bool frozen = false;
   };
 
   Vec3 current_cursor_pos() const;
@@ -106,6 +109,9 @@ class Scene {
   Json chaperone_json(const ChaperoneBounds& b, bool fallback) const;
   Json controller_json(const ControllerSample& c) const;
   Json hit_json(const OverlayHit& hit) const;
+  Json drawing_json(const Drawing& d) const;
+  void freeze_model(Model3D* model, bool frozen);
+  Json freeze_one_locked(const std::string& id, const std::string& kind, bool frozen);
 
   struct RayDragState {
     enum class Target { None, Cursor, Model };

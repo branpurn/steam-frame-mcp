@@ -131,6 +131,30 @@ int main(int argc, char** argv) {
     stop();
     return fail("spawn_3d_model");
   }
+  const std::string model_id = spawned.at("result").at("id").as_string();
+  reply = rpc(sock, std::string("{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"set_frozen\","
+                                "\"params\":{\"id\":\"") +
+                        model_id + "\",\"kind\":\"model\",\"frozen\":true}}");
+  sf::Json frozen = sf::Json::parse(reply, &err);
+  if (!frozen.at("result").at("ok").as_bool() || !frozen.at("result").at("frozen").as_bool()) {
+    stop();
+    return fail("set_frozen");
+  }
+  reply = rpc(sock, "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"list_frozen\",\"params\":{}}");
+  sf::Json listed_frozen = sf::Json::parse(reply, &err);
+  if (!listed_frozen.at("result").at("ok").as_bool() ||
+      listed_frozen.at("result").at("count").as_int() < 1) {
+    stop();
+    return fail("list_frozen");
+  }
+  reply = rpc(sock, std::string("{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"unfreeze\","
+                                "\"params\":{\"id\":\"") +
+                        model_id + "\"}}");
+  sf::Json thawed = sf::Json::parse(reply, &err);
+  if (!thawed.at("result").at("ok").as_bool() || thawed.at("result").at("frozen").as_bool()) {
+    stop();
+    return fail("unfreeze");
+  }
 
   reply = rpc(sock, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"get_spatial_state\",\"params\":{}}");
   sf::Json with_model = sf::Json::parse(reply, &err);

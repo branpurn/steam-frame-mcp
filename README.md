@@ -15,7 +15,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 31 tools)
+  steam-frame-mcp (Python FastMCP, 34 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
@@ -28,6 +28,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
     |-- HMD & controller poses, tip-pose laser rays, overlay ray-hits, Chaperone
     |-- IVRScreenshots mixed-reality capture (with optional stereo pair retention)
     |-- Native SceneGraph rendermodels, tint, .obj AABB bounds, pivot-aware physics
+    |-- Freeze lock (pose + physics/drag) on models and callouts via set_frozen
     |-- 30–60 Hz rigid-body simulation, grip/trigger grab-and-throw + haptics
     |-- Tabletop surface registry (persisted manual + silent session-only passive)
     |-- Free-floating 3D AI cursor avatar, messenger-style bubbles, and 2D/3D overlay callouts
@@ -79,7 +80,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | --- | --- |
 | `list_windows` | List `GAMESCOPE_FOCUSABLE_WINDOWS` matched to Gamescope SteamVR overlay keys. |
 | `launch_floating_app` | Launch a GUI command on `DISPLAY=:0` and float its overlay into `world` (default) or `dashboard`. Optional `position` / `x,y,z` place it in standing space; `restore_previous_window` (default true) brings the prior docked desktop back on the dashboard tab. `follow="hmd"` (alias `"hmd_lazy"`) plus optional `offset_x/y/z` (default 1.2 m ahead, slightly below eye level) parents the window to `/user/head` in one CDP call and returns the verified `sParentDevice` and `xfTransform`. |
-| `move_floating_window` | Move an already-floating Gamescope window via dashboard CDP (`position`, explicit `x,y,z`, or delta `dx,dy,dz`). `follow="hmd"` parents to `/user/head`; `follow="world"` clears `sParentDevice` and sets/preserves a world-space `xfTransform` (always with `scale`). Returns the before/after transform. |
+| `move_floating_window` | Move an already-floating Gamescope window via dashboard CDP (`position`, explicit `x,y,z`, or delta `dx,dy,dz`). `follow="hmd"` parents to `/user/head`; `follow="world"` clears `sParentDevice` and sets/preserves a world-space `xfTransform` (always with `scale`). Returns the before/after transform. Refuses if the window is frozen. |
 | `control_dashboard` | Open, close, toggle, or recenter the SteamVR dashboard dock (Steam/guide button equivalent) via `vrwebhelper` CDP. `action="open"` with `recenter=true` (default) brings the dock in front of the wearer even if it is already open behind them. `action="status"` is a read-only visibility check. |
 | `close_window` | Close a tracked window by `pid` or X11 `window_id` via `WM_DELETE_WINDOW` / `SIGTERM`. |
 
@@ -117,6 +118,13 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `scroll_callout` | Set or nudge the scroll offset of an overflowing callout card (`scroll_offset` or `delta`). Hovering a controller laser and using the thumbstick Y-axis also scrolls live. |
 | `draw_3d_object` | Create a lightweight 3D overlay primitive (`cube`, `sphere`, `pyramid`, `ring`). |
 | `clear_drawings` | Clear one drawing by `drawing_id`, or all MCP drawings and native 3D models. |
+
+### Freeze / Unfreeze
+| Tool | Description |
+| --- | --- |
+| `freeze` | Lock a floating window, 3D model, callout/marker, or spatial snapshot at its current world pose. `id` may be an overlay key, window id, model id, drawing id, snapshot id, or `"all"`; optional `kind` disambiguates. Windows clear `sParentDevice` (HMD weld) and ignore later follow/move. Models zero velocity and pause physics/drag. Callouts lock pose against auto-layout. |
+| `unfreeze` | Clear a freeze lock so the target can move, follow, or simulate again. Same `id` / `kind` as `freeze`. |
+| `list_frozen` | List currently frozen windows, models, callouts, and snapshots (`frozen: true` is also on `list_windows`, `get_spatial_state`, and `list_spatial_snapshots`). |
 
 ### Tabletop Surfaces
 | Tool | Description |

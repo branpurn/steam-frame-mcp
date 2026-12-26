@@ -363,6 +363,7 @@ class FrozenSnapshot:
     notes: list[str] = field(default_factory=list)
     depth_grid: list[dict[str, Any]] = field(default_factory=list)
     latency_ms: float = 0.0
+    frozen: bool = False
     left_rgba: bytes | None = field(default=None, repr=False)
     right_rgba: bytes | None = field(default=None, repr=False)
     eye_width: int = 0
@@ -430,6 +431,7 @@ class FrozenSnapshot:
             "latency_ms": self.latency_ms,
             "eye_width": self.eye_width,
             "eye_height": self.eye_height,
+            "frozen": bool(self.frozen),
         }
 
     def public_dict(self) -> dict[str, Any]:
@@ -454,6 +456,7 @@ class FrozenSnapshot:
             "notes": list(self.notes),
             "latency_ms": self.latency_ms,
             "persistent": True,
+            "frozen": bool(self.frozen),
         }
 
 
@@ -482,6 +485,7 @@ def snapshot_from_meta(meta: Mapping[str, Any], folder: Path | None = None) -> F
         latency_ms=float(meta.get("latency_ms") or 0.0),
         eye_width=int(meta.get("eye_width") or 0),
         eye_height=int(meta.get("eye_height") or 0),
+        frozen=bool(meta.get("frozen", False)),
     )
     return snap
 

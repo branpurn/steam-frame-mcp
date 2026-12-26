@@ -250,20 +250,7 @@ Json Scene::spatial_state() {
   r.set("cursor_bubbles", bubbles_json(scene_clock()));
   Json drawings = Json::array();
   for (const auto& kv : drawings_) {
-    Json d = Json::object();
-    d.set("id", Json(kv.second.id));
-    d.set("kind", Json(kv.second.kind));
-    d.set("overlay_key", Json(kv.second.overlay_key));
-    d.set("position", vec_json(kv.second.position));
-    d.set("width_m", Json(kv.second.width_m));
-    if (kv.second.kind == "callout") {
-      d.set("scroll_offset", Json(kv.second.scroll_offset));
-      d.set("max_scroll", Json(kv.second.max_scroll));
-      d.set("overflowing", Json(kv.second.overflowing));
-      d.set("canvas_width", Json(kv.second.canvas_w));
-      d.set("canvas_height", Json(kv.second.canvas_h));
-    }
-    drawings.push(std::move(d));
+    drawings.push(drawing_json(kv.second));
   }
   r.set("drawings", std::move(drawings));
   r.set("models", scenegraph_.list_models());
@@ -1031,6 +1018,7 @@ Json Scene::draw_callout(const Json& params) {
   r.set("overflowing", Json(d.overflowing));
   r.set("canvas_width", Json(d.canvas_w));
   r.set("canvas_height", Json(d.canvas_h));
+  r.set("frozen", Json(d.frozen));
   return r;
 }
 
@@ -1216,6 +1204,7 @@ Json Scene::draw_3d_object(const Json& params) {
   r.set("cursor", vec_json(current_cursor_pos()));
   r.set("status", Json(cursor_status_));
   r.set("label", Json(format_cursor_label(cursor_status_)));
+  r.set("frozen", Json(d.frozen));
   return r;
 }
 
@@ -1360,6 +1349,22 @@ Json Scene::spawn_3d_model(const Json& params) {
 Json Scene::update_3d_model(const Json& params) {
   std::lock_guard<std::mutex> lock(mu_);
   const std::string id = params.at("id").as_string();
+  const bool pose_change = params.has("x") || params.has("y") || params.has("z") ||
+                           params.has("rotation") || params.has("euler_deg") ||
+                           params.has("anchor") || params.has("scale") || params.has("velocity") ||
+                           params.has("physics");
+  if (pose_change && !id.empty()) {
+    for (const auto& model : scenegraph_.models()) {
+      if (model.id == id && model.frozen) {
+        Json err = Json::object();
+        err.set("ok", Json(false));
+        err.set("error", Json("model is frozen"));
+        err.set("id", Json(id));
+        err.set("frozen", Json(true));
+        return err;
+      }
+    }
+  }
   Json adjusted = params;
   if (!id.empty() && params.has("anchor") && params.at("anchor").is_string()) {
     std::string want;
@@ -1421,6 +1426,171 @@ Json Scene::list_3d_models() const {
   Json r = Json::object();
   r.set("ok", Json(true));
   r.set("models", scenegraph_.list_models());
+  return r;
+}
+
+Json Scene::drawing_json(const Drawing& d) const {
+  Json o = Json::object();
+  o.set("id", Json(d.id));
+  o.set("kind", Json(d.kind));
+  o.set("overlay_key", Json(d.overlay_key));
+  o.set("position", vec_json(d.position));
+  o.set("width_m", Json(d.width_m));
+  o.set("frozen", Json(d.frozen));
+  if (d.kind == "callout") {
+    o.set("scroll_offset", Json(d.scroll_offset));
+    o.set("max_scroll", Json(d.max_scroll));
+    o.set("overflowing", Json(d.overflowing));
+    o.set("canvas_width", Json(d.canvas_w));
+    o.set("canvas_height", Json(d.canvas_h));
+  }
+  return o;
+}
+
+void Scene::freeze_model(Model3D* model, bool frozen) {
+  if (!model) return;
+  if (frozen) {
+    for (auto& drag : ray_drags_) {
+      if (drag.target == RayDragState::Target::Model && drag.model_id == model->id) {
+        drag = RayDragState{};
+      }
+    }
+    if (!anchor_is_world(model->anchor)) {
+      const PoseSample hmd = backend_->hmd_pose();
+      const auto controllers = backend_->controllers(false);
+      scenegraph_.resolve_anchor_world_poses(hmd, controller_pose(controllers, "left"),
+                                             controller_pose(controllers, "right"), 0.f);
+      scenegraph_.detach_model_to_world(model);
+    }
+    model->frozen = true;
+    model->velocity = {};
+    model->sleeping = true;
+    model->grabbed_by.clear();
+    model->ray_grabbed = false;
+  } else {
+    model->frozen = false;
+  }
+}
+
+Json Scene::freeze_one_locked(const std::string& id, const std::string& kind, bool frozen) {
+  Json r = Json::object();
+  const bool want_model = kind.empty() || kind == "model" || kind == "models";
+  const bool want_drawing = kind.empty() || kind == "callout" || kind == "callouts" ||
+                            kind == "drawing" || kind == "drawings" || kind == "object" ||
+                            kind == "objects" || kind == "marker" || kind == "markers" ||
+                            kind == "annotation" || kind == "annotations";
+  if (want_model) {
+    for (auto& model : scenegraph_.mutable_models()) {
+      if (model.helper) continue;
+      if (model.id != id) continue;
+      freeze_model(&model, frozen);
+      r.set("ok", Json(true));
+      r.set("kind", Json("model"));
+      r.set("id", Json(model.id));
+      r.set("frozen", Json(model.frozen));
+      r.set("model", scenegraph_.model_json(model));
+      return r;
+    }
+  }
+  if (want_drawing) {
+    for (auto& kv : drawings_) {
+      Drawing& d = kv.second;
+      if (d.id != id && d.overlay_key != id) continue;
+      d.frozen = frozen;
+      r.set("ok", Json(true));
+      r.set("kind", Json(d.kind == "callout" ? "callout" : "object"));
+      r.set("id", Json(d.id));
+      r.set("overlay_key", Json(d.overlay_key));
+      r.set("frozen", Json(d.frozen));
+      r.set("drawing", drawing_json(d));
+      return r;
+    }
+  }
+  r.set("ok", Json(false));
+  r.set("error", Json("unknown id"));
+  r.set("id", Json(id));
+  if (!kind.empty()) r.set("kind", Json(kind));
+  return r;
+}
+
+Json Scene::set_frozen(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  const std::string id = params.at("id").as_string(params.at("target").as_string());
+  std::string kind = params.at("kind").as_string();
+  for (char& c : kind) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  const bool frozen = params.has("frozen") ? params.at("frozen").as_bool(true) : true;
+  const bool all = kind == "all" || id.empty() || id == "all" || id == "*";
+  if (!all) {
+    return freeze_one_locked(id, kind, frozen);
+  }
+  Json items = Json::array();
+  const bool want_model = kind.empty() || kind == "all" || kind == "model" || kind == "models";
+  const bool want_drawing = kind.empty() || kind == "all" || kind == "callout" ||
+                            kind == "callouts" || kind == "drawing" || kind == "drawings" ||
+                            kind == "object" || kind == "objects";
+  if (want_model) {
+    for (auto& model : scenegraph_.mutable_models()) {
+      if (model.helper) continue;
+      freeze_model(&model, frozen);
+      Json item = Json::object();
+      item.set("kind", Json("model"));
+      item.set("id", Json(model.id));
+      item.set("frozen", Json(model.frozen));
+      items.push(std::move(item));
+    }
+  }
+  if (want_drawing) {
+    for (auto& kv : drawings_) {
+      kv.second.frozen = frozen;
+      Json item = Json::object();
+      item.set("kind", Json(kv.second.kind == "callout" ? "callout" : "object"));
+      item.set("id", Json(kv.second.id));
+      item.set("overlay_key", Json(kv.second.overlay_key));
+      item.set("frozen", Json(kv.second.frozen));
+      items.push(std::move(item));
+    }
+  }
+  Json r = Json::object();
+  r.set("ok", Json(true));
+  r.set("frozen", Json(frozen));
+  r.set("count", Json(static_cast<int>(items.size())));
+  r.set("items", std::move(items));
+  return r;
+}
+
+Json Scene::list_frozen() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  Json models = Json::array();
+  Json drawings = Json::array();
+  Json items = Json::array();
+  for (const auto& model : scenegraph_.models()) {
+    if (model.helper || !model.frozen) continue;
+    models.push(scenegraph_.model_json(model));
+    Json item = Json::object();
+    item.set("kind", Json("model"));
+    item.set("id", Json(model.id));
+    item.set("frozen", Json(true));
+    items.push(std::move(item));
+  }
+  for (const auto& kv : drawings_) {
+    if (!kv.second.frozen) continue;
+    drawings.push(drawing_json(kv.second));
+    Json item = Json::object();
+    item.set("kind", Json(kv.second.kind == "callout" ? "callout" : "object"));
+    item.set("id", Json(kv.second.id));
+    item.set("overlay_key", Json(kv.second.overlay_key));
+    item.set("frozen", Json(true));
+    items.push(std::move(item));
+  }
+  const int count = static_cast<int>(items.size());
+  Json r = Json::object();
+  r.set("ok", Json(true));
+  r.set("models", std::move(models));
+  r.set("drawings", std::move(drawings));
+  r.set("items", std::move(items));
+  r.set("count", Json(count));
   return r;
 }
 
@@ -1669,6 +1839,13 @@ Json Scene::apply_impulse(const Json& params) {
     r.set("error", Json("unknown model id"));
     return r;
   }
+  if (model->frozen) {
+    r.set("ok", Json(false));
+    r.set("error", Json("model is frozen"));
+    r.set("id", Json(id));
+    r.set("frozen", Json(true));
+    return r;
+  }
   if (!anchor_is_world(model->anchor)) {
     r.set("ok", Json(false));
     r.set("error", Json("physics is only supported for world-anchored models"));
@@ -1728,6 +1905,13 @@ Json Scene::set_object_physics(const Json& params) {
   if (!model) {
     r.set("ok", Json(false));
     r.set("error", Json("unknown model id"));
+    return r;
+  }
+  if (model->frozen) {
+    r.set("ok", Json(false));
+    r.set("error", Json("model is frozen"));
+    r.set("id", Json(id));
+    r.set("frozen", Json(true));
     return r;
   }
   const bool enable_physics =
@@ -1932,7 +2116,7 @@ bool Scene::grip_gesture_held(const std::string& role) const {
 bool Scene::hand_in_direct_physics_model_reach(const ControllerSample& c) const {
   const Vec3 hand = c.pose.valid ? c.pose.position : c.origin;
   for (const auto& model : scenegraph_.models()) {
-    if (model.helper) continue;
+    if (model.helper || model.frozen) continue;
     if (!model.physics && anchor_is_world(model.anchor)) continue;
     const ModelRayBounds b = model_ray_bounds(model);
     const Vec3 center = model_collider_center(b.position, b.half_extents, b.bottom_offset_y);
@@ -2177,7 +2361,7 @@ void Scene::tick_ray_drag(float dt, const PoseSample& hmd,
     const bool skip_model_rays = hand_in_direct_physics_model_reach(c);
     if (!skip_model_rays) {
       for (const auto& model : scenegraph_.models()) {
-        if (model.helper) continue;
+        if (model.helper || model.frozen) continue;
         if (!model.grabbed_by.empty() && model.grabbed_by != c.role) continue;
         bool taken = false;
         for (const auto& id : occupying_models) {
@@ -2216,7 +2400,7 @@ void Scene::tick_ray_drag(float dt, const PoseSample& hmd,
 void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controllers) {
   bool any = false;
   for (const auto& m : scenegraph_.models()) {
-    if (m.physics && !m.helper) {
+    if (m.physics && !m.helper && !m.frozen) {
       any = true;
       break;
     }
@@ -2260,7 +2444,7 @@ void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controll
 
   bool pose_changed = false;
   for (auto& model : scenegraph_.mutable_models()) {
-    if (!model.physics || model.helper) continue;
+    if (!model.physics || model.helper || model.frozen) continue;
     if (model.ray_grabbed) continue;
     PhysicsBody body;
     body.position = model.position;
@@ -2315,7 +2499,7 @@ void Scene::tick_physics(float dt, const std::vector<ControllerSample>& controll
     last_physics_publish_ = now;
     have_physics_publish_ = true;
     for (auto& model : scenegraph_.mutable_models()) {
-      if (!model.physics || model.helper) continue;
+      if (!model.physics || model.helper || model.frozen) continue;
       model.published_position = model.position;
       model.published_rotation = model.rotation;
       model.published_pose_valid = true;
@@ -2351,7 +2535,7 @@ void Scene::tick_anchored_models(float dt, const PoseSample& hmd,
   }
 
   for (auto& model : scenegraph_.mutable_models()) {
-    if (model.helper || model.ray_grabbed) continue;
+    if (model.helper || model.ray_grabbed || model.frozen) continue;
     if (!model.grabbed_by.empty() && !model.physics) {
       const ControllerSample* hand = controller_for(model.grabbed_by);
       ControllerKinematic k;
@@ -2515,9 +2699,13 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
   }
   tick_bubbles(dt, now, hmd);
   for (auto& kv : drawings_) {
-    Mat34 m = billboard_facing_hmd(kv.second.position, hmd.position);
     OverlayPresentCache& st = overlay_present_[kv.second.overlay_key];
     const float alpha = st.alpha < 0.f ? 1.f : st.alpha;
+    if (kv.second.frozen && st.have_transform) {
+      present_overlay(kv.second.overlay_key, st.transform, alpha, true);
+      continue;
+    }
+    Mat34 m = billboard_facing_hmd(kv.second.position, hmd.position);
     present_overlay(kv.second.overlay_key, m, alpha, true);
   }
   tick_resting(dt, hmd, controllers);

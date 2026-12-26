@@ -78,6 +78,7 @@ struct Model3D {
   float opacity = 1.f;
   bool wireframe = false;
   bool helper = false;
+  bool frozen = false;
   bool physics = false;
   float mass = 1.f;
   float restitution = 0.45f;

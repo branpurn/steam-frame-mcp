@@ -314,6 +314,7 @@ Json SceneGraphManager::model_json(const Model3D& model) const {
   o.set("opacity", jnum(model.opacity));
   o.set("wireframe", Json(model.wireframe));
   o.set("helper", Json(model.helper));
+  o.set("frozen", Json(model.frozen));
   o.set("physics", Json(model.physics));
   if (model.physics) {
     o.set("mass", jnum(model.mass));

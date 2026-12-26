@@ -32,6 +32,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
+markers = [
+  "real_shutter_sound: allow play_shutter_sound to run (tests the player itself)",
+]
 
 [tool.ruff]
 line-length = 100

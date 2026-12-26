@@ -1,6 +1,8 @@
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from steam_frame_mcp import settings, tools
 from steam_frame_mcp.daemon_client import DaemonClient
 from steam_frame_mcp.shutter import play_shutter_sound, shutter_wav_path
@@ -63,6 +65,7 @@ def test_settings_persist_and_env_override(tmp_path: Path, monkeypatch) -> None:
     assert settings.resolve_auto_cursor() is True
 
 
+@pytest.mark.real_shutter_sound
 def test_shutter_sound_noop_when_missing(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("STEAM_FRAME_MCP_SHUTTER_WAV", str(tmp_path / "missing.wav"))
     result = play_shutter_sound()
@@ -70,6 +73,7 @@ def test_shutter_sound_noop_when_missing(tmp_path: Path, monkeypatch) -> None:
     assert shutter_wav_path() == tmp_path / "missing.wav"
 
 
+@pytest.mark.real_shutter_sound
 def test_shutter_sound_uses_pw_play(tmp_path: Path, monkeypatch) -> None:
     wav = tmp_path / "camera1.wav"
     wav.write_bytes(b"RIFF")
