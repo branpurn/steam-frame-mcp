@@ -86,6 +86,10 @@ class MockCDPServer:
             "translation": {"x": 0.0, "y": 0.06, "z": -0.06},
         }
         self.xf_missing = False
+        self.missing_curvature_frame = False
+        self.curve_default = True
+        self.curve_override: bool | None = None
+        self.curvature_actions: list[str] = []
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -227,6 +231,8 @@ class MockCDPServer:
         )
         if dashboard_js:
             return self._eval_dashboard(expression, payload)
+        if "ToggleCurvature" in expression:
+            return self._eval_curvature(payload)
         if "switchToOverlayInternal(p.overlayKey" in expression:
             return {"ok": True, "overlay_key": payload.get("overlayKey")}
         if "dock_location" in expression and "setState" not in expression:
@@ -326,6 +332,36 @@ class MockCDPServer:
             "old_xf": old_xf,
             "xfTransform": new_xf,
             "new_xf": new_xf,
+        }
+
+    def _should_curve(self) -> bool:
+        if self.curve_override is not None:
+            return bool(self.curve_override)
+        return bool(self.curve_default)
+
+    def _eval_curvature(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.missing_curvature_frame:
+            return {"ok": False, "error": "curvature frame not found"}
+        before = self._should_curve()
+        reset = bool(payload.get("reset"))
+        curved = payload.get("curved")
+        if reset:
+            self.curvature_actions.append("ClearCurveOverride")
+            self.curve_override = None
+        elif curved is None:
+            self.curvature_actions.append("ToggleCurvature")
+            self.curve_override = not before
+        elif before != bool(curved):
+            self.curvature_actions.append("ToggleCurvature")
+            self.curve_override = not before
+        after = self._should_curve()
+        return {
+            "ok": True,
+            "overlay_key": payload.get("targetKey"),
+            "before": before,
+            "after": after,
+            "curved": after,
+            "toggled": before != after,
         }
 
     def _eval_dashboard(self, expression: str, payload: dict[str, Any]) -> dict[str, Any]:

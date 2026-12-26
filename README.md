@@ -15,7 +15,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 40 tools)
+  steam-frame-mcp (Python FastMCP, 41 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
@@ -38,7 +38,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ## Key Capabilities
 
-- **Floating Wayland/X11 Windows:** Launch any GUI binary on `DISPLAY=:0` and automatically float its `gamescope.gamescope-0.window.<id>` overlay into world space (`dock_location="world"`, or `"dashboard"` to leave docked). `dock_window` docks or undocks any already-open Gamescope window via Valve's `vrcmd --dock-overlay` (`world` / `lefthand` / `righthand` / `dashboard`). Optional `position` (`right`/`left`/`above`/`below`) or explicit standing-space `x,y,z` places the floated window via SteamVR's loopback `vrwebhelper` DevTools (`127.0.0.1:8089`) and restores the previously docked desktop on the dashboard tab. `follow="hmd"` (and `"hmd_lazy"`, an alias) welds a floated window to the headset with one dashboard CDP `setState` of `sParentDevice: "/user/head"` plus a head-space `xfTransform` (always including `scale`). SteamVR parents the overlay natively at display rate; grabbing/dragging the window releases it. `follow="world"` clears `sParentDevice`. Inspect `GAMESCOPE_FOCUSABLE_WINDOWS`, capture the Gamescope screen, and close windows cleanly.
+- **Floating Wayland/X11 Windows:** Launch any GUI binary on `DISPLAY=:0` and automatically float its `gamescope.gamescope-0.window.<id>` overlay into world space (`dock_location="world"`, or `"dashboard"` to leave docked). `dock_window` docks or undocks any already-open Gamescope window via Valve's `vrcmd --dock-overlay` (`world` / `lefthand` / `righthand` / `dashboard`). `toggle_curvature` invokes SteamVR's native three-dot-menu `frame.curvature.ToggleCurvature()` on both docked dashboard-tab windows and floating windows (`curved=None` toggles; `True`/`False` is idempotent; `reset=True` restores the dock-location default). Optional `position` (`right`/`left`/`above`/`below`) or explicit standing-space `x,y,z` places the floated window via SteamVR's loopback `vrwebhelper` DevTools (`127.0.0.1:8089`) and restores the previously docked desktop on the dashboard tab. `follow="hmd"` (and `"hmd_lazy"`, an alias) welds a floated window to the headset with one dashboard CDP `setState` of `sParentDevice: "/user/head"` plus a head-space `xfTransform` (always including `scale`). SteamVR parents the overlay natively at display rate; grabbing/dragging the window releases it. `follow="world"` clears `sParentDevice`. Inspect `GAMESCOPE_FOCUSABLE_WINDOWS`, capture the Gamescope screen, and close windows cleanly.
 - **SteamVR Dashboard Dock (`control_dashboard`):** Open, close, or toggle the dashboard dock through the same `vrwebhelper` DevTools path (`window.Dashboard.showOrHideDashboardOrFrameInternal`) — the exact equivalent of the Steam/guide button. `action="recenter"` (and `open` with `recenter=true`) forces the dock to relatch in front of the wearer even if it is already open behind them. `action="status"` reads `DashboardStore.isFullyVisible` without changing anything.
 - **Mixed-Reality FOV, Aligned 85° Laser Ray & Metric Depth (`capture_fov`):**
   - Primary capture uses SteamVR's `IVRScreenshots` (~220 ms), falling back to a visible `system.HeadsetView` or V4L2 (`/dev/video99`).
@@ -67,7 +67,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ---
 
-## Tool Reference (40 MCP Tools)
+## Tool Reference (41 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
@@ -82,6 +82,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `launch_floating_app` | Launch a GUI command on `DISPLAY=:0` and float its overlay into `world` (default) or `dashboard`. Optional `position` / `x,y,z` place it in standing space; `restore_previous_window` (default true) brings the prior docked desktop back on the dashboard tab. `follow="hmd"` (alias `"hmd_lazy"`) plus optional `offset_x/y/z` (default 1.2 m ahead, slightly below eye level) parents the window to `/user/head` in one CDP call and returns the verified `sParentDevice` and `xfTransform`. |
 | `move_floating_window` | Move an already-floating Gamescope window via dashboard CDP (`position`, explicit `x,y,z`, or delta `dx,dy,dz`). `follow="hmd"` parents to `/user/head`; `follow="world"` clears `sParentDevice` and sets/preserves a world-space `xfTransform` (always with `scale`). Returns the before/after transform. Refuses if the window is frozen. If the window is still docked (`floating component not found`), float it first with `dock_window(..., location="world")`. |
 | `dock_window` | Dock or undock an already-open Gamescope window via `vrcmd --dock-overlay`. Resolve by `overlay_key` or `window_id`. `location` is `world` (float/undock; aliases `undock`/`float`), `lefthand`, `righthand`, or `dashboard` (re-dock; alias `dock`). Optional `status` piggybacks a cursor thought bubble (`"Floating window"` / `"Docking window"` by default; `status=""` or `auto_bubble=off` suppresses). |
+| `toggle_curvature` | Toggle SteamVR window curvature via the native three-dot-menu `ToggleCurvature` action on both docked dashboard tabs and floating windows. Resolve by `overlay_key` or `window_id`. `curved=None` toggles; `True` forces curved; `False` forces flat (idempotent). `reset=True` calls `ClearCurveOverride` to restore the dock-location default. Optional `status` piggybacks a cursor thought bubble (`"Toggling curvature"` / `"Setting curvature"` by default; `status=""` or `auto_bubble=off` suppresses). |
 | `control_dashboard` | Open, close, toggle, or recenter the SteamVR dashboard dock (Steam/guide button equivalent) via `vrwebhelper` CDP. `action="open"` with `recenter=true` (default) brings the dock in front of the wearer even if it is already open behind them. `action="status"` is a read-only visibility check. |
 | `close_window` | Close a tracked window by `pid` or X11 `window_id` via `WM_DELETE_WINDOW` / `SIGTERM`. |
 

@@ -160,6 +160,30 @@ def dock_window(
 
 
 @mcp.tool
+def toggle_curvature(
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+    curved: bool | None = None,
+    reset: bool = False,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Toggle SteamVR window curvature via the native three-dot-menu ToggleCurvature action.
+
+    Works on both docked dashboard-tab windows and floating windows. curved=None
+    toggles; True forces curved; False forces flat. reset=True clears the override
+    so SteamVR restores the dock-location default. Resolve by overlay_key or
+    window_id. Optional status piggybacks a cursor thought bubble.
+    """
+    return tools.toggle_curvature(
+        overlay_key=overlay_key,
+        window_id=window_id,
+        curved=curved,
+        reset=reset,
+        status=status,
+    )
+
+
+@mcp.tool
 def control_dashboard(
     action: Literal["open", "close", "toggle", "recenter", "status"] = "open",
     recenter: bool = True,

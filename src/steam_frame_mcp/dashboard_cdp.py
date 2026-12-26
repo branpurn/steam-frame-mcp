@@ -273,6 +273,72 @@ _PARENT_JS = """(function(p) {
 })"""
 
 
+# Native SteamVR three-dot-menu curvature toggle. Every window frame (docked
+# dashboard tabs AND floating windows) owns frame.curvature.ToggleCurvature.
+# Docked tabs do not mount xfTransform, so the fiber walk must NOT require it.
+_CURVATURE_JS = """(function(p) {
+  var rootEl = document.getElementById('root');
+  if (!rootEl) return {ok: false, error: 'no dashboard root'};
+  var fiberKey = null;
+  var keys = Object.keys(rootEl);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k.indexOf('__reactContainer$') === 0 || k.indexOf('__reactFiber$') === 0) {
+      fiberKey = k;
+      break;
+    }
+  }
+  if (!fiberKey) return {ok: false, error: 'no react fiber on dashboard root'};
+  var fiber = rootEl[fiberKey];
+  if (fiber && fiber.current) fiber = fiber.current;
+  var targetKey = p.targetKey;
+  var frame = null;
+  var seen = [];
+  function seenHas(n) {
+    for (var s = 0; s < seen.length; s++) { if (seen[s] === n) return true; }
+    return false;
+  }
+  function frameMatches(f) {
+    if (!f || !f.curvature || typeof f.curvature.ToggleCurvature !== 'function') return false;
+    var associated = f.associatedSummonOverlayKeys || [];
+    if (associated.indexOf(targetKey) !== -1) return true;
+    if (f.overlayKey === targetKey || f.sOverlayKey === targetKey) return true;
+    return false;
+  }
+  function considerFrame(f) {
+    if (!frame && frameMatches(f)) frame = f;
+  }
+  function walk(node) {
+    if (!node || seenHas(node) || frame) return;
+    seen.push(node);
+    var sn = node.stateNode;
+    if (sn && sn.props && sn.props.frame) considerFrame(sn.props.frame);
+    if (node.memoizedProps && node.memoizedProps.frame) considerFrame(node.memoizedProps.frame);
+    walk(node.child);
+    walk(node.sibling);
+  }
+  walk(fiber);
+  if (!frame) return {ok: false, error: 'curvature frame not found'};
+  var before = Boolean(frame.curvature.shouldCurve);
+  if (p.reset && typeof frame.curvature.ClearCurveOverride === 'function') {
+    frame.curvature.ClearCurveOverride();
+  } else if (p.curved == null) {
+    frame.curvature.ToggleCurvature();
+  } else if (before !== Boolean(p.curved)) {
+    frame.curvature.ToggleCurvature();
+  }
+  var after = Boolean(frame.curvature.shouldCurve);
+  return {
+    ok: true,
+    overlay_key: targetKey,
+    before: before,
+    after: after,
+    curved: after,
+    toggled: before !== after
+  };
+})"""
+
+
 _SWITCH_JS = """(function(p) {
   var rootEl = document.getElementById('root');
   if (!rootEl) return {ok: false, error: 'no dashboard root'};
@@ -1078,6 +1144,20 @@ def _build_move_expression(
     return _MOVE_JS + "(" + json.dumps(payload, separators=(",", ":")) + ")"
 
 
+def _build_curvature_expression(
+    overlay_key: str,
+    *,
+    curved: bool | None = None,
+    reset: bool = False,
+) -> str:
+    payload = {
+        "targetKey": overlay_key,
+        "curved": None if curved is None else bool(curved),
+        "reset": bool(reset),
+    }
+    return _CURVATURE_JS + "(" + json.dumps(payload, separators=(",", ":")) + ")"
+
+
 def _build_parent_expression(
     overlay_key: str,
     parent_device: str,
@@ -1114,6 +1194,19 @@ def parent_js_scale_guard(expression: str) -> dict[str, int]:
         "set_being_dragged": expression.find("SetBeingDragged(false)"),
         "set_just_floated": expression.find("SetJustFloatedFromDashboard(false)"),
         "set_state": expression.find("targetComp.setState({ sParentDevice"),
+    }
+
+
+def curvature_js_guards(expression: str) -> dict[str, int]:
+    """Indexes of the docked+floating curvature fiber-walk in evaluated JS. For tests."""
+    return {
+        "memoized_props": expression.find("node.memoizedProps"),
+        "state_node_props": expression.find("sn.props && sn.props.frame"),
+        "toggle": expression.find("frame.curvature.ToggleCurvature()"),
+        "clear": expression.find("frame.curvature.ClearCurveOverride()"),
+        "associated_keys": expression.find("associatedSummonOverlayKeys"),
+        "overlay_key_fallback": expression.find("f.overlayKey === targetKey"),
+        "xf_transform_gate": expression.find("'xfTransform' in sn.state"),
     }
 
 
@@ -1203,6 +1296,28 @@ def switch_dashboard_overlay(overlay_key: str, *, port: int | None = None) -> di
         return {"ok": False, "error": "overlay_key is required"}
     expression = _SWITCH_JS + "(" + json.dumps({"overlayKey": overlay_key}, separators=(",", ":")) + ")"
     return _eval_on_systemui(expression, port=port)
+
+
+def toggle_window_curvature(
+    overlay_key: str,
+    *,
+    curved: bool | None = None,
+    reset: bool = False,
+    port: int | None = None,
+) -> dict[str, Any]:
+    """Invoke SteamVR's native frame.curvature.ToggleCurvature on a docked or floating window.
+
+    curved=None toggles. True/False is idempotent (toggles only when shouldCurve differs).
+    reset=True calls ClearCurveOverride to restore the dock-location default.
+    Works for dashboard-tab windows that have no xfTransform state.
+    """
+    if not overlay_key:
+        return {"ok": False, "error": "overlay_key is required"}
+    expression = _build_curvature_expression(overlay_key, curved=curved, reset=reset)
+    result = _eval_on_systemui(expression, port=port)
+    if result.get("ok"):
+        result.setdefault("overlay_key", overlay_key)
+    return result
 
 
 def _relatch_payload(condition: int) -> dict[str, int]:
