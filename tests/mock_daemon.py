@@ -534,27 +534,55 @@ class MockDaemon:
                         result["surface_id"] = resolved_surface_id
         elif method == "update_3d_model":
             model_id = str(params.get("id") or "")
-            model = self.models.get(model_id)
-            if not model:
-                result = {"ok": False, "error": "unknown model id"}
-            elif model.get("frozen") and any(
-                k in params for k in ("x", "y", "z", "rotation", "anchor", "scale", "velocity", "physics")
-            ):
-                result = {"ok": False, "error": "model is frozen", "id": model_id, "frozen": True}
+            if not model_id:
+                result = {"ok": False, "error": "id is required"}
             else:
-                for key in ("x", "y", "z", "source", "solid", "opacity", "wireframe", "color", "anchor"):
-                    if key in params:
-                        model[key] = params[key]
-                if "scale" in params:
-                    scale = params["scale"]
-                    model["scale"] = (
-                        [float(scale)] * 3
-                        if isinstance(scale, (int, float))
-                        else [float(v) for v in scale]
-                    )
-                if "rotation" in params:
-                    model["rotation"] = list(params["rotation"])
-                result = {"ok": True, "id": model_id, "model": model}
+                model = self.models.get(model_id)
+                if not model:
+                    result = {"ok": False, "error": "unknown model id"}
+                elif model.get("frozen") and any(
+                    k in params
+                    for k in ("x", "y", "z", "rotation", "anchor", "scale", "velocity", "physics")
+                ):
+                    result = {
+                        "ok": False,
+                        "error": "model is frozen",
+                        "id": model_id,
+                        "frozen": True,
+                    }
+                else:
+                    for key in (
+                        "x",
+                        "y",
+                        "z",
+                        "source",
+                        "solid",
+                        "opacity",
+                        "wireframe",
+                        "color",
+                        "anchor",
+                    ):
+                        if key in params:
+                            model[key] = params[key]
+                    if "scale" in params:
+                        scale = params["scale"]
+                        model["scale"] = (
+                            [float(scale)] * 3
+                            if isinstance(scale, (int, float))
+                            else [float(v) for v in scale]
+                        )
+                    if "rotation" in params:
+                        model["rotation"] = list(params["rotation"])
+                    if "euler_deg" in params:
+                        model["euler_deg"] = list(params["euler_deg"])
+                    if "physics" in params:
+                        model["physics"] = bool(params["physics"])
+                    for key in ("mass", "restitution", "friction"):
+                        if key in params:
+                            model[key] = float(params[key])
+                    if "velocity" in params:
+                        model["velocity"] = [float(v) for v in params["velocity"]]
+                    result = {"ok": True, "id": model_id, "model": model, "published": True}
         elif method == "remove_3d_model":
             model_id = str(params.get("id") or "")
             existed = model_id in self.models

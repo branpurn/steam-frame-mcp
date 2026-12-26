@@ -26,6 +26,7 @@ EXPECTED_TOOLS = {
     "project_snapshot_points",
     "project_snapshot_region",
     "set_capture_preferences",
+    "get_capture_preferences",
     "input_action",
     "cursor_glide",
     "cursor_hide",
@@ -35,6 +36,9 @@ EXPECTED_TOOLS = {
     "draw_3d_object",
     "clear_drawings",
     "spawn_3d_model",
+    "update_3d_model",
+    "show_toast",
+    "trigger_haptic",
     "remove_3d_model",
     "apply_impulse",
     "set_object_physics",
@@ -272,7 +276,7 @@ def test_avatar_cursor_status_and_opt_out(tmp_path: Path) -> None:
         tools.draw_callout("Hi")
         tools.spawn_3d_model("unit_cube")
         assert any(item.get("status") == "Spawning unit_cube" for item in daemon.glides)
-        assert any(item.get("thought") == "Spawning unit_cube" for item in daemon.glides)
+        assert any(item.get("text") == "Spawning unit_cube" for item in daemon.bubbles)
         tools.clear_drawings()
         assert any(item.get("status") == "Clearing" for item in daemon.glides)
 
@@ -302,7 +306,7 @@ def test_auto_cursor_preference_default_on_and_configured_off(
         assert spawned["ok"] is True
         assert spawned["move_cursor"] is True
         assert any(item.get("status") == "Spawning soccer_ball" for item in daemon.glides)
-        assert any(item.get("thought") == "Spawning soccer_ball" for item in daemon.glides)
+        assert any(item.get("text") == "Spawning soccer_ball" for item in daemon.bubbles)
         callout = tools.draw_callout("Hello")
         assert callout["move_cursor"] is True
         assert callout.get("active_count", 0) >= 1
