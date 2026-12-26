@@ -7,8 +7,9 @@ import shutil
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from steam_frame_mcp.audio import control_volume as control_audio_volume
 from steam_frame_mcp.capture import capture_screen as capture_screen_impl
 from steam_frame_mcp.capture import (
     capture_v4l2_png,
@@ -703,6 +704,54 @@ def close_window(
     if avatar:
         result["cursor"] = avatar
     return _attach_status(result, status_text, bubble)
+
+
+def _audio_status_result(
+    result: dict[str, Any],
+    status: str | None,
+    default: str,
+    *,
+    mutating: bool,
+) -> dict[str, Any]:
+    """Auto-bubble on mutations; read-only queries bubble only when status is passed."""
+    if mutating or status is not None:
+        status_text, bubble = _emit_status_bubble(status, default)
+        return _attach_status(result, status_text, bubble)
+    return result
+
+
+def audio_output_volume(
+    volume_percent: int | None = None,
+    delta_percent: int | None = None,
+    mute: bool | Literal["toggle"] | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Read or set the default speaker sink via wpctl @DEFAULT_AUDIO_SINK@."""
+    mutating = volume_percent is not None or delta_percent is not None or mute is not None
+    result = control_audio_volume(
+        "output",
+        volume_percent=volume_percent,
+        delta_percent=delta_percent,
+        mute=mute,
+    )
+    return _audio_status_result(result, status, "Setting volume", mutating=mutating)
+
+
+def mic_input_volume(
+    volume_percent: int | None = None,
+    delta_percent: int | None = None,
+    mute: bool | Literal["toggle"] | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Read or set the default microphone source via wpctl @DEFAULT_AUDIO_SOURCE@."""
+    mutating = volume_percent is not None or delta_percent is not None or mute is not None
+    result = control_audio_volume(
+        "mic",
+        volume_percent=volume_percent,
+        delta_percent=delta_percent,
+        mute=mute,
+    )
+    return _audio_status_result(result, status, "Setting mic volume", mutating=mutating)
 
 
 def capture_screen(path: str | None = None, include_base64: bool = False) -> dict[str, Any]:

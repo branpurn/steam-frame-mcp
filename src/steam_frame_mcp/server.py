@@ -243,6 +243,48 @@ def close_window(
 
 
 @mcp.tool
+def audio_output_volume(
+    volume_percent: int | None = None,
+    delta_percent: int | None = None,
+    mute: bool | Literal["toggle"] | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Read or set the default speaker sink via wpctl @DEFAULT_AUDIO_SINK@.
+
+    Omit volume/delta/mute for a read-only get. volume_percent is absolute 0..100;
+    delta_percent is relative. mute is true/false/"toggle". Do not pass both
+    volume_percent and delta_percent. Mutations piggyback a cursor thought bubble.
+    """
+    return tools.audio_output_volume(
+        volume_percent=volume_percent,
+        delta_percent=delta_percent,
+        mute=mute,
+        status=status,
+    )
+
+
+@mcp.tool
+def mic_input_volume(
+    volume_percent: int | None = None,
+    delta_percent: int | None = None,
+    mute: bool | Literal["toggle"] | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Read or set the default microphone source via wpctl @DEFAULT_AUDIO_SOURCE@.
+
+    Independent of audio_output_volume. Omit volume/delta/mute for a read-only get.
+    volume_percent is absolute 0..100; delta_percent is relative. mute is
+    true/false/"toggle". Do not pass both volume_percent and delta_percent.
+    """
+    return tools.mic_input_volume(
+        volume_percent=volume_percent,
+        delta_percent=delta_percent,
+        mute=mute,
+        status=status,
+    )
+
+
+@mcp.tool
 def capture_screen(path: str | None = None, include_base64: bool = False) -> dict[str, Any]:
     """Capture the Gamescope screen with gamescopectl screenshot, falling back to xwd."""
     return tools.capture_screen(path=path, include_base64=include_base64)

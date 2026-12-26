@@ -15,8 +15,9 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 40 tools)
+  steam-frame-mcp (Python FastMCP, 42 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
+    |-- Audio (wpctl)             : speaker sink + mic source volume/mute
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
     |-- Frozen Spatial Snapshots  : shutter-time pose + stereo depth, 2D→3D world unproject
@@ -61,13 +62,14 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   - `cursor_bubble` shows up to 3 reply / thought / typing pills on a single companion overlay tethered beside the cursor, with distance-aware width, HMD billboarding, and TTL fade-out (no per-frame texture uploads).
   - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide. Spatial mutation tools accept an optional `status` string that piggybacks a thought bubble; when omitted, `auto_bubble` (default on) emits a short default such as `"Spawning model"`.
   - The cursor orb, name/status label, and thought/reply bubbles draw on top of callout cards and other MCP overlays. Aim either controller laser at the cursor (or its label/bubble) and hold trigger to drag it out of the way; releasing parks it (and cancels any in-flight glide).
+- **Speaker & Mic Volume (`audio_output_volume` / `mic_input_volume`):** Two independent tools wrapping OEM `wpctl` (`@DEFAULT_AUDIO_SINK@` / `@DEFAULT_AUDIO_SOURCE@`). Read-only get with no args; absolute `volume_percent` (0–100), relative `delta_percent`, and mute/unmute/`toggle`. No polling.
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
   - Configurable capture shutter sound, controller haptic feedback, in-headset SteamVR toast, automatic 3D cursor, and automatic thought bubbles via `set_capture_preferences` (`auto_cursor` / `auto_bubble`, both default on).
 
 ---
 
-## Tool Reference (40 MCP Tools)
+## Tool Reference (42 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
@@ -86,6 +88,12 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `close_window` | Close a tracked window by `pid` or X11 `window_id` via `WM_DELETE_WINDOW` / `SIGTERM`. |
 
 3D placement talks to SteamVR's loopback-only `vrwebhelper` CEF DevTools (`127.0.0.1:8089`, override with `STEAM_FRAME_VRWEBHELPER_PORT` or `VRWebHelper.DebuggerPort`). Enable `VRWebHelper.DebuggerEnabled` in `~/.config/openvr/config/steamvr.vrsettings`. If port 8089 is closed, launch still succeeds and returns `placement_warning`.
+
+### Audio Output & Microphone
+| Tool | Description |
+| --- | --- |
+| `audio_output_volume` | Read or set the default speaker sink via OEM `wpctl` (`@DEFAULT_AUDIO_SINK@`). Omit volume/delta/mute for a read-only get (`volume_percent`, `volume`, `muted`). `volume_percent` sets absolute 0–100 (clamped; converted to `0.00..1.00` with `wpctl set-volume -l 1.0`). `delta_percent` adjusts relative to the current level. `mute` is `true` / `false` / `"toggle"`. Do not pass both `volume_percent` and `delta_percent`. Mutations return before/after levels and piggyback a cursor thought bubble (`status`). |
+| `mic_input_volume` | Same contract as `audio_output_volume`, independently targeting the default microphone source (`@DEFAULT_AUDIO_SOURCE@`). |
 
 ### Vision, FOV & Depth
 | Tool | Description |

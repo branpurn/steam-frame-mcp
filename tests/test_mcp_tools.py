@@ -18,6 +18,8 @@ EXPECTED_TOOLS = {
     "dock_window",
     "control_dashboard",
     "close_window",
+    "audio_output_volume",
+    "mic_input_volume",
     "capture_screen",
     "capture_fov",
     "record_clip",
