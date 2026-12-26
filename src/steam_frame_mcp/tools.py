@@ -25,6 +25,7 @@ from steam_frame_mcp.dashboard_cdp import (
 )
 from steam_frame_mcp.dashboard_cdp import control_dashboard as control_dashboard_cdp
 from steam_frame_mcp.dashboard_cdp import move_floating_window as move_floating_window_cdp
+from steam_frame_mcp.dashboard_cdp import toggle_window_curvature as toggle_window_curvature_cdp
 from steam_frame_mcp.depth import measure_stereo_depth, unlink_quiet
 from steam_frame_mcp.fov import (
     add_vec,
@@ -677,6 +678,47 @@ def dock_window(
                 "window freeze flag left in place; unfreeze before moving after re-float"
             ]
     return _attach_status(out, status_text, bubble)
+
+
+def toggle_curvature(
+    overlay_key: str | None = None,
+    window_id: int | None = None,
+    curved: bool | None = None,
+    reset: bool = False,
+    status: str | None = None,
+) -> dict[str, Any]:
+    """Toggle or set SteamVR window curvature via the native three-dot-menu action."""
+    default_status = "Toggling curvature" if curved is None and not reset else "Setting curvature"
+    status_text, bubble = _emit_status_bubble(status, default_status)
+
+    key = ident_text(overlay_key) or None
+    match = None
+    if key:
+        match = _window_match(key)
+    elif window_id is not None:
+        match = _window_match(str(window_id))
+    else:
+        return _attach_status(
+            {"ok": False, "error": "overlay_key or window_id is required"},
+            status_text,
+            bubble,
+        )
+
+    resolved_key = str((match or {}).get("overlay_key") or key or "")
+    resolved_wid = (match or {}).get("window_id")
+    if not isinstance(resolved_wid, int):
+        resolved_wid = window_id if isinstance(window_id, int) else None
+    if not resolved_key:
+        missing: dict[str, Any] = {"ok": False, "error": "window not found"}
+        if resolved_wid is not None:
+            missing["window_id"] = resolved_wid
+        return _attach_status(missing, status_text, bubble)
+
+    toggled = toggle_window_curvature_cdp(resolved_key, curved=curved, reset=reset)
+    toggled.setdefault("overlay_key", resolved_key)
+    if resolved_wid is not None:
+        toggled.setdefault("window_id", resolved_wid)
+    return _attach_status(toggled, status_text, bubble)
 
 
 def control_dashboard(action: str = "open", recenter: bool = True) -> dict[str, Any]:
