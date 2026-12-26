@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 import os
+import signal
 import struct
 import time
 import zlib
@@ -297,6 +299,14 @@ def capture_screen(
 
 DEFAULT_V4L2_DEVICE = "/dev/video99"
 V4L2_WAKE_FRAMES = 12
+CLIP_DURATION_MIN_S = 1.0
+CLIP_DURATION_MAX_S = 30.0
+CLIP_FPS_MIN = 5
+CLIP_FPS_MAX = 60
+CLIP_WIDTH_MIN = 320
+CLIP_WIDTH_MAX = 1920
+CLIP_TIMEOUT_PAD_S = 15.0
+_RECORD_LOCK = asyncio.Lock()
 
 
 def default_fov_path() -> Path:
@@ -385,3 +395,285 @@ async def capture_v4l2_png(
         "notes": notes,
         "non_blank": True,
     }
+
+
+def default_clip_path() -> Path:
+    folder = xdg_runtime_dir() / "steam-frame-mcp" / "clips"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return folder / f"clip-{stamp}.mp4"
+
+
+def _clamp_float(value: float, lo: float, hi: float, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return min(hi, max(lo, number))
+
+
+def _clamp_int(value: int, lo: int, hi: int, default: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return min(hi, max(lo, number))
+
+
+def _pulse_monitor_source() -> str | None:
+    """Return a Pulse/PipeWire monitor source, or None if none can be found."""
+    pactl = which("pactl")
+    if not pactl:
+        return "default"
+    proc = run_cmd([pactl, "get-default-sink"], timeout_s=2.0)
+    sink = (proc.stdout or "").strip()
+    if proc.returncode == 0 and sink:
+        return f"{sink}.monitor"
+    return None
+
+
+def _ffmpeg_clip_argv(
+    ffmpeg: str,
+    *,
+    device: str,
+    out: Path,
+    duration_s: float,
+    fps: int,
+    max_width: int,
+    audio_source: str | None,
+) -> list[str]:
+    argv = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "v4l2",
+        "-i",
+        device,
+    ]
+    if audio_source:
+        argv.extend(["-f", "pulse", "-i", audio_source])
+    argv.extend(
+        [
+            "-t",
+            f"{duration_s:g}",
+            "-r",
+            str(fps),
+            "-vf",
+            f"scale='min({max_width},iw)':-2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ]
+    )
+    if audio_source:
+        argv.extend(["-c:a", "aac", "-b:a", "128k"])
+    argv.append(str(out))
+    return argv
+
+
+async def _stop_ffmpeg(proc: asyncio.subprocess.Process, sig: int, grace_s: float) -> bytes:
+    if proc.returncode is not None:
+        return b""
+    try:
+        proc.send_signal(sig)
+    except ProcessLookupError:
+        return b""
+    try:
+        _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=grace_s)
+        return stderr or b""
+    except TimeoutError:
+        return b""
+
+
+def _clip_written(out: Path) -> bool:
+    try:
+        return out.exists() and out.stat().st_size > 0
+    except OSError:
+        return False
+
+
+async def _run_ffmpeg(argv: list[str], timeout_s: float) -> tuple[int | None, str]:
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stderr = b""
+    try:
+        _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+    except TimeoutError:
+        stderr = await _stop_ffmpeg(proc, signal.SIGINT, 5.0)
+        if proc.returncode is None:
+            stderr = await _stop_ffmpeg(proc, signal.SIGTERM, 3.0) or stderr
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            _stdout, killed_err = await proc.communicate()
+            stderr = killed_err or stderr
+    return proc.returncode, (stderr or b"").decode("utf-8", "replace").strip()
+
+
+def _clip_error(
+    error: str,
+    *,
+    path: str | None = None,
+    device: str | None = None,
+    notes: list[str] | None = None,
+    busy: bool = False,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"ok": False, "error": error}
+    if path is not None:
+        payload["path"] = path
+    if device is not None:
+        payload["device"] = device
+    if notes:
+        payload["notes"] = notes
+    if busy:
+        payload["busy"] = True
+    return payload
+
+
+async def _record_clip_unlocked(
+    *,
+    duration_s: float,
+    fps: int,
+    max_width: int,
+    audio: bool,
+    path: str | None,
+    device: str,
+) -> dict[str, Any]:
+    t0 = time.monotonic()
+    duration_s = _clamp_float(duration_s, CLIP_DURATION_MIN_S, CLIP_DURATION_MAX_S, 10.0)
+    fps = _clamp_int(fps, CLIP_FPS_MIN, CLIP_FPS_MAX, 30)
+    max_width = _clamp_int(max_width, CLIP_WIDTH_MIN, CLIP_WIDTH_MAX, 1280)
+    device = device or DEFAULT_V4L2_DEVICE
+    notes: list[str] = []
+
+    ffmpeg = which("ffmpeg")
+    if not ffmpeg:
+        return _clip_error("ffmpeg is not available", device=device)
+    if not Path(device).exists():
+        return _clip_error(f"video device not found: {device}", device=device)
+
+    if path:
+        out = Path(path)
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return _clip_error(
+                f"cannot create clip directory: {exc}",
+                path=str(out),
+                device=device,
+            )
+    else:
+        out = default_clip_path()
+
+    audio_source: str | None = None
+    audio_used = False
+    if audio:
+        audio_source = _pulse_monitor_source()
+        if audio_source is None:
+            notes.append("pulse audio source not found; recording video only")
+        else:
+            audio_used = True
+
+    timeout_s = duration_s + CLIP_TIMEOUT_PAD_S
+    argv = _ffmpeg_clip_argv(
+        ffmpeg,
+        device=device,
+        out=out,
+        duration_s=duration_s,
+        fps=fps,
+        max_width=max_width,
+        audio_source=audio_source if audio_used else None,
+    )
+    _, stderr = await _run_ffmpeg(argv, timeout_s)
+    if stderr:
+        notes.append(stderr)
+
+    if not _clip_written(out) and audio_used:
+        notes.append("pulse audio capture failed; retrying video only")
+        audio_used = False
+        if out.exists():
+            try:
+                out.unlink()
+            except OSError:
+                pass
+        argv = _ffmpeg_clip_argv(
+            ffmpeg,
+            device=device,
+            out=out,
+            duration_s=duration_s,
+            fps=fps,
+            max_width=max_width,
+            audio_source=None,
+        )
+        _, stderr = await _run_ffmpeg(argv, timeout_s)
+        if stderr:
+            notes.append(stderr)
+
+    elapsed_s = time.monotonic() - t0
+    if not _clip_written(out):
+        return _clip_error(
+            "ffmpeg recording failed",
+            path=str(out),
+            device=device,
+            notes=notes or ["ffmpeg produced no output"],
+        )
+
+    payload: dict[str, Any] = {
+        "ok": True,
+        "path": str(out),
+        "size_bytes": out.stat().st_size,
+        "duration_s": duration_s,
+        "fps": fps,
+        "max_width": max_width,
+        "audio": audio_used,
+        "device": device,
+        "headset_view_shown": True,
+        "elapsed_s": elapsed_s,
+    }
+    if notes:
+        payload["notes"] = notes
+    return payload
+
+
+async def record_clip(
+    duration_s: float = 10.0,
+    fps: int = 30,
+    max_width: int = 1280,
+    audio: bool = False,
+    path: str | None = None,
+    device: str = DEFAULT_V4L2_DEVICE,
+) -> dict[str, Any]:
+    """Record an MP4 of the SteamVR headset mirror via on-headset ffmpeg/libx264.
+
+    Opening ``/dev/video99`` makes SteamVR's ``system.HeadsetView`` overlay briefly
+    visible for the duration of the recording; it auto-hides ~2s after ffmpeg
+    closes the device.
+    """
+    if _RECORD_LOCK.locked():
+        return _clip_error("recording already in progress", device=device, busy=True)
+    async with _RECORD_LOCK:
+        return await _record_clip_unlocked(
+            duration_s=duration_s,
+            fps=fps,
+            max_width=max_width,
+            audio=bool(audio),
+            path=path,
+            device=device,
+        )

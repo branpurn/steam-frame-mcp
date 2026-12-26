@@ -15,7 +15,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   MCP Client (stdio  or  streamable-http on 127.0.0.1:8770)
          |
          v
-  steam-frame-mcp (Python FastMCP, 30 tools)
+  steam-frame-mcp (Python FastMCP, 31 tools)
     |-- Windows / Screen / Launch : xprop, gamescopectl, xwd, vrcmd, ffmpeg
     |-- Input (on-demand)         : frame-ei-input  -->  gamescope-0-ei (libei)
     |-- Depth & FOV Projection    : 85° pinhole projection + stereo-disparity depth
@@ -41,6 +41,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 - **SteamVR Dashboard Dock (`control_dashboard`):** Open, close, or toggle the dashboard dock through the same `vrwebhelper` DevTools path (`window.Dashboard.showOrHideDashboardOrFrameInternal`) — the exact equivalent of the Steam/guide button. `action="recenter"` (and `open` with `recenter=true`) forces the dock to relatch in front of the wearer even if it is already open behind them. `action="status"` reads `DashboardStore.isFullyVisible` without changing anything.
 - **Mixed-Reality FOV, Aligned 85° Laser Ray & Metric Depth (`capture_fov`):**
   - Primary capture uses SteamVR's `IVRScreenshots` (~220 ms), falling back to a visible `system.HeadsetView` or V4L2 (`/dev/video99`).
+  - `record_clip` records an MP4 of that same headset mirror with on-headset `ffmpeg`/`libx264` (optional Pulse/PipeWire audio). Opening `/dev/video99` briefly shows SteamVR's `system.HeadsetView` overlay; it auto-hides ~2s after the device is closed.
   - Projects the controller's live `/user/hand/{left,right}/pose/tip` pointer ray into the screenshot using SteamVR's symmetric **85° screenshot FOV** so the annotated ray aligns with the OEM pointer. Raw frames remain completely unannotated when `annotate_laser=false`.
   - Pure-Python **stereo-disparity depth** (`measure_depth=true`) computes real metric depth at the laser reticle directly from `TakeStereoScreenshot`'s side-by-side stereo PNG (`960×1080` per eye, calibrated IPD baseline) with zero extra camera contention.
 - **Frozen Spatial Snapshots (`capture_spatial_snapshot`):** Freeze what the wearer is looking at — stereo still, 85° screenshot intrinsics, shutter-time HMD 6DoF pose, and a cached stereo depth grid — under a `snapshot_id`. The wearer can walk away or turn their head while the model thinks. `project_snapshot_points` unprojects any 2D pixel (normalized `[0,1]` or pixels) through that frozen pose into SteamVR Standing `(x, y, z)`. `project_snapshot_region` samples a 2D box or polygon, fits a RANSAC plane, and returns world center, surface normal, axes, physical size, and 3D corners for persistent overlays. Snapshots (and any 3D markers placed from them) stay until `delete_spatial_snapshot` / `clear_drawings` / `remove_3d_model` — never auto-removed on head movement.
@@ -65,7 +66,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 
 ---
 
-## Tool Reference (30 MCP Tools)
+## Tool Reference (31 MCP Tools)
 
 ### Spatial State & Health
 | Tool | Description |
@@ -88,6 +89,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | Tool | Description |
 | --- | --- |
 | `capture_fov` | Capture mixed-reality FOV (`IVRScreenshots` primary, `HeadsetView` / V4L2 fallback) with optional 85° laser annotation (`annotate_laser`), reticle crop (`include_crop`), and stereo-disparity metric depth (`measure_depth`). |
+| `record_clip` | Record an MP4 clip of the SteamVR headset mirror (`/dev/video99`) via on-headset `ffmpeg`/`libx264`. Defaults to 10s / 30 fps / max width 1280, no audio. Reading the V4L2 device briefly shows `system.HeadsetView` (auto-hides ~2s after close). |
 | `capture_spatial_snapshot` | Freeze a mixed-reality still plus shutter-time HMD pose, stereo depth, and 85° intrinsics under `snapshot_id`. Samples pose before/after capture and warns if the head moved. Persists until `delete_spatial_snapshot`. |
 | `list_spatial_snapshots` | List frozen spatial snapshots still stored (session memory + runtime-dir files). |
 | `delete_spatial_snapshot` | Delete one snapshot by id, or pass `snapshot_id="all"` to clear them. Does not remove 3D models already placed from a snapshot. |

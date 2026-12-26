@@ -258,6 +258,7 @@ CURSOR_STATUS = {
     "draw": "drawing",
     "spawn": "spawning 3D",
     "clear": "clearing",
+    "record": "recording",
 }
 
 

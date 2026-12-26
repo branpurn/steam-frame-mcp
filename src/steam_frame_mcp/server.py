@@ -13,7 +13,8 @@ mcp = FastMCP(
     "steam-frame-mcp",
     instructions=(
         "Host-native Steam Frame spatial tools. Reads SteamVR poses, controller lasers, "
-        "and overlays; captures mixed-reality FOV via IVRScreenshots (capture_fov); freezes "
+        "and overlays; captures mixed-reality FOV via IVRScreenshots (capture_fov); records "
+        "headset-mirror MP4 clips via ffmpeg/libx264 (record_clip); freezes "
         "spatial snapshots (capture_spatial_snapshot) so 2D pixels/boxes can be projected into "
         "persistent Standing world coordinates after the wearer looks away; launches floating "
         "X11 apps on DISPLAY=:0 with optional 3D placement; opens or recenters the SteamVR dashboard "
@@ -196,6 +197,30 @@ async def capture_fov(
         shutter_sound=shutter_sound,
         toast=toast,
         measure_depth=measure_depth,
+    )
+
+
+@mcp.tool
+async def record_clip(
+    duration_s: float = 10.0,
+    fps: int = 30,
+    max_width: int = 1280,
+    audio: bool = False,
+    path: str | None = None,
+    device: str = "/dev/video99",
+) -> dict[str, Any]:
+    """Record an MP4 clip of the SteamVR headset mirror (/dev/video99) via ffmpeg libx264.
+
+    Reading the V4L2 device makes SteamVR's system.HeadsetView overlay briefly visible
+    while recording; it auto-hides about 2s after ffmpeg closes the device.
+    """
+    return await tools.record_clip(
+        duration_s=duration_s,
+        fps=fps,
+        max_width=max_width,
+        audio=audio,
+        path=path,
+        device=device,
     )
 
 
