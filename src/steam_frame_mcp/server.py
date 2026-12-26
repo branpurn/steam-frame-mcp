@@ -321,6 +321,8 @@ def mic_input_volume(
     Independent of audio_output_volume. Omit volume/delta/mute for a read-only get.
     volume_percent is absolute 0..100; delta_percent is relative. mute is
     true/false/"toggle". Do not pass both volume_percent and delta_percent.
+    On Steam Frame, @DEFAULT_AUDIO_SOURCE@ is often a PipeWire ALSA loopback;
+    mute/volume then follow node.driver-id (the physical capture node) as well.
     """
     return tools.mic_input_volume(
         volume_percent=volume_percent,
