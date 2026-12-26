@@ -124,6 +124,25 @@ std::string default_vrchap_path() {
   return {};
 }
 
+const char* notification_error_name(vr::EVRNotificationError err) {
+  switch (err) {
+    case vr::VRNotificationError_OK:
+      return "OK";
+    case vr::VRNotificationError_InvalidNotificationId:
+      return "InvalidNotificationId";
+    case vr::VRNotificationError_NotificationQueueFull:
+      return "NotificationQueueFull";
+    case vr::VRNotificationError_InvalidOverlayHandle:
+      return "InvalidOverlayHandle";
+    case vr::VRNotificationError_SystemWithUserValueAlreadyExists:
+      return "SystemWithUserValueAlreadyExists";
+    case vr::VRNotificationError_ServiceUnavailable:
+      return "ServiceUnavailable";
+    default:
+      return "Unknown";
+  }
+}
+
 const char* screenshot_error_name(vr::EVRScreenshotError err) {
   switch (err) {
     case vr::VRScreenshotError_None:
@@ -563,6 +582,40 @@ class OpenVrBackend : public VrBackend {
     bool valid = false;
   };
 
+  // Caller must hold mu_. Does not take ownership of overlays found by key.
+  vr::VROverlayHandle_t lookup_overlay_handle(const std::string& key) {
+    auto it = handles_.find(key);
+    if (it != handles_.end()) return it->second;
+    if (!vr::VROverlay()) return vr::k_ulOverlayHandleInvalid;
+    vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
+    if (vr::VROverlay()->FindOverlay(key.c_str(), &handle) != vr::VROverlayError_None) {
+      return vr::k_ulOverlayHandleInvalid;
+    }
+    return handle;
+  }
+
+  // Caller must hold mu_. Overlay stays hidden (no ShowOverlay).
+  vr::VROverlayHandle_t create_hidden_toast_overlay(std::string* error) {
+    if (!vr::VROverlay()) {
+      if (error) *error = "overlay interface unavailable";
+      return vr::k_ulOverlayHandleInvalid;
+    }
+    vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
+    auto err = vr::VROverlay()->FindOverlay(kToastFallbackOverlayKey, &handle);
+    if (err != vr::VROverlayError_None) {
+      err = vr::VROverlay()->CreateOverlay(kToastFallbackOverlayKey, kToastFallbackOverlayName,
+                                           &handle);
+    }
+    if (err != vr::VROverlayError_None) {
+      if (error) *error = vr::VROverlay()->GetOverlayErrorNameFromEnum(err);
+      return vr::k_ulOverlayHandleInvalid;
+    }
+    vr::VROverlay()->SetOverlayWidthInMeters(handle, 0.001f);
+    vr::VROverlay()->HideOverlay(handle);
+    handles_[kToastFallbackOverlayKey] = handle;
+    return handle;
+  }
+
   void refresh_vrcmd_overlay_keys(bool force) {
     const auto now = std::chrono::steady_clock::now();
     if (!force && vrcmd_keys_ok_) {
@@ -725,6 +778,52 @@ class OpenVrBackend : public VrBackend {
     }
     vr::VRSystem()->TriggerHapticPulse(idx, 0, duration_us);
     return true;
+  }
+
+  ToastResult show_toast(const std::string& text, const std::string& overlay_key) override {
+    ToastResult out;
+    try {
+      if (!vr::VRNotifications()) {
+        out.error = "notifications interface unavailable";
+        return out;
+      }
+      if (!vr::VROverlay()) {
+        out.error = "overlay interface unavailable";
+        return out;
+      }
+      std::lock_guard<std::mutex> lock(mu_);
+      const std::string preferred =
+          overlay_key.empty() ? std::string(kToastDefaultOverlayKey) : overlay_key;
+      vr::VROverlayHandle_t handle = lookup_overlay_handle(preferred);
+      if (handle == vr::k_ulOverlayHandleInvalid) {
+        handle = lookup_overlay_handle(kToastFallbackOverlayKey);
+        if (handle == vr::k_ulOverlayHandleInvalid) {
+          std::string err;
+          handle = create_hidden_toast_overlay(&err);
+          if (handle == vr::k_ulOverlayHandleInvalid) {
+            out.error = err.empty() ? "failed to create toast overlay" : err;
+            return out;
+          }
+        }
+      }
+      const std::string clipped = truncate_toast_text(text);
+      vr::VRNotificationId nid = 0;
+      const vr::EVRNotificationError nerr = vr::VRNotifications()->CreateNotification(
+          handle, 0, vr::EVRNotificationType_Transient, clipped.c_str(),
+          vr::EVRNotificationStyle_Application, nullptr, &nid);
+      if (nerr != vr::VRNotificationError_OK) {
+        out.error = notification_error_name(nerr);
+        return out;
+      }
+      out.ok = true;
+      out.notification_id = nid;
+      return out;
+    } catch (...) {
+      out.ok = false;
+      out.notification_id = 0;
+      if (out.error.empty()) out.error = "notifications exception";
+      return out;
+    }
   }
 
   bool poll_playspace_reset() override {

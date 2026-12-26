@@ -103,6 +103,7 @@ def _is_helper_overlay(key: str) -> bool:
         _is_cursor_overlay(key)
         or key == "steam.frame.mcp.scenegraph"
         or key == "steam.frame.mcp.cursor_bubbles"
+        or key == "steam.frame.mcp.toast"
     )
 
 
@@ -607,13 +608,17 @@ async def _capture_mr_source(
 def _fire_capture_cues(
     controller_role: str | None,
     shutter_sound: bool | None,
+    toast: bool | None = None,
+    toast_text: str = "Screenshot captured",
 ) -> dict[str, Any]:
-    prefs = resolve_capture_preferences(shutter_sound=shutter_sound)
+    prefs = resolve_capture_preferences(shutter_sound=shutter_sound, toast=toast)
     cues: dict[str, Any] = {
         "shutter_sound": prefs.shutter_sound,
         "shutter_haptic": prefs.shutter_haptic,
+        "toast": prefs.toast,
         "shutter_played": False,
         "haptic_ok": False,
+        "toast_ok": False,
     }
     if prefs.shutter_sound:
         played = play_shutter_sound()
@@ -628,6 +633,12 @@ def _fire_capture_cues(
         )
         cues["haptic_ok"] = bool(haptic.get("ok") and haptic.get("fired", True))
         cues["haptic"] = haptic
+    if prefs.toast:
+        try:
+            shown = _daemon_call("show_toast", {"text": toast_text})
+            cues["toast_ok"] = bool(shown.get("ok"))
+        except Exception:
+            cues["toast_ok"] = False
     return cues
 
 
@@ -642,6 +653,7 @@ async def capture_fov(
     path: str | None = None,
     include_base64: bool = False,
     shutter_sound: bool | None = None,
+    toast: bool | None = None,
     measure_depth: bool | None = None,
 ) -> dict[str, Any]:
     """Capture mixed-reality FOV via IVRScreenshots, then visible HeadsetView, then V4L2."""
@@ -685,6 +697,8 @@ async def capture_fov(
             "depth": None,
             "shutter_sound": False,
             "shutter_haptic": False,
+            "toast": False,
+            "toast_ok": False,
         }
         return payload
 
@@ -706,6 +720,8 @@ async def capture_fov(
             "depth": None,
             "shutter_sound": False,
             "shutter_haptic": False,
+            "toast": False,
+            "toast_ok": False,
         }
 
     sample = _pick_controller(state, controller)
@@ -790,7 +806,14 @@ async def capture_fov(
         "non_blank": True,
         "controller": None if not sample else sample.get("role"),
     }
-    payload.update(_fire_capture_cues(payload["controller"], shutter_sound))
+    payload.update(
+        _fire_capture_cues(
+            payload["controller"],
+            shutter_sound,
+            toast=toast,
+            toast_text="Screenshot captured",
+        )
+    )
     if crop_path:
         payload["crop_path"] = crop_path
     return _attach_image_fields(payload, out, include_base64)
@@ -801,6 +824,7 @@ async def capture_spatial_snapshot(
     prefer_v4l2: bool = False,
     video_device: str = "/dev/video99",
     shutter_sound: bool | None = None,
+    toast: bool | None = None,
 ) -> dict[str, Any]:
     """Freeze a mixed-reality still plus shutter-time HMD pose for later 2D→3D projection."""
     t0 = time.monotonic()
@@ -891,7 +915,12 @@ async def capture_spatial_snapshot(
         payload["motion_warning"] = snap.motion["warning"]
         notes.append(str(snap.motion["warning"]))
         payload["notes"] = notes
-    payload.update(_fire_capture_cues(None, shutter_sound))
+    toast_text = "Spatial snapshot captured"
+    if snap.snapshot_id:
+        toast_text = f"{toast_text}\n{snap.snapshot_id}"
+    payload.update(
+        _fire_capture_cues(None, shutter_sound, toast=toast, toast_text=toast_text)
+    )
     return _attach_image_fields(payload, preview, include_base64)
 
 
@@ -979,12 +1008,14 @@ def project_snapshot_region(
 def set_capture_preferences(
     shutter_sound: bool | None = None,
     shutter_haptic: bool | None = None,
+    toast: bool | None = None,
 ) -> dict[str, Any]:
-    prefs = store_prefs(shutter_sound=shutter_sound, shutter_haptic=shutter_haptic)
+    prefs = store_prefs(shutter_sound=shutter_sound, shutter_haptic=shutter_haptic, toast=toast)
     return {
         "ok": True,
         "shutter_sound": prefs.shutter_sound,
         "shutter_haptic": prefs.shutter_haptic,
+        "toast": prefs.toast,
     }
 
 

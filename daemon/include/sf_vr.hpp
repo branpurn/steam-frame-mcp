@@ -3,6 +3,7 @@
 #include "sf_math.hpp"
 #include "sf_spatial.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -137,6 +138,27 @@ struct VrScreenshotFrame {
 };
 
 constexpr const char* kHeadsetViewOverlayKey = "system.HeadsetView";
+constexpr const char* kToastDefaultOverlayKey = "steam.frame.mcp.scenegraph";
+constexpr const char* kToastFallbackOverlayKey = "steam.frame.mcp.toast";
+constexpr const char* kToastFallbackOverlayName = "Frame MCP Toast";
+// OpenVR k_unNotificationTextMaxSize is 256 including the terminating NUL.
+constexpr size_t kToastTextMaxBytes = 255;
+
+inline std::string truncate_toast_text(const std::string& text,
+                                       size_t max_bytes = kToastTextMaxBytes) {
+  if (text.size() <= max_bytes) return text;
+  size_t n = max_bytes;
+  while (n > 0 && n < text.size() && (static_cast<unsigned char>(text[n]) & 0xC0) == 0x80) {
+    --n;
+  }
+  return text.substr(0, n);
+}
+
+struct ToastResult {
+  bool ok = false;
+  uint32_t notification_id = 0;
+  std::string error;
+};
 
 class VrBackend {
  public:
@@ -192,6 +214,15 @@ class VrBackend {
     return false;
   }
 
+  // IVRNotifications_002 toast on system.toast. Never throws; mock records the call.
+  virtual ToastResult show_toast(const std::string& text, const std::string& overlay_key) {
+    (void)text;
+    (void)overlay_key;
+    ToastResult out;
+    out.error = "show_toast unsupported";
+    return out;
+  }
+
   // True if a play-space reset happened since the last call (VREvent_SeatedZeroPoseReset,
   // VREvent_ChaperoneUniverseHasChanged, VREvent_ChaperoneDataHasChanged). Consumes the flag.
   virtual bool poll_playspace_reset() { return false; }
@@ -209,6 +240,10 @@ bool mock_set_hmd(VrBackend* backend, const PoseSample& pose);
 int mock_haptic_count(VrBackend* backend);
 std::string mock_haptic_role(VrBackend* backend);
 unsigned short mock_haptic_duration_us(VrBackend* backend);
+int mock_toast_count(VrBackend* backend);
+std::string mock_toast_text(VrBackend* backend);
+std::string mock_toast_overlay_key(VrBackend* backend);
+uint32_t mock_toast_notification_id(VrBackend* backend);
 
 // Call counters for idle-tick / dirty-flag tests. OpenVR backend returns false.
 struct MockVrStats {

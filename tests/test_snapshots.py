@@ -371,6 +371,9 @@ def test_capture_projects_after_hmd_moves(tmp_path: Path, monkeypatch) -> None:
         sid = captured["snapshot_id"]
         assert captured["has_stereo"] is True
         assert captured["persistent"] is True
+        assert captured["toast"] is True
+        assert captured["toast_ok"] is True
+        assert daemon.toasts[0]["text"] == f"Spatial snapshot captured\n{sid}"
         assert Path(captured["preview_path"]).is_file()
         listed = tools.list_spatial_snapshots()
         assert listed["count"] == 1

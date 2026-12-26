@@ -130,6 +130,9 @@ Json RpcServer::dispatch(const Json& request) {
   if (method == "trigger_haptic") {
     return json_rpc_result(id, scene_->trigger_haptic(params));
   }
+  if (method == "show_toast") {
+    return json_rpc_result(id, scene_->show_toast(params));
+  }
   if (method == "mark_surface") {
     return json_rpc_result(id, scene_->mark_surface(params));
   }

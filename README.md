@@ -60,7 +60,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
   - `cursor_glide(thought=...)` can narrate a thought bubble in the same round-trip as a glide.
 - **On-Demand `libei` Input & Shutter Cues:**
   - `frame-ei-input` connects to `gamescope-0-ei` for a single pointer/click/scroll/key/text action and disconnects immediately so no lingering virtual input devices remain.
-  - Configurable capture shutter sound and controller haptic feedback via `set_capture_preferences`.
+  - Configurable capture shutter sound, controller haptic feedback, and in-headset SteamVR toast via `set_capture_preferences`.
 
 ---
 
@@ -93,7 +93,7 @@ A lean, host-native [Model Context Protocol (MCP)](https://modelcontextprotocol.
 | `project_snapshot_points` | Unproject one or more 2D `(u, v)` coordinates from a frozen snapshot into Standing world `(x, y, z)` using cached stereo depth. Independent of live HMD pose. Optional `fallback_distance_m` when disparity is invalid or the snapshot is mono. |
 | `project_snapshot_region` | Sample a 2D box `[x_min, y_min, x_max, y_max]` or polygon, fit a RANSAC 3D plane, and return world center, normal, axes, physical width/height, inlier ratio, and 3D corners. |
 | `capture_screen` | Capture the Gamescope display via `gamescopectl screenshot` (fallback: `xwd`). |
-| `set_capture_preferences` | Persist capture `shutter_sound` and `shutter_haptic` preferences. |
+| `set_capture_preferences` | Persist capture `shutter_sound`, `shutter_haptic`, and in-headset `toast` preferences. |
 
 ### Input & 3D Cursor Avatar
 | Tool | Description |

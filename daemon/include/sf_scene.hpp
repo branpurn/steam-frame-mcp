@@ -38,6 +38,7 @@ class Scene {
   Json clear_3d_models(const Json& params);
   Json list_3d_models() const;
   Json trigger_haptic(const Json& params);
+  Json show_toast(const Json& params);
   Json mark_surface(const Json& params);
   Json remove_surface(const Json& params);
   Json list_surfaces() const;

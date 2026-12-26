@@ -1382,6 +1382,32 @@ Json Scene::trigger_haptic(const Json& params) {
   return r;
 }
 
+Json Scene::show_toast(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  Json r = Json::object();
+  r.set("ok", Json(false));
+  r.set("notification_id", Json(0));
+  r.set("error", Json(""));
+  if (!params.at("text").is_string()) {
+    r.set("error", Json("text is required"));
+    return r;
+  }
+  const std::string text = truncate_toast_text(params.at("text").as_string());
+  std::string overlay_key = params.at("overlay_key").as_string(kToastDefaultOverlayKey);
+  if (overlay_key.empty()) overlay_key = kToastDefaultOverlayKey;
+  ToastResult toast;
+  try {
+    toast = backend_->show_toast(text, overlay_key);
+  } catch (...) {
+    r.set("error", Json("notifications exception"));
+    return r;
+  }
+  r.set("ok", Json(toast.ok));
+  r.set("notification_id", Json(static_cast<double>(toast.notification_id)));
+  r.set("error", Json(toast.error));
+  return r;
+}
+
 Json Scene::list_surfaces() const {
   std::lock_guard<std::mutex> lock(mu_);
   Json r = Json::object();
