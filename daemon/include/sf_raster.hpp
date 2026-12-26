@@ -51,8 +51,46 @@ OverlayTexture render_cursor_orb(int size = 320, const std::string& status = "",
 std::string cursor_label();
 std::string sanitize_cursor_status(const std::string& status);
 std::string format_cursor_label(const std::string& status = "");
+constexpr int kCalloutCanvasW = 960;
+constexpr int kCalloutMinH = 480;
+constexpr int kCalloutMaxH = 1024;
+constexpr int kCalloutMaxVisibleLines = 16;
+constexpr int kCalloutBodyPx = 28;
+constexpr int kCalloutScrollColW = 16;
+constexpr int kCalloutMinThumbH = 24;
+
+struct CalloutMetrics {
+  int canvas_w = kCalloutCanvasW;
+  int canvas_h = kCalloutMinH;
+  int body_x = 52;
+  int body_y = 0;
+  int body_w = 0;
+  int body_h = 0;
+  int text_w = 0;
+  int line_h = 36;
+  int content_h = 0;
+  int max_scroll = 0;
+  int scroll_offset = 0;
+  bool overflowing = false;
+  float thumb_frac = 1.f;
+  float thumb_t = 0.f;
+  int track_x = 0;
+  int track_y = 0;
+  int track_w = 6;
+  int track_h = 0;
+  int thumb_y = 0;
+  int thumb_h = 0;
+  std::vector<std::string> lines;
+};
+
+std::string sanitize_callout_text(const std::string& text);
+std::vector<std::string> wrap_callout_text(const std::string& text, int max_width_px,
+                                           int body_px = kCalloutBodyPx);
+int clamp_callout_scroll(int scroll_offset, int max_scroll);
+CalloutMetrics measure_callout(const std::string& title, const std::string& body,
+                               const std::string& badge, int scroll_offset = 0);
 OverlayTexture render_callout(const std::string& title, const std::string& body,
-                              const std::string& badge, Color accent);
+                              const std::string& badge, Color accent, int scroll_offset = 0);
 OverlayTexture render_primitive(const std::string& kind, Color color);
 
 constexpr const char* kCursorLabelSep = " - ";

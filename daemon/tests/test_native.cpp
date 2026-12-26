@@ -11,16 +11,19 @@
 #include "sf_type.hpp"
 #include "sf_spatial.hpp"
 #include "sf_surface.hpp"
+#include "sf_type.hpp"
 #include "sf_vr.hpp"
 #include "sf_xcursor.hpp"
 
 #include "ei_input.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -500,7 +503,8 @@ static void test_raster() {
   CHECK(labeled.rgba.size() == 320u * 320u * 4u);
   auto callout = sf::render_callout("Title", "Body text for the card", "AI", {56, 189, 248, 255});
   CHECK(callout.width == 960);
-  CHECK(callout.height == 540);
+  CHECK(callout.height >= sf::kCalloutMinH);
+  CHECK(callout.height <= sf::kCalloutMaxH);
   bool saw_bright = false;
   bool saw_white_text = false;
   for (size_t i = 0; i + 3 < callout.rgba.size(); i += 4) {
@@ -3288,11 +3292,212 @@ static void test_show_toast() {
   backend->shutdown();
 }
 
+static std::string recipe_body(int steps) {
+  std::string body = "Ingredients\n- 2 eggs\n- 120g flour\n- 180ml milk\n\nSteps\n";
+  for (int i = 1; i <= steps; ++i) {
+    body += std::to_string(i) + ". Mix the batter and wait.\n";
+  }
+  body += "Finish with butter.";
+  return body;
+}
+
+static int count_accent_pixels(const sf::OverlayTexture& tex, int x0, int y0, int w, int h) {
+  int n = 0;
+  for (int y = y0; y < y0 + h; ++y) {
+    if (y < 0 || y >= tex.height) continue;
+    for (int x = x0; x < x0 + w; ++x) {
+      if (x < 0 || x >= tex.width) continue;
+      const size_t i = static_cast<size_t>((y * tex.width + x) * 4);
+      if (tex.rgba[i + 3] > 80 && tex.rgba[i] < 160 && tex.rgba[i + 1] > 150 &&
+          tex.rgba[i + 2] > 200) {
+        ++n;
+      }
+    }
+  }
+  return n;
+}
+
+static bool region_identical(const sf::OverlayTexture& a, const sf::OverlayTexture& b, int y0,
+                             int y1) {
+  if (a.width != b.width || a.height != b.height) return false;
+  y0 = std::max(0, y0);
+  y1 = std::min(a.height, y1);
+  const int w = a.width;
+  for (int y = y0; y < y1; ++y) {
+    const size_t row = static_cast<size_t>(y * w * 4);
+    if (std::memcmp(a.rgba.data() + row, b.rgba.data() + row, static_cast<size_t>(w * 4)) != 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void test_callout_cards() {
+  const std::string punct = "Mix \xC2\xB7 salt \xE2\x80\x94 then wait\xE2\x80\xA6 \xE2\x80\x9Cnice\xE2\x80\x9D \xE2\x80\x98ok\xE2\x80\x99 \xE2\x80\x93 dash";
+  const std::string clean = sf::sanitize_callout_text(punct);
+  CHECK(clean.find("Mix . salt -- then wait... \"nice\" 'ok' - dash") != std::string::npos);
+  for (unsigned char c : clean) CHECK(c < 128);
+
+  auto wrapped = sf::wrap_callout_text("one\ntwo\n\nfour", 800, 28);
+  CHECK(wrapped.size() == 4u);
+  CHECK(wrapped[0] == "one");
+  CHECK(wrapped[1] == "two");
+  CHECK(wrapped[2] == "");
+  CHECK(wrapped[3] == "four");
+  auto long_word = sf::wrap_callout_text(std::string(80, 'W'), 120, 28);
+  CHECK(long_word.size() >= 2u);
+  for (const std::string& line : long_word) {
+    CHECK(sf::type_text_width(line, 28, false) <= 120 + 2);
+  }
+
+  CHECK(sf::clamp_callout_scroll(-12, 80) == 0);
+  CHECK(sf::clamp_callout_scroll(120, 80) == 80);
+  CHECK(sf::clamp_callout_scroll(40, 80) == 40);
+  CHECK(sf::clamp_callout_scroll(10, -4) == 0);
+
+  const std::string short_body = "Body text for the card";
+  const std::string long_body = recipe_body(28);
+  auto short_m = sf::measure_callout("Title", short_body, "AI", 0);
+  auto long_m = sf::measure_callout("Pancakes", long_body, "AI", 0);
+  CHECK(short_m.canvas_w == 960);
+  CHECK(short_m.canvas_h >= sf::kCalloutMinH);
+  CHECK(short_m.canvas_h <= sf::kCalloutMaxH);
+  CHECK(!short_m.overflowing);
+  CHECK(short_m.max_scroll == 0);
+  CHECK(long_m.canvas_h > short_m.canvas_h);
+  CHECK(long_m.canvas_h <= sf::kCalloutMaxH);
+  CHECK(long_m.overflowing);
+  CHECK(long_m.max_scroll > 0);
+  CHECK(static_cast<int>(long_m.lines.size()) > sf::kCalloutMaxVisibleLines);
+  CHECK(long_m.thumb_frac > 0.05f);
+  CHECK(long_m.thumb_frac < 0.95f);
+  const float expected_frac =
+      static_cast<float>(long_m.body_h) / static_cast<float>(std::max(1, long_m.content_h));
+  CHECK(std::fabs(long_m.thumb_frac - expected_frac) < 0.08f);
+
+  auto clamped = sf::measure_callout("Pancakes", long_body, "AI", 99999);
+  CHECK(clamped.scroll_offset == clamped.max_scroll);
+  auto neg = sf::measure_callout("Pancakes", long_body, "AI", -50);
+  CHECK(neg.scroll_offset == 0);
+
+  sf::Color accent{56, 189, 248, 255};
+  auto short_tex = sf::render_callout("Title", short_body, "AI", accent, 0);
+  CHECK(short_tex.width == short_m.canvas_w);
+  CHECK(short_tex.height == short_m.canvas_h);
+  CHECK(count_accent_pixels(short_tex, short_m.track_x, short_m.track_y, short_m.track_w,
+                            short_m.track_h) == 0);
+
+  auto top_tex = sf::render_callout("Pancakes", long_body, "AI", accent, 0);
+  auto bot_tex = sf::render_callout("Pancakes", long_body, "AI", accent, long_m.max_scroll);
+  CHECK(top_tex.height == long_m.canvas_h);
+  const int top_pill = count_accent_pixels(top_tex, long_m.track_x, long_m.track_y, long_m.track_w,
+                                           std::max(8, long_m.thumb_h));
+  const int top_bottom = count_accent_pixels(
+      top_tex, long_m.track_x, long_m.track_y + long_m.track_h - long_m.thumb_h, long_m.track_w,
+      std::max(8, long_m.thumb_h));
+  CHECK(top_pill > 0);
+  CHECK(top_pill > top_bottom);
+  auto bot_m = sf::measure_callout("Pancakes", long_body, "AI", long_m.max_scroll);
+  const int bot_pill = count_accent_pixels(bot_tex, bot_m.track_x, bot_m.thumb_y, bot_m.track_w,
+                                           bot_m.thumb_h);
+  const int bot_top = count_accent_pixels(bot_tex, bot_m.track_x, bot_m.track_y, bot_m.track_w,
+                                          std::max(8, bot_m.thumb_h));
+  CHECK(bot_pill > 0);
+  CHECK(bot_pill > bot_top);
+
+  auto mid_tex = sf::render_callout("Pancakes", long_body, "AI", accent, long_m.line_h / 2);
+  CHECK(region_identical(top_tex, mid_tex, 0, long_m.body_y));
+  CHECK(region_identical(top_tex, mid_tex, long_m.body_y + long_m.body_h, top_tex.height));
+
+  const std::string cfg = std::string("/tmp/sf-mcp-native-callout-") + std::to_string(getpid());
+  setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+
+  sf::Json call = sf::Json::object();
+  call.set("title", sf::Json("Pancakes"));
+  call.set("body", sf::Json(long_body));
+  call.set("badge", sf::Json("AI"));
+  call.set("x", sf::Json(0.0));
+  call.set("y", sf::Json(1.4));
+  call.set("z", sf::Json(-1.0));
+  call.set("cursor_first", sf::Json(false));
+  sf::Json drawn = scene.draw_callout(call);
+  CHECK(drawn.at("ok").as_bool());
+  CHECK(drawn.at("overflowing").as_bool());
+  CHECK(drawn.at("max_scroll").as_int() > 0);
+  CHECK(drawn.at("scroll_offset").as_int() == 0);
+  const std::string id = drawn.at("id").as_string();
+
+  sf::Json too_high = sf::Json::object();
+  too_high.set("id", sf::Json(id));
+  too_high.set("scroll_offset", sf::Json(99999));
+  sf::Json high = scene.scroll_callout(too_high);
+  CHECK(high.at("ok").as_bool());
+  CHECK(high.at("scroll_offset").as_int() == high.at("max_scroll").as_int());
+
+  sf::Json too_low = sf::Json::object();
+  too_low.set("id", sf::Json(id));
+  too_low.set("scroll_offset", sf::Json(-40));
+  sf::Json low = scene.scroll_callout(too_low);
+  CHECK(low.at("scroll_offset").as_int() == 0);
+
+  sf::Json delta = sf::Json::object();
+  delta.set("id", sf::Json(id));
+  delta.set("delta", sf::Json(50));
+  sf::Json nudged = scene.scroll_callout(delta);
+  CHECK(nudged.at("scroll_offset").as_int() == 50);
+
+  sf::Json missing = scene.scroll_callout(sf::Json::object());
+  CHECK(missing.at("ok").as_bool() == false);
+
+  sf::ControllerSample idle = resting_hand("left", {-0.8f, 1.4f, 0.4f});
+  sf::ControllerSample ray = aiming_hand("right", {0.f, 1.4f, 0.f}, {0.f, 1.4f, -1.f}, 0.f);
+  ray.stick_y = -1.f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(0.05f);
+  sf::Json state = scene.spatial_state();
+  bool saw = false;
+  for (const auto& d : state.at("drawings").items()) {
+    if (d.at("id").as_string() != id) continue;
+    saw = true;
+    CHECK(d.at("overflowing").as_bool());
+    CHECK(d.at("scroll_offset").as_int() > 50);
+    CHECK(d.at("scroll_offset").as_int() <= d.at("max_scroll").as_int());
+  }
+  CHECK(saw);
+
+  const int after_stick = [&]() {
+    sf::Json st = scene.spatial_state();
+    for (const auto& d : st.at("drawings").items()) {
+      if (d.at("id").as_string() == id) return d.at("scroll_offset").as_int();
+    }
+    return -1;
+  }();
+  ray = aiming_hand("right", {1.2f, 1.4f, 0.f}, {1.2f, 1.4f, -1.f}, 0.f);
+  ray.stick_y = -1.f;
+  sf::mock_set_controllers(backend.get(), {idle, ray});
+  scene.tick(0.05f);
+  int missed = -1;
+  sf::Json miss_state = scene.spatial_state();
+  for (const auto& d : miss_state.at("drawings").items()) {
+    if (d.at("id").as_string() == id) missed = d.at("scroll_offset").as_int();
+  }
+  CHECK(missed == after_stick);
+
+  backend->shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(cfg, ec);
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
   test_json();
   test_spatial();
+  test_callout_cards();
   test_controller_rays_and_overlay_hits();
   test_tip_component_laser_composition();
   test_overlay_facing_and_flags();

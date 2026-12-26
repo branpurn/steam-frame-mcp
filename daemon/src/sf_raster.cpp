@@ -773,12 +773,212 @@ Color lerp_color(Color a, Color b, float t) {
 
 }  // namespace
 
+std::string sanitize_callout_text(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  const auto u8 = [&](size_t i) -> unsigned char {
+    return static_cast<unsigned char>(text[i]);
+  };
+  size_t i = 0;
+  while (i < text.size()) {
+    const unsigned char c = u8(i);
+    if (c < 0x80) {
+      if (c == '\r') {
+        ++i;
+        continue;
+      }
+      out.push_back(static_cast<char>(c));
+      ++i;
+      continue;
+    }
+    int n = 0;
+    uint32_t cp = 0;
+    if ((c & 0xE0) == 0xC0 && i + 1 < text.size() && (u8(i + 1) & 0xC0) == 0x80) {
+      n = 2;
+      cp = (static_cast<uint32_t>(c & 0x1F) << 6) | (u8(i + 1) & 0x3F);
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < text.size() && (u8(i + 1) & 0xC0) == 0x80 &&
+               (u8(i + 2) & 0xC0) == 0x80) {
+      n = 3;
+      cp = (static_cast<uint32_t>(c & 0x0F) << 12) | (static_cast<uint32_t>(u8(i + 1) & 0x3F) << 6) |
+           (u8(i + 2) & 0x3F);
+    } else if ((c & 0xF8) == 0xF0 && i + 3 < text.size() && (u8(i + 1) & 0xC0) == 0x80 &&
+               (u8(i + 2) & 0xC0) == 0x80 && (u8(i + 3) & 0xC0) == 0x80) {
+      n = 4;
+      cp = (static_cast<uint32_t>(c & 0x07) << 18) | (static_cast<uint32_t>(u8(i + 1) & 0x3F) << 12) |
+           (static_cast<uint32_t>(u8(i + 2) & 0x3F) << 6) | (u8(i + 3) & 0x3F);
+    }
+    if (n == 0) {
+      out.push_back('?');
+      ++i;
+      continue;
+    }
+    switch (cp) {
+      case 0x00B7:  // ·
+        out.push_back('.');
+        break;
+      case 0x2013:  // –
+      case 0x2010:
+      case 0x2011:
+        out.push_back('-');
+        break;
+      case 0x2014:  // —
+      case 0x2015:
+        out.append("--");
+        break;
+      case 0x2026:  // …
+        out.append("...");
+        break;
+      case 0x2018:
+      case 0x2019:
+      case 0x201A:
+      case 0x2032:
+        out.push_back('\'');
+        break;
+      case 0x201C:
+      case 0x201D:
+      case 0x201E:
+      case 0x2033:
+        out.push_back('"');
+        break;
+      case 0x00A0:
+        out.push_back(' ');
+        break;
+      default:
+        out.append(text, i, static_cast<size_t>(n));
+        break;
+    }
+    i += static_cast<size_t>(n);
+  }
+  return out;
+}
+
+int clamp_callout_scroll(int scroll_offset, int max_scroll) {
+  if (max_scroll < 0) max_scroll = 0;
+  if (scroll_offset < 0) return 0;
+  if (scroll_offset > max_scroll) return max_scroll;
+  return scroll_offset;
+}
+
+std::vector<std::string> wrap_callout_text(const std::string& text, int max_width_px, int body_px) {
+  type_init();
+  max_width_px = std::max(8, max_width_px);
+  body_px = std::max(8, body_px);
+  const std::string clean = sanitize_callout_text(text);
+  auto width_of = [&](const std::string& s) { return type_text_width(s, body_px, false); };
+  auto split_word = [&](std::string w, std::vector<std::string>& lines, std::string& line) {
+    while (!w.empty()) {
+      const std::string trial = line.empty() ? w : line + " " + w;
+      if (width_of(trial) <= max_width_px) {
+        line = trial;
+        return;
+      }
+      if (!line.empty()) {
+        lines.push_back(std::move(line));
+        line.clear();
+        continue;
+      }
+      size_t lo = 1, hi = w.size(), fit = 1;
+      while (lo <= hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (width_of(w.substr(0, mid)) <= max_width_px) {
+          fit = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      lines.push_back(w.substr(0, fit));
+      w = w.substr(fit);
+    }
+  };
+
+  std::vector<std::string> lines;
+  std::string line;
+  std::string word;
+  auto flush_word = [&]() {
+    if (word.empty()) return;
+    split_word(std::move(word), lines, line);
+    word.clear();
+  };
+  for (char ch : clean) {
+    if (ch == '\n') {
+      flush_word();
+      lines.push_back(std::move(line));
+      line.clear();
+    } else if (ch == ' ' || ch == '\t') {
+      flush_word();
+    } else {
+      word.push_back(ch);
+    }
+  }
+  flush_word();
+  if (!line.empty()) lines.push_back(std::move(line));
+  return lines;
+}
+
+CalloutMetrics measure_callout(const std::string& title, const std::string& body,
+                               const std::string& badge, int scroll_offset) {
+  (void)title;
+  type_init();
+  CalloutMetrics m;
+  m.canvas_w = kCalloutCanvasW;
+  m.line_h = std::max(36, type_line_height(kCalloutBodyPx, false) + 8);
+  m.body_x = 52;
+  const int inner_right = 52;
+  m.body_w = m.canvas_w - m.body_x - inner_right;
+  m.text_w = std::max(8, m.body_w - kCalloutScrollColW);
+  m.lines = wrap_callout_text(body, m.text_w, kCalloutBodyPx);
+  m.content_h = static_cast<int>(m.lines.size()) * m.line_h;
+
+  int y = 56;
+  if (!sanitize_callout_text(badge).empty()) y += 34;
+  y += 52;
+  y += 22;
+  m.body_y = y;
+
+  const int bottom = 40;
+  const int max_body = kCalloutMaxVisibleLines * m.line_h;
+  int desired_body = m.content_h;
+  if (desired_body < m.line_h * 2) desired_body = m.line_h * 2;
+  if (desired_body > max_body) desired_body = max_body;
+
+  int canvas_h = m.body_y + desired_body + bottom;
+  if (canvas_h < kCalloutMinH) canvas_h = kCalloutMinH;
+  if (canvas_h > kCalloutMaxH) canvas_h = kCalloutMaxH;
+  m.canvas_h = canvas_h;
+  m.body_h = m.canvas_h - m.body_y - bottom;
+  if (m.body_h < m.line_h) m.body_h = m.line_h;
+
+  m.max_scroll = std::max(0, m.content_h - m.body_h);
+  m.scroll_offset = clamp_callout_scroll(scroll_offset, m.max_scroll);
+  m.overflowing = m.max_scroll > 0;
+  m.track_w = 6;
+  m.track_h = m.body_h;
+  m.track_x = m.body_x + m.body_w - m.track_w - 2;
+  m.track_y = m.body_y;
+  if (m.overflowing) {
+    m.thumb_frac = clampf(static_cast<float>(m.body_h) / static_cast<float>(std::max(1, m.content_h)),
+                          0.08f, 1.f);
+    m.thumb_t = static_cast<float>(m.scroll_offset) / static_cast<float>(m.max_scroll);
+    m.thumb_h = std::max(kCalloutMinThumbH, static_cast<int>(m.track_h * m.thumb_frac + 0.5f));
+    if (m.thumb_h > m.track_h) m.thumb_h = m.track_h;
+    m.thumb_y = m.track_y + static_cast<int>((m.track_h - m.thumb_h) * m.thumb_t + 0.5f);
+  } else {
+    m.thumb_frac = 1.f;
+    m.thumb_t = 0.f;
+    m.thumb_h = m.track_h;
+    m.thumb_y = m.track_y;
+  }
+  return m;
+}
+
 OverlayTexture render_callout(const std::string& title, const std::string& body,
-                              const std::string& badge, Color accent) {
+                              const std::string& badge, Color accent, int scroll_offset) {
   (void)accent;
   type_init();
-  const int w = 960;
-  const int h = 540;
+  const CalloutMetrics m = measure_callout(title, body, badge, scroll_offset);
+  const int w = m.canvas_w;
+  const int h = m.canvas_h;
   Canvas c(w, h);
   c.clear({0, 0, 0, 0});
   const float card_x = 18.f;
@@ -795,7 +995,7 @@ OverlayTexture render_callout(const std::string& title, const std::string& body,
       const float d = sd_round_rect(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f,
                                     card_x, card_y, card_w, card_h, radius);
       if (d > 1.6f) continue;
-      const float t = (static_cast<float>(y) - card_y) / card_h;
+      const float t = (static_cast<float>(y) - card_y) / std::max(1.f, card_h);
       Color fill = lerp_color(top, bottom, t);
       if (d > -2.0f) {
         const float edge = clampf(1.6f - d, 0.f, 1.f);
@@ -815,47 +1015,31 @@ OverlayTexture render_callout(const std::string& title, const std::string& body,
   }
   c.fill_rect(48, 40, w - 96, 2, accent_line);
   int y = 56;
-  if (!badge.empty()) {
-    type_draw_text(c, 52, y, badge, {102, 192, 244, 255}, 22, true);
+  const std::string clean_badge = sanitize_callout_text(badge);
+  if (!clean_badge.empty()) {
+    type_draw_text(c, 52, y, clean_badge, {102, 192, 244, 255}, 22, true);
     y += 34;
   }
-  const std::string heading = title.empty() ? "Callout" : title;
+  const std::string heading = sanitize_callout_text(title.empty() ? "Callout" : title);
   type_draw_text(c, 52, y, heading, {243, 246, 250, 255}, 38, true);
   y += 52;
   c.fill_rect(52, y, w - 104, 1, {46, 60, 77, 255});
-  y += 22;
-  const int body_px = 28;
-  const int line_h = std::max(36, type_line_height(body_px, false) + 8);
-  const int max_w = w - 104;
-  std::string line;
-  auto flush = [&]() {
-    if (!line.empty() && y + line_h < h - 40) {
-      type_draw_text(c, 52, y, line, {200, 211, 223, 255}, body_px, false);
-      y += line_h;
-      line.clear();
+
+  c.set_clip(m.body_x, m.body_y, m.text_w, m.body_h);
+  int ty = m.body_y - m.scroll_offset;
+  const Color body_color{200, 211, 223, 255};
+  for (const std::string& line : m.lines) {
+    if (ty + m.line_h > m.body_y && ty < m.body_y + m.body_h) {
+      type_draw_text(c, m.body_x, ty, line, body_color, kCalloutBodyPx, false);
     }
-  };
-  std::string word;
-  auto push_word = [&]() {
-    if (word.empty()) return;
-    const std::string trial = line.empty() ? word : line + " " + word;
-    if (!line.empty() && type_text_width(trial, body_px, false) > max_w) flush();
-    if (!line.empty()) line.push_back(' ');
-    line += word;
-    word.clear();
-  };
-  for (char ch : body) {
-    if (ch == '\n') {
-      push_word();
-      flush();
-    } else if (ch == ' ') {
-      push_word();
-    } else {
-      word.push_back(ch);
-    }
+    ty += m.line_h;
   }
-  push_word();
-  flush();
+  c.clear_clip();
+
+  if (m.overflowing) {
+    c.fill_round_rect(m.track_x, m.track_y, m.track_w, m.track_h, 3, {40, 52, 66, 200});
+    c.fill_round_rect(m.track_x, m.thumb_y, m.track_w, m.thumb_h, 3, {102, 192, 244, 230});
+  }
   return c.texture();
 }
 

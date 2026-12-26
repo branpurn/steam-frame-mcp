@@ -9,6 +9,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -754,6 +755,14 @@ class OpenVrBackend : public VrBackend {
       if (vr::k_unControllerStateAxisCount > 2) {
         c.grip_value = st.rAxis[2].x;
       }
+      // Axis 0 is the SteamVR touchpad; axis 3 is the Index-style joystick.
+      // Trigger axes keep y=0, so the largest |y| is the scroll/trackpad axis.
+      float stick = 0.f;
+      for (uint32_t axis = 0; axis < vr::k_unControllerStateAxisCount; ++axis) {
+        const float y = st.rAxis[axis].y;
+        if (std::fabs(y) > std::fabs(stick)) stick = y;
+      }
+      c.stick_y = stick;
     }
     if (!c.connected) {
       tip_cache_for_role(role) = ControllerTipCache{};

@@ -335,14 +335,49 @@ class MockDaemon:
             }
             if params.get("cursor_first", True):
                 self.cursor.update({**pos, "visible": True})
-            self.drawings[drawing_id] = {"id": drawing_id, "kind": "callout", "position": pos}
+            body = str(params.get("body") or "")
+            line_count = body.count("\n") + (1 if body else 0)
+            max_scroll = max(0, (line_count - 16) * 36)
+            offset = int(params.get("scroll_offset") or 0)
+            offset = max(0, min(offset, max_scroll))
+            self.drawings[drawing_id] = {
+                "id": drawing_id,
+                "kind": "callout",
+                "position": pos,
+                "scroll_offset": offset,
+                "max_scroll": max_scroll,
+                "overflowing": max_scroll > 0,
+            }
             result = {
                 "ok": True,
                 "id": drawing_id,
                 "position": pos,
                 "cursor": dict(self.cursor),
                 "cursor_first": params.get("cursor_first", True),
+                "scroll_offset": offset,
+                "max_scroll": max_scroll,
+                "overflowing": max_scroll > 0,
             }
+        elif method == "scroll_callout":
+            drawing_id = str(params.get("id") or params.get("drawing_id") or "")
+            drawing = self.drawings.get(drawing_id) if drawing_id else None
+            if not drawing or drawing.get("kind") != "callout":
+                result = {"ok": False, "error": "callout not found", "id": drawing_id}
+            else:
+                max_scroll = int(drawing.get("max_scroll") or 0)
+                if "scroll_offset" in params and params["scroll_offset"] is not None:
+                    offset = int(params["scroll_offset"])
+                else:
+                    offset = int(drawing.get("scroll_offset") or 0) + int(params.get("delta") or 0)
+                offset = max(0, min(offset, max_scroll))
+                drawing["scroll_offset"] = offset
+                result = {
+                    "ok": True,
+                    "id": drawing_id,
+                    "scroll_offset": offset,
+                    "max_scroll": max_scroll,
+                    "overflowing": bool(drawing.get("overflowing")),
+                }
         elif method == "draw_3d_object":
             drawing_id = params.get("id") or f"object-{len(self.drawings) + 1}"
             pos = {

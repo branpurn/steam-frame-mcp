@@ -17,6 +17,8 @@ namespace {
 constexpr const char* kCursorKey = "steam.frame.mcp.cursor";
 constexpr float kOverlayPresentAlphaEps = 0.004f;
 constexpr float kOverlayPresentWidthEps = 0.004f;
+constexpr float kCalloutScrollPxPerSec = 780.f;
+constexpr float kCalloutStickDeadzone = 0.15f;
 
 Vec3 json_xyz(const Json& params, Vec3 fallback) {
   Vec3 v = fallback;
@@ -113,6 +115,7 @@ Json Scene::controller_json(const ControllerSample& c) const {
   buttons.set("trigger_value", Json(c.trigger_value));
   buttons.set("grip_value", Json(c.grip_value));
   item.set("buttons", std::move(buttons));
+  item.set("stick_y", Json(c.stick_y));
   item.set("hit", hit_json(c.hit));
   if (c.connected && c.pose.valid) {
     const Vec3 aim =
@@ -250,6 +253,13 @@ Json Scene::spatial_state() {
     d.set("overlay_key", Json(kv.second.overlay_key));
     d.set("position", vec_json(kv.second.position));
     d.set("width_m", Json(kv.second.width_m));
+    if (kv.second.kind == "callout") {
+      d.set("scroll_offset", Json(kv.second.scroll_offset));
+      d.set("max_scroll", Json(kv.second.max_scroll));
+      d.set("overflowing", Json(kv.second.overflowing));
+      d.set("canvas_width", Json(kv.second.canvas_w));
+      d.set("canvas_height", Json(kv.second.canvas_h));
+    }
     drawings.push(std::move(d));
   }
   r.set("drawings", std::move(drawings));
@@ -960,7 +970,9 @@ Json Scene::draw_callout(const Json& params) {
   const std::string body = params.at("body").as_string("");
   const std::string badge = params.at("badge").as_string("");
   Color accent = parse_color(params, {56, 189, 248, 255});
-  OverlayTexture tex = render_callout(title, body, badge, accent);
+  const int requested_scroll = static_cast<int>(params.at("scroll_offset").as_number(0));
+  CalloutMetrics metrics = measure_callout(title, body, badge, requested_scroll);
+  OverlayTexture tex = render_callout(title, body, badge, accent, metrics.scroll_offset);
   if (!backend_->create_overlay(key, title, 0.45f, &err) ||
       !backend_->set_overlay_texture(key, tex, &err)) {
     Json r = Json::object();
@@ -978,6 +990,18 @@ Json Scene::draw_callout(const Json& params) {
   d.overlay_key = key;
   d.position = target;
   d.width_m = 0.45f;
+  d.title = title;
+  d.body = body;
+  d.badge = badge;
+  d.accent_r = accent.r;
+  d.accent_g = accent.g;
+  d.accent_b = accent.b;
+  d.accent_a = accent.a;
+  d.scroll_offset = metrics.scroll_offset;
+  d.max_scroll = metrics.max_scroll;
+  d.canvas_w = metrics.canvas_w;
+  d.canvas_h = metrics.canvas_h;
+  d.overflowing = metrics.overflowing;
   drawings_[id] = d;
 
   if (cursor_first) {
@@ -999,7 +1023,121 @@ Json Scene::draw_callout(const Json& params) {
   r.set("cursor", vec_json(current_cursor_pos()));
   r.set("status", Json(cursor_status_));
   r.set("label", Json(format_cursor_label(cursor_status_)));
+  r.set("scroll_offset", Json(d.scroll_offset));
+  r.set("max_scroll", Json(d.max_scroll));
+  r.set("overflowing", Json(d.overflowing));
+  r.set("canvas_width", Json(d.canvas_w));
+  r.set("canvas_height", Json(d.canvas_h));
   return r;
+}
+
+Json Scene::callout_scroll_json(const Drawing& d, bool ok, const std::string& error) const {
+  Json r = Json::object();
+  r.set("ok", Json(ok));
+  if (!ok) r.set("error", Json(error));
+  r.set("id", Json(d.id));
+  r.set("scroll_offset", Json(d.scroll_offset));
+  r.set("max_scroll", Json(d.max_scroll));
+  r.set("overflowing", Json(d.overflowing));
+  r.set("canvas_width", Json(d.canvas_w));
+  r.set("canvas_height", Json(d.canvas_h));
+  return r;
+}
+
+bool Scene::refresh_callout_texture(Drawing* d, std::string* error) {
+  if (!d) return false;
+  Color accent{d->accent_r, d->accent_g, d->accent_b, d->accent_a};
+  CalloutMetrics metrics = measure_callout(d->title, d->body, d->badge, d->scroll_offset);
+  d->scroll_offset = metrics.scroll_offset;
+  d->max_scroll = metrics.max_scroll;
+  d->canvas_w = metrics.canvas_w;
+  d->canvas_h = metrics.canvas_h;
+  d->overflowing = metrics.overflowing;
+  OverlayTexture tex =
+      render_callout(d->title, d->body, d->badge, accent, d->scroll_offset);
+  return backend_->set_overlay_texture(d->overlay_key, tex, error);
+}
+
+Json Scene::apply_callout_scroll(Drawing* d, int scroll_offset, std::string* error) {
+  if (!d) {
+    Json r = Json::object();
+    r.set("ok", Json(false));
+    r.set("error", Json("callout not found"));
+    return r;
+  }
+  const int clamped = clamp_callout_scroll(scroll_offset, d->max_scroll);
+  if (clamped == d->scroll_offset) return callout_scroll_json(*d);
+  d->scroll_offset = clamped;
+  if (!refresh_callout_texture(d, error)) {
+    return callout_scroll_json(*d, false, error ? *error : "texture upload failed");
+  }
+  return callout_scroll_json(*d);
+}
+
+OverlayQuad Scene::callout_overlay_quad(const Drawing& d, const PoseSample& hmd) const {
+  OverlayQuad q;
+  q.key = d.overlay_key;
+  q.name = d.title;
+  q.visible = true;
+  q.pose = billboard_facing_hmd(d.position, hmd.position);
+  q.width_m = d.width_m;
+  if (d.canvas_w > 0) {
+    q.height_m = d.width_m * (static_cast<float>(d.canvas_h) / static_cast<float>(d.canvas_w));
+  }
+  return q;
+}
+
+Json Scene::scroll_callout(const Json& params) {
+  std::lock_guard<std::mutex> lock(mu_);
+  const std::string id = params.at("id").as_string(params.at("drawing_id").as_string(""));
+  Json missing = Json::object();
+  missing.set("ok", Json(false));
+  if (id.empty()) {
+    missing.set("error", Json("id is required"));
+    return missing;
+  }
+  auto it = drawings_.find(id);
+  if (it == drawings_.end() || it->second.kind != "callout") {
+    missing.set("error", Json("callout not found"));
+    missing.set("id", Json(id));
+    return missing;
+  }
+  Drawing& d = it->second;
+  int next = d.scroll_offset;
+  if (params.has("scroll_offset") && params.at("scroll_offset").is_number()) {
+    next = static_cast<int>(params.at("scroll_offset").as_number(static_cast<double>(next)));
+  } else if (params.has("delta") && params.at("delta").is_number()) {
+    next += static_cast<int>(params.at("delta").as_number(0));
+  }
+  std::string err;
+  return apply_callout_scroll(&d, next, &err);
+}
+
+void Scene::tick_callout_scroll(float dt, const PoseSample& hmd,
+                                const std::vector<ControllerSample>& controllers) {
+  for (auto& kv : drawings_) {
+    Drawing& d = kv.second;
+    if (d.kind != "callout" || d.max_scroll <= 0) continue;
+    const OverlayQuad quad = callout_overlay_quad(d, hmd);
+    float stick = 0.f;
+    bool hovered = false;
+    for (const auto& c : controllers) {
+      if (!c.connected || !c.pose.valid) continue;
+      OverlayHit hit;
+      if (!ray_hits_overlay(c.origin, c.direction, quad, &hit)) continue;
+      hovered = true;
+      if (std::fabs(c.stick_y) > std::fabs(stick)) stick = c.stick_y;
+    }
+    if (!hovered || std::fabs(stick) < kCalloutStickDeadzone) continue;
+    const float px = -stick * kCalloutScrollPxPerSec * dt;
+    const int delta = static_cast<int>(px + (px >= 0.f ? 0.5f : -0.5f));
+    if (delta == 0) continue;
+    const int next = clamp_callout_scroll(d.scroll_offset + delta, d.max_scroll);
+    if (next == d.scroll_offset) continue;
+    d.scroll_offset = next;
+    std::string err;
+    refresh_callout_texture(&d, &err);
+  }
 }
 
 Json Scene::draw_3d_object(const Json& params) {
@@ -2383,6 +2521,7 @@ void Scene::tick_locked(float dt, const std::chrono::steady_clock::time_point& n
   tick_outline(dt, controllers);
   tick_anchored_models(dt, hmd, controllers);
   tick_physics(dt, controllers);
+  tick_callout_scroll(dt, hmd, controllers);
 }
 
 void Scene::bind_scenegraph_mailbox(IVRMailbox* mailbox) {
