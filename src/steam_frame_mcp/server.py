@@ -67,9 +67,9 @@ def launch_floating_app(
     SteamVR dashboard CDP. When floating to world, the previously visible docked window
     is restored on the dashboard tab unless restore_previous_window is false.
 
-    follow=hmd welds the window to the headset (head-space offset, default 1.2 m ahead).
-    follow=hmd_lazy is a yaw-only horizon-locked HUD. vrwebui_dashboard has no native
-    HMD dock, so both modes float to world first then write xfTransform over CDP.
+    follow=hmd welds the window to the headset via native sParentDevice="/user/head"
+    (head-space offset, default 1.2 m ahead). follow=hmd_lazy is an alias for hmd.
+    The weld is one CDP setState call; grabbing the window releases it automatically.
     """
     return tools.launch_floating_app(
         command,
@@ -114,8 +114,9 @@ def move_floating_window(
     Explicit x/y/z overrides position. dx/dy/dz is a standing-space delta from the
     current xfTransform. Returns the before/after transform.
 
-    follow=hmd / hmd_lazy starts a 25 Hz HMD weld; follow=world stops it.
-    Head-space offset uses offset_x/y/z, or x/y/z when follow is active.
+    follow=hmd (hmd_lazy is an alias) parents the window to /user/head in one CDP
+    setState; follow=world clears sParentDevice. Head-space offset uses offset_x/y/z,
+    or x/y/z when follow is hmd.
     """
     return tools.move_floating_window(
         overlay_key,

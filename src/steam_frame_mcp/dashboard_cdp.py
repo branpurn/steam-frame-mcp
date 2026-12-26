@@ -54,6 +54,7 @@ PLACEMENT_POLL_S = 0.15
 _IDENTITY_ROTATION = {"w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0}
 _IDENTITY_SCALE = {"x": 1.0, "y": 1.0, "z": 1.0}
 _IDENTITY_TRANSLATION = {"x": 0.0, "y": 0.0, "z": 0.0}
+PARENT_HEAD = "/user/head"
 
 HINT_DEBUGGER_OFF = (
     "vrwebhelper DevTools is not listening on 127.0.0.1:{port}. "
@@ -185,7 +186,89 @@ _INSPECT_JS = """(function(p) {
   return {
     ok: true,
     xf: targetComp.state.xfTransform || {},
+    sParentDevice: targetComp.state.sParentDevice || '',
     dock_location: (loc === undefined || loc === null) ? 4 : loc
+  };
+})"""
+
+# Native HMD weld: one setState of sParentDevice + xfTransform (always with scale).
+# Omitting scale makes SteamVR MultiplyTransforms() fail (TransformTRS required).
+# When xfTransform is missing (re-float), clear stuck beingDragged / justFloated.
+_PARENT_JS = """(function(p) {
+  var rootEl = document.getElementById('root');
+  if (!rootEl) return {ok: false, error: 'no dashboard root'};
+  var fiberKey = null;
+  var keys = Object.keys(rootEl);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (k.indexOf('__reactContainer$') === 0 || k.indexOf('__reactFiber$') === 0) {
+      fiberKey = k;
+      break;
+    }
+  }
+  if (!fiberKey) return {ok: false, error: 'no react fiber on dashboard root'};
+  var fiber = rootEl[fiberKey];
+  if (fiber && fiber.current) fiber = fiber.current;
+  var targetKey = p.targetKey;
+  var targetComp = null;
+  var seen = [];
+  function seenHas(n) {
+    for (var s = 0; s < seen.length; s++) { if (seen[s] === n) return true; }
+    return false;
+  }
+  function walk(node) {
+    if (!node || seenHas(node)) return;
+    seen.push(node);
+    var sn = node.stateNode;
+    if (sn && sn.state && ('xfTransform' in sn.state) && sn.props && sn.props.frame &&
+        (sn.props.frame.associatedSummonOverlayKeys || []).indexOf(targetKey) !== -1) {
+      targetComp = sn;
+      return;
+    }
+    walk(node.child);
+    walk(node.sibling);
+  }
+  walk(fiber);
+  if (!targetComp) return {ok: false, error: 'floating component not found'};
+  var oldXf = targetComp.state.xfTransform || {};
+  var oldParent = targetComp.state.sParentDevice || '';
+  var translation = {
+    x: (oldXf.translation && oldXf.translation.x) || 0,
+    y: (oldXf.translation && oldXf.translation.y) || 0,
+    z: (oldXf.translation && oldXf.translation.z) || 0
+  };
+  if (p.delta) {
+    translation.x += p.delta.x || 0;
+    translation.y += p.delta.y || 0;
+    translation.z += p.delta.z || 0;
+  }
+  if (p.translation) {
+    translation.x = p.translation.x;
+    translation.y = p.translation.y;
+    translation.z = p.translation.z;
+  }
+  var newXf = {
+    rotation: p.rotation || oldXf.rotation || {w: 1, x: 0, y: 0, z: 0},
+    scale: p.scale || oldXf.scale || {x: 1, y: 1, z: 1},
+    translation: translation
+  };
+  var docking = (targetComp.props.frame && targetComp.props.frame.docking) || {};
+  var xfMissing = !oldXf.translation;
+  if (xfMissing && typeof docking.SetBeingDragged === 'function') {
+    docking.SetBeingDragged(false);
+  }
+  if (xfMissing && typeof docking.SetJustFloatedFromDashboard === 'function') {
+    docking.SetJustFloatedFromDashboard(false);
+  }
+  var parentDevice = (p.parentDevice == null) ? '' : p.parentDevice;
+  targetComp.setState({ sParentDevice: parentDevice, xfTransform: newXf });
+  return {
+    ok: true,
+    sParentDevice: parentDevice,
+    old_parent: oldParent,
+    old_xf: oldXf,
+    xfTransform: newXf,
+    new_xf: newXf
   };
 })"""
 
@@ -386,6 +469,20 @@ def _quat(value: Mapping[str, Any] | Sequence[Any] | None) -> dict[str, float] |
             "z": float(value[3]),
         }
     raise TypeError("rotation must be a mapping or a 4-sequence {w,x,y,z}")
+
+
+def _scale(value: Mapping[str, Any] | Sequence[Any] | None) -> dict[str, float] | None:
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        return {
+            "x": float(value.get("x", 1.0)),
+            "y": float(value.get("y", 1.0)),
+            "z": float(value.get("z", 1.0)),
+        }
+    if isinstance(value, Sequence) and len(value) >= 3:
+        return {"x": float(value[0]), "y": float(value[1]), "z": float(value[2])}
+    raise TypeError("scale must be a mapping or a 3-sequence")
 
 
 def normalize_position(position: str | None) -> str | None:
@@ -916,6 +1013,26 @@ class PersistentCDPSession:
         expression = _INSPECT_JS + "(" + json.dumps({"targetKey": overlay_key}, separators=(",", ":")) + ")"
         return self.eval(expression)
 
+    def set_floating_parent(
+        self,
+        overlay_key: str,
+        parent_device: str,
+        *,
+        translation: Mapping[str, Any] | Sequence[Any] | None = None,
+        rotation: Mapping[str, Any] | Sequence[Any] | None = None,
+        scale: Mapping[str, Any] | Sequence[Any] | None = None,
+    ) -> dict[str, Any]:
+        if not overlay_key:
+            return {"ok": False, "error": "overlay_key is required"}
+        expression = _build_parent_expression(
+            overlay_key,
+            parent_device,
+            translation=translation,
+            rotation=rotation,
+            scale=scale,
+        )
+        return self.eval(expression)
+
 
 def _eval_on_systemui(expression: str, port: int | None = None, timeout_s: float = 3.0) -> dict[str, Any]:
     resolved = resolve_vrwebhelper_port(port)
@@ -961,12 +1078,42 @@ def _build_move_expression(
     return _MOVE_JS + "(" + json.dumps(payload, separators=(",", ":")) + ")"
 
 
+def _build_parent_expression(
+    overlay_key: str,
+    parent_device: str,
+    *,
+    translation: Mapping[str, Any] | Sequence[Any] | None = None,
+    delta: Mapping[str, Any] | Sequence[Any] | None = None,
+    rotation: Mapping[str, Any] | Sequence[Any] | None = None,
+    scale: Mapping[str, Any] | Sequence[Any] | None = None,
+) -> str:
+    payload = {
+        "targetKey": overlay_key,
+        "parentDevice": "" if parent_device is None else str(parent_device),
+        "translation": _vec3(translation),
+        "delta": _vec3(delta),
+        "rotation": _quat(rotation),
+        "scale": _scale(scale),
+    }
+    return _PARENT_JS + "(" + json.dumps(payload, separators=(",", ":")) + ")"
+
+
 def move_js_nudge_order(expression: str) -> dict[str, int]:
     """Indexes of the MobX-nudge-critical *calls* in evaluated JS. For tests."""
     return {
         "set_just_floated": expression.find("SetJustFloatedFromDashboard(false)"),
         "switch_overlay": expression.find("switchToOverlayInternal(p.refKey"),
         "set_state": expression.find("targetComp.setState"),
+    }
+
+
+def parent_js_scale_guard(expression: str) -> dict[str, int]:
+    """Indexes of scale / stuck-drag guards in the parent-attach JS. For tests."""
+    return {
+        "scale_in_xf": expression.find("scale: p.scale || oldXf.scale"),
+        "set_being_dragged": expression.find("SetBeingDragged(false)"),
+        "set_just_floated": expression.find("SetJustFloatedFromDashboard(false)"),
+        "set_state": expression.find("targetComp.setState({ sParentDevice"),
     }
 
 
@@ -1004,6 +1151,50 @@ def inspect_floating_window(overlay_key: str, *, port: int | None = None) -> dic
         return {"ok": False, "error": "overlay_key is required"}
     expression = _INSPECT_JS + "(" + json.dumps({"targetKey": overlay_key}, separators=(",", ":")) + ")"
     return _eval_on_systemui(expression, port=port)
+
+
+def set_floating_parent(
+    overlay_key: str,
+    parent_device: str,
+    translation: Mapping[str, Any] | Sequence[Any] | None = None,
+    rotation: Mapping[str, Any] | Sequence[Any] | None = None,
+    scale: Mapping[str, Any] | Sequence[Any] | None = None,
+    *,
+    delta: Mapping[str, Any] | Sequence[Any] | None = None,
+    port: int | None = None,
+    retry_s: float = 0.0,
+    poll_s: float = PLACEMENT_POLL_S,
+) -> dict[str, Any]:
+    """Set sParentDevice and xfTransform in a single dashboard CDP setState.
+
+    parent_device="/user/head" welds the window to the HMD; "" un-welds to world.
+    xfTransform always includes scale (preserved if present, else {x:1,y:1,z:1}).
+    Omitting scale makes SteamVR MultiplyTransforms() reject the pose.
+    """
+    if not overlay_key:
+        return {"ok": False, "error": "overlay_key is required"}
+    expression = _build_parent_expression(
+        overlay_key,
+        parent_device,
+        translation=translation,
+        delta=delta,
+        rotation=rotation,
+        scale=scale,
+    )
+    last: dict[str, Any] = {"ok": False, "error": "parent attach not attempted"}
+    deadline = time.monotonic() + max(0.0, retry_s)
+    while True:
+        last = _eval_on_systemui(expression, port=port)
+        if last.get("ok"):
+            return last
+        if last.get("hint"):
+            return last
+        error = str(last.get("error") or "")
+        if "floating component not found" not in error and "no react fiber" not in error:
+            return last
+        if time.monotonic() >= deadline:
+            return last
+        time.sleep(poll_s)
 
 
 def switch_dashboard_overlay(overlay_key: str, *, port: int | None = None) -> dict[str, Any]:
