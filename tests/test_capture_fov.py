@@ -57,6 +57,10 @@ def test_capture_fov_fast_vr_screenshot_path(tmp_path: Path) -> None:
         assert daemon.vr_captures
         assert daemon.captures == []
         assert "depth" in result
+        assert result["toast"] is True
+        assert result["toast_ok"] is True
+        assert daemon.toasts
+        assert daemon.toasts[0]["text"] == "Screenshot captured"
         stereo = Path(str(result["path"])).with_name(Path(str(result["path"])).stem + "_stereo.png")
         assert not stereo.exists()
     finally:

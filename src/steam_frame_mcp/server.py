@@ -177,6 +177,7 @@ async def capture_fov(
     path: str | None = None,
     include_base64: bool = False,
     shutter_sound: bool | None = None,
+    toast: bool | None = None,
     measure_depth: bool | None = None,
 ) -> dict[str, Any]:
     """Capture mixed-reality FOV (IVRScreenshots primary, visible HeadsetView, V4L2 fallback) and laser."""
@@ -191,6 +192,7 @@ async def capture_fov(
         path=path,
         include_base64=include_base64,
         shutter_sound=shutter_sound,
+        toast=toast,
         measure_depth=measure_depth,
     )
 
@@ -201,6 +203,7 @@ async def capture_spatial_snapshot(
     prefer_v4l2: bool = False,
     video_device: str = "/dev/video99",
     shutter_sound: bool | None = None,
+    toast: bool | None = None,
 ) -> dict[str, Any]:
     """Freeze a mixed-reality still plus shutter-time HMD pose for later 2D→3D world projection.
 
@@ -214,6 +217,7 @@ async def capture_spatial_snapshot(
         prefer_v4l2=prefer_v4l2,
         video_device=video_device,
         shutter_sound=shutter_sound,
+        toast=toast,
     )
 
 
@@ -288,9 +292,12 @@ def project_snapshot_region(
 def set_capture_preferences(
     shutter_sound: bool | None = None,
     shutter_haptic: bool | None = None,
+    toast: bool | None = None,
 ) -> dict[str, Any]:
-    """Persist capture shutter sound and haptic preferences (enabled by default)."""
-    return tools.set_capture_preferences(shutter_sound=shutter_sound, shutter_haptic=shutter_haptic)
+    """Persist capture shutter sound, haptic, and in-headset toast preferences (enabled by default)."""
+    return tools.set_capture_preferences(
+        shutter_sound=shutter_sound, shutter_haptic=shutter_haptic, toast=toast
+    )
 
 
 @mcp.tool

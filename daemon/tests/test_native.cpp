@@ -6,6 +6,7 @@
 #include "sf_physics.hpp"
 #include "sf_png.hpp"
 #include "sf_raster.hpp"
+#include "sf_rpc.hpp"
 #include "sf_scene.hpp"
 #include "sf_spatial.hpp"
 #include "sf_surface.hpp"
@@ -148,6 +149,7 @@ static void test_controller_rays_and_overlay_hits() {
   cursor.height_m = 0.16f;
   CHECK(sf::is_cursor_overlay_key(cursor.key));
   CHECK(sf::is_helper_overlay_key("steam.frame.mcp.cursor_bubbles"));
+  CHECK(sf::is_helper_overlay_key("steam.frame.mcp.toast"));
   CHECK(!sf::ray_hits_overlay({-0.1f, 1.4f, -0.2f}, {0.f, 0.f, -1.f}, cursor, nullptr));
 
   sf::OverlayQuad bubbles;
@@ -156,6 +158,13 @@ static void test_controller_rays_and_overlay_hits() {
   bubbles.pose = sf::identity_at({0.1f, 1.5f, -0.7f});
   bubbles.width_m = 0.32f;
   CHECK(!sf::ray_hits_overlay({0.1f, 1.5f, -0.2f}, {0.f, 0.f, -1.f}, bubbles, nullptr));
+
+  sf::OverlayQuad toast_overlay;
+  toast_overlay.key = "steam.frame.mcp.toast";
+  toast_overlay.visible = true;
+  toast_overlay.pose = sf::identity_at({0.f, 1.4f, -0.8f});
+  toast_overlay.width_m = 0.01f;
+  CHECK(!sf::ray_hits_overlay({0.f, 1.4f, -0.2f}, {0.f, 0.f, -1.f}, toast_overlay, nullptr));
 
   std::vector<sf::OverlayQuad> overlays{dashboard, cursor};
   sf::OverlayHit closest =
@@ -2871,6 +2880,96 @@ static void test_hmd_welding() {
   backend->shutdown();
 }
 
+static void test_show_toast() {
+  CHECK(sf::truncate_toast_text(std::string(10, 'a')).size() == 10);
+  CHECK(sf::truncate_toast_text(std::string(255, 'x')).size() == 255);
+  CHECK(sf::truncate_toast_text(std::string(300, 'x')).size() == 255);
+  // 254 ASCII + 2-byte UTF-8 would split; drop the incomplete character.
+  const std::string utf = std::string(254, 'a') + "\xC3\xA9";
+  CHECK(utf.size() == 256);
+  const std::string clipped = sf::truncate_toast_text(utf);
+  CHECK(clipped.size() == 254);
+  CHECK(clipped == std::string(254, 'a'));
+
+  auto backend = sf::make_mock_backend();
+  std::string err;
+  CHECK(backend->init(&err));
+  sf::Scene scene(backend.get());
+
+  sf::Json missing = sf::Json::object();
+  sf::Json bad = scene.show_toast(missing);
+  CHECK(bad.at("ok").as_bool() == false);
+  CHECK(bad.at("notification_id").as_int() == 0);
+  CHECK(bad.at("error").as_string() == "text is required");
+  CHECK(sf::mock_toast_count(backend.get()) == 0);
+
+  sf::Json first = sf::Json::object();
+  first.set("text", sf::Json("Screenshot captured"));
+  sf::Json toast = scene.show_toast(first);
+  CHECK(toast.at("ok").as_bool());
+  CHECK(toast.at("error").as_string().empty());
+  CHECK(toast.at("notification_id").as_int() == 1);
+  CHECK(sf::mock_toast_count(backend.get()) == 1);
+  CHECK(sf::mock_toast_text(backend.get()) == "Screenshot captured");
+  CHECK(sf::mock_toast_overlay_key(backend.get()) == "steam.frame.mcp.toast");
+  CHECK(sf::mock_toast_notification_id(backend.get()) == 1);
+
+  bool saw_hidden_toast = false;
+  for (const auto& o : backend->overlays()) {
+    if (o.key == "steam.frame.mcp.toast") {
+      CHECK(o.visible == false);
+      saw_hidden_toast = true;
+    }
+  }
+  CHECK(saw_hidden_toast);
+
+  sf::MockVrStats stats{};
+  CHECK(sf::mock_vr_stats(backend.get(), &stats));
+  const int creates_after_fallback = stats.overlay_creates;
+  sf::Json again = sf::Json::object();
+  again.set("text", sf::Json("Spatial snapshot captured\nsnap-1"));
+  sf::Json toast2 = scene.show_toast(again);
+  CHECK(toast2.at("ok").as_bool());
+  CHECK(toast2.at("notification_id").as_int() == 2);
+  CHECK(sf::mock_toast_text(backend.get()) == "Spatial snapshot captured\nsnap-1");
+  CHECK(sf::mock_toast_overlay_key(backend.get()) == "steam.frame.mcp.toast");
+  CHECK(sf::mock_vr_stats(backend.get(), &stats));
+  CHECK(stats.overlay_creates == creates_after_fallback);
+
+  CHECK(backend->create_overlay("steam.frame.mcp.scenegraph", "Frame MCP SceneGraph", 0.001f, &err));
+  sf::Json preferred = sf::Json::object();
+  preferred.set("text", sf::Json("Screenshot captured"));
+  sf::Json toast3 = scene.show_toast(preferred);
+  CHECK(toast3.at("ok").as_bool());
+  CHECK(sf::mock_toast_overlay_key(backend.get()) == "steam.frame.mcp.scenegraph");
+
+  CHECK(backend->create_overlay("custom.overlay", "Custom", 0.1f, &err));
+  sf::Json custom = sf::Json::object();
+  custom.set("text", sf::Json(std::string(300, 'z')));
+  custom.set("overlay_key", sf::Json("custom.overlay"));
+  sf::Json toast4 = scene.show_toast(custom);
+  CHECK(toast4.at("ok").as_bool());
+  CHECK(sf::mock_toast_overlay_key(backend.get()) == "custom.overlay");
+  CHECK(sf::mock_toast_text(backend.get()).size() == 255);
+  CHECK(sf::mock_toast_text(backend.get()) == std::string(255, 'z'));
+
+  sf::Json rpc_req = sf::Json::object();
+  rpc_req.set("jsonrpc", sf::Json("2.0"));
+  rpc_req.set("id", sf::Json(1));
+  rpc_req.set("method", sf::Json("show_toast"));
+  sf::Json rpc_params = sf::Json::object();
+  rpc_params.set("text", sf::Json("rpc toast"));
+  rpc_req.set("params", std::move(rpc_params));
+  const std::string rpc_sock =
+      std::string("/tmp/sf-mcp-toast-rpc-") + std::to_string(getpid()) + ".sock";
+  sf::RpcServer server(&scene, rpc_sock);
+  sf::Json rpc_resp = server.dispatch(rpc_req);
+  CHECK(rpc_resp.at("result").at("ok").as_bool());
+  CHECK(sf::mock_toast_text(backend.get()) == "rpc toast");
+
+  backend->shutdown();
+}
+
 int main() {
   const std::string cfg = std::string("/tmp/sf-mcp-native-cfg-") + std::to_string(getpid());
   setenv("STEAM_FRAME_MCP_CONFIG_DIR", cfg.c_str(), 1);
@@ -2900,6 +2999,7 @@ int main() {
   test_corner_handle_resize();
   test_physics_floor_surface_impulse_sleep();
   test_physics_poke_and_grab();
+  test_show_toast();
   test_obj_aabb_pivot_and_surface_spawn();
   std::error_code ec;
   std::filesystem::remove_all(cfg, ec);

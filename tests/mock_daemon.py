@@ -40,6 +40,8 @@ class MockDaemon:
         self.surfaces: dict[str, dict[str, Any]] = {}
         self.outline_surface_id = ""
         self.haptics: list[dict[str, Any]] = []
+        self.toasts: list[dict[str, Any]] = []
+        self.toast_ok = True
         self.impulses: list[dict[str, Any]] = []
         self.hmd: dict[str, Any] = {
             "valid": True,
@@ -586,6 +588,30 @@ class MockDaemon:
                 "duration_us": pulse["duration_us"],
                 "mock": True,
             }
+        elif method == "show_toast":
+            text = str(params.get("text") or "")
+            overlay_key = str(params.get("overlay_key") or "steam.frame.mcp.scenegraph")
+            notification_id = len(self.toasts) + 1
+            shown = {
+                "text": text,
+                "overlay_key": overlay_key,
+                "notification_id": notification_id,
+            }
+            self.toasts.append(shown)
+            if not self.toast_ok:
+                result = {
+                    "ok": False,
+                    "notification_id": 0,
+                    "error": "notifications interface unavailable",
+                }
+            elif not text:
+                result = {"ok": False, "notification_id": 0, "error": "text is required"}
+            else:
+                result = {
+                    "ok": True,
+                    "notification_id": notification_id,
+                    "error": "",
+                }
         elif method == "mark_surface":
             surface_id = str(params.get("id") or f"surface-{len(self.surfaces) + 1}")
             surface = {

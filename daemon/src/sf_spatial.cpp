@@ -143,7 +143,7 @@ bool is_cursor_overlay_key(const std::string& key) {
 
 bool is_helper_overlay_key(const std::string& key) {
   return is_cursor_overlay_key(key) || key == "steam.frame.mcp.scenegraph" ||
-         key == "steam.frame.mcp.cursor_bubbles";
+         key == "steam.frame.mcp.cursor_bubbles" || key == "steam.frame.mcp.toast";
 }
 
 float overlay_height_m(float width_m, float height_m) {

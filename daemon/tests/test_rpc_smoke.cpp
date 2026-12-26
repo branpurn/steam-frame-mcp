@@ -174,6 +174,16 @@ int main(int argc, char** argv) {
   }
   unlink(ss_path.c_str());
 
+  reply = rpc(sock,
+              "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"show_toast\",\"params\":{"
+              "\"text\":\"Screenshot captured\"}}");
+  sf::Json toast = sf::Json::parse(reply, &err);
+  if (!toast.at("result").at("ok").as_bool() ||
+      toast.at("result").at("notification_id").as_int() < 1) {
+    stop();
+    return fail("show_toast");
+  }
+
   const sf::Json& proj = state.at("result").at("hmd").at("projection");
   if (std::fabs(proj.at("screenshot_fov_h_deg").as_number() - 85.0) > 1e-3) {
     stop();

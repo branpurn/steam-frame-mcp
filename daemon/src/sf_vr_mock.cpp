@@ -350,6 +350,35 @@ class MockBackend : public VrBackend {
     return true;
   }
 
+  ToastResult show_toast(const std::string& text, const std::string& overlay_key) override {
+    std::lock_guard<std::mutex> lock(mu_);
+    ToastResult out;
+    const std::string preferred =
+        overlay_key.empty() ? std::string(kToastDefaultOverlayKey) : overlay_key;
+    std::string used = preferred;
+    if (overlays_.find(used) == overlays_.end()) {
+      used = kToastFallbackOverlayKey;
+      if (overlays_.find(used) == overlays_.end()) {
+        Overlay o;
+        o.name = kToastFallbackOverlayName;
+        o.width_m = 0.001f;
+        o.height_m = overlay_height_m(o.width_m, 0.f);
+        o.visible = false;
+        o.transform = identity_at({0.f, 1.4f, -1.f});
+        overlays_[used] = o;
+        ++stats_.overlay_creates;
+      }
+    }
+    const std::string clipped = truncate_toast_text(text);
+    ++toast_count_;
+    toast_text_ = clipped;
+    toast_overlay_key_ = used;
+    toast_notification_id_ = static_cast<uint32_t>(toast_count_);
+    out.ok = true;
+    out.notification_id = toast_notification_id_;
+    return out;
+  }
+
   void set_controllers(std::vector<ControllerSample> controllers) {
     std::lock_guard<std::mutex> lock(mu_);
     controllers_custom_ = std::move(controllers);
@@ -372,6 +401,23 @@ class MockBackend : public VrBackend {
   unsigned short haptic_duration_us() const {
     std::lock_guard<std::mutex> lock(mu_);
     return haptic_us_;
+  }
+
+  int toast_count() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return toast_count_;
+  }
+  std::string toast_text() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return toast_text_;
+  }
+  std::string toast_overlay_key() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return toast_overlay_key_;
+  }
+  uint32_t toast_notification_id() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return toast_notification_id_;
   }
 
   MockVrStats stats() const {
@@ -419,6 +465,10 @@ class MockBackend : public VrBackend {
   int haptic_count_ = 0;
   std::string haptic_role_;
   unsigned short haptic_us_ = 0;
+  int toast_count_ = 0;
+  std::string toast_text_;
+  std::string toast_overlay_key_;
+  uint32_t toast_notification_id_ = 0;
   MockVrStats stats_{};
 };
 
@@ -451,6 +501,26 @@ std::string mock_haptic_role(VrBackend* backend) {
 unsigned short mock_haptic_duration_us(VrBackend* backend) {
   auto* mock = dynamic_cast<MockBackend*>(backend);
   return mock ? mock->haptic_duration_us() : 0;
+}
+
+int mock_toast_count(VrBackend* backend) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  return mock ? mock->toast_count() : 0;
+}
+
+std::string mock_toast_text(VrBackend* backend) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  return mock ? mock->toast_text() : std::string();
+}
+
+std::string mock_toast_overlay_key(VrBackend* backend) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  return mock ? mock->toast_overlay_key() : std::string();
+}
+
+uint32_t mock_toast_notification_id(VrBackend* backend) {
+  auto* mock = dynamic_cast<MockBackend*>(backend);
+  return mock ? mock->toast_notification_id() : 0;
 }
 
 bool mock_vr_stats(VrBackend* backend, MockVrStats* out) {

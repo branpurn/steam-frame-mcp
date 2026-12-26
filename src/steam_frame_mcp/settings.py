@@ -42,6 +42,7 @@ def _parse_bool(value: Any, default: bool = True) -> bool:
 class CapturePreferences:
     shutter_sound: bool = True
     shutter_haptic: bool = True
+    toast: bool = True
 
 
 def load_settings() -> dict[str, Any]:
@@ -67,12 +68,15 @@ def save_settings(data: dict[str, Any]) -> Path:
 def set_capture_preferences(
     shutter_sound: bool | None = None,
     shutter_haptic: bool | None = None,
+    toast: bool | None = None,
 ) -> CapturePreferences:
     data = load_settings()
     if shutter_sound is not None:
         data["shutter_sound"] = bool(shutter_sound)
     if shutter_haptic is not None:
         data["shutter_haptic"] = bool(shutter_haptic)
+    if toast is not None:
+        data["toast"] = bool(toast)
     save_settings(data)
     return stored_capture_preferences()
 
@@ -82,18 +86,30 @@ def stored_capture_preferences() -> CapturePreferences:
     return CapturePreferences(
         shutter_sound=_parse_bool(data.get("shutter_sound"), True),
         shutter_haptic=_parse_bool(data.get("shutter_haptic"), True),
+        toast=_parse_bool(data.get("toast"), True),
     )
 
 
 def resolve_capture_preferences(
     shutter_sound: bool | None = None,
+    toast: bool | None = None,
 ) -> CapturePreferences:
-    """Per-call arg > STEAM_FRAME_MCP_SHUTTER_SOUND env > settings.json > default true."""
+    """Per-call arg > STEAM_FRAME_MCP_* env > settings.json > default true."""
     stored = stored_capture_preferences()
-    env = os.environ.get("STEAM_FRAME_MCP_SHUTTER_SOUND")
+    env_sound = os.environ.get("STEAM_FRAME_MCP_SHUTTER_SOUND")
+    env_toast = os.environ.get("STEAM_FRAME_MCP_TOAST")
     sound = stored.shutter_sound
-    if env is not None and env != "":
-        sound = _parse_bool(env, sound)
+    toast_pref = stored.toast
+    if env_sound is not None and env_sound != "":
+        sound = _parse_bool(env_sound, sound)
+    if env_toast is not None and env_toast != "":
+        toast_pref = _parse_bool(env_toast, toast_pref)
     if shutter_sound is not None:
         sound = bool(shutter_sound)
-    return CapturePreferences(shutter_sound=sound, shutter_haptic=stored.shutter_haptic)
+    if toast is not None:
+        toast_pref = bool(toast)
+    return CapturePreferences(
+        shutter_sound=sound,
+        shutter_haptic=stored.shutter_haptic,
+        toast=toast_pref,
+    )
